@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { OperationDetailQueryView } from "@/components/operations/operation-detail-query-view";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { ForbiddenError, NotFoundError } from "@/server/dal/errors";
 import { operationService } from "@/server/services/operation-service";
 
@@ -20,7 +20,7 @@ export default async function OperationDetailPage({
   searchParams,
 }: OperationDetailPageProps) {
   const [{ user }, { id }, query] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     params,
     searchParams,
   ]);

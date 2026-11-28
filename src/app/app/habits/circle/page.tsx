@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { HabitsCircleClient } from "@/components/habits/habits-circle-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { habitCommentService } from "@/server/services/habit-comment-service";
 import { habitMonitorService } from "@/server/services/habit-monitor-service";
 
@@ -18,7 +18,7 @@ export default async function HabitsCirclePage({
   searchParams,
 }: CirclePageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { OperationBuilderView } from "@/components/operations/operation-builder-view";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { OPERATION_DOMAINS, type OperationDomain } from "@/server/db/schema";
 import { operationService } from "@/server/services/operation-service";
 
@@ -16,7 +16,7 @@ interface NewOperationPageProps {
 export default async function NewOperationPage({
   searchParams,
 }: NewOperationPageProps) {
-  const [{ user }, query] = await Promise.all([requireSession(), searchParams]);
+  const [{ user }, query] = await Promise.all([requireWorkspacePageSession(), searchParams]);
   const timezone = user.timezone || "UTC";
   const linkOptions = await operationService.getLinkOptions(user.id);
 

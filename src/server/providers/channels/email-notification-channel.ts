@@ -1,5 +1,6 @@
 import { formatInTimeZone } from "date-fns-tz";
 import { Resend } from "resend";
+import { ulid } from "ulidx";
 import { APP_NAME } from "@/lib/constants";
 import {
   notificationRepository,
@@ -129,7 +130,8 @@ export class EmailNotificationChannel implements NotificationChannel {
   ) {}
 
   async send(
-    payload: NotificationPayload
+    payload: NotificationPayload,
+    pushOutcome?: Promise<boolean>
   ): Promise<NotificationDispatchResult> {
     if (this.transport.isConfigured?.() === false) {
       return {
@@ -139,12 +141,7 @@ export class EmailNotificationChannel implements NotificationChannel {
         detail: "Email transport is not configured.",
       };
     }
-    const [user, pushCount] = await Promise.all([
-      this.usersRepo.getById(payload.userId),
-      payload.pushDelivered === undefined
-        ? this.notifRepo.countPushSubscriptionsForUser(payload.userId)
-        : Number(payload.pushDelivered),
-    ]);
+    const user = await this.usersRepo.getById(payload.userId);
 
     if (!user || user.isSuspended) {
       return {
@@ -155,14 +152,18 @@ export class EmailNotificationChannel implements NotificationChannel {
       };
     }
 
-    // Send email if user opted into email reminders OR has zero active push subscriptions
-    if (!user.emailRemindersEnabled && pushCount > 0) {
-      return {
-        channel: this.name,
-        delivered: false,
-        skipped: true,
-        detail: "Email reminders disabled and active push subscriptions exist.",
-      };
+    if (!user.emailRemindersEnabled) {
+      const pushAvailable = payload.pushDelivered ?? await (
+        pushOutcome ?? this.notifRepo.countPushSubscriptionsForUser(user.id)
+      );
+      if (pushAvailable) {
+        return {
+          channel: this.name,
+          delivered: false,
+          skipped: true,
+          detail: "Email reminders are disabled and push is available.",
+        };
+      }
     }
 
     const tz = payload.timezone || user.timezone || "UTC";
@@ -187,9 +188,22 @@ export class EmailNotificationChannel implements NotificationChannel {
       actionUrl,
     });
 
+    let deliveryKey = payload.deliveryKey;
+    if (payload.type === "reminder.test") {
+      deliveryKey = deliveryKey ?? ulid();
+      if (!(await this.notifRepo.reserveTestEmail(user.id, deliveryKey))) {
+        return {
+          channel: this.name,
+          delivered: false,
+          skipped: true,
+          detail: "Email test limit reached (2 attempts per account in a rolling 24 hours).",
+        };
+      }
+    }
+
     await this.transport.send({
       to: user.email,
-      deliveryKey: payload.deliveryKey,
+      deliveryKey,
       subject: `Reminder: ${payload.title}`,
       html,
       text: `${payload.title}\n${formattedTime ? `${formattedTime}\n` : ""}\n${payload.body}\n\nOpen: ${actionUrl}`,

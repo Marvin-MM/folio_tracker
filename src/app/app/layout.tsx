@@ -1,16 +1,12 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
 import { WorkspaceQueryProvider } from "@/components/providers/query-provider";
 import { WorkspaceShell } from "@/components/shell/workspace-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import {
-  requireSession,
-} from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { isAdminEmail } from "@/server/admin-policy";
-import { ForbiddenError, UnauthorizedError } from "@/server/dal/errors";
 import { notificationRepository } from "@/server/dal/notification-repository";
 import { workspaceRepository } from "@/server/dal/workspace-repository";
 
@@ -61,19 +57,7 @@ async function AuthenticatedAppShell({
 }: {
   children: React.ReactNode;
 }) {
-  let user;
-  try {
-    const authContext = await requireSession();
-    user = authContext.user;
-  } catch (error) {
-    if (error instanceof ForbiddenError) {
-      redirect("/login?error=suspended");
-    }
-    if (error instanceof UnauthorizedError) {
-      redirect("/login");
-    }
-    throw error;
-  }
+  const { user } = await requireWorkspacePageSession();
 
   const cookieStore = await cookies();
   const initialRailCollapsed = cookieStore.get("folio-rail-collapsed")?.value === "1";

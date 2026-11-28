@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { OperationRunnerQueryView } from "@/components/operations/operation-runner-query-view";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { ForbiddenError, NotFoundError } from "@/server/dal/errors";
 import { operationRunService } from "@/server/services/operation-run-service";
 
@@ -17,7 +17,7 @@ interface OperationRunPageProps {
 export default async function OperationRunPage({
   params,
 }: OperationRunPageProps) {
-  const [{ user }, { runId }] = await Promise.all([requireSession(), params]);
+  const [{ user }, { runId }] = await Promise.all([requireWorkspacePageSession(), params]);
   const timezone = user.timezone || "UTC";
   const initialFetchedAtMs = getServerTimestampMs();
 

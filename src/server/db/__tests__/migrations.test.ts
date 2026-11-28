@@ -81,7 +81,8 @@ describe("Drizzle migrations integrity", () => {
       expect(tableNames).toContain("undo_snapshots");
       expect(tableNames).toContain("habit_saved_views");
       expect(tableNames).toContain("notification_outbox");
-      expect(tableNames).toHaveLength(40);
+      expect(tableNames).toContain("test_email_reservations");
+      expect(tableNames).toHaveLength(41);
 
       const habitColumnsRes = await client.execute(
         "PRAGMA table_info('habits')",

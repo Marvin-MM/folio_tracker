@@ -68,6 +68,7 @@ const emailPasswordEnabled = isEmailPasswordAuthEnabled();
 export const auth = betterAuth({
   appName: APP_NAME,
   baseURL: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
+  onAPIError: { errorURL: "/login" },
   secret: process.env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, {
     provider: "sqlite",

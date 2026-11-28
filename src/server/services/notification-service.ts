@@ -32,10 +32,10 @@ export class NotificationService {
   ): Promise<NotificationDispatchResult[]> {
     const deliver = async (
       channel: NotificationChannel,
-      message: NotificationPayload
+      pushOutcome?: Promise<boolean>
     ) => {
       try {
-        return await channel.send(message);
+        return await channel.send(payload, pushOutcome);
       } catch {
         return {
           channel: channel.name,
@@ -45,17 +45,12 @@ export class NotificationService {
       }
     };
     const push = this.channels.find((channel) => channel.name === "web_push");
-    const pushResult = push && deliver(push, payload);
+    const pushResult = push && deliver(push);
+    const pushOutcome = pushResult?.then(result => result.delivered);
     return Promise.all(
-      this.channels.map(async (channel) => {
+      this.channels.map((channel) => {
         if (channel === push && pushResult) return pushResult;
-        if (channel.name === "email" && pushResult) {
-          return deliver(channel, {
-            ...payload,
-            pushDelivered: (await pushResult).delivered,
-          });
-        }
-        return deliver(channel, payload);
+        return deliver(channel, channel.name === "email" ? pushOutcome : undefined);
       })
     );
   }

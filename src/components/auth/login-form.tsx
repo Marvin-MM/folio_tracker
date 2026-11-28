@@ -28,7 +28,7 @@ interface LoginFormProps {
   emailPasswordEnabled: boolean;
   resetSuccess?: boolean;
   verifiedSuccess?: boolean;
-  suspendedError?: boolean;
+  signInNotice?: string;
 }
 
 export function LoginForm({
@@ -37,7 +37,7 @@ export function LoginForm({
   emailPasswordEnabled,
   resetSuccess = false,
   verifiedSuccess = false,
-  suspendedError = false,
+  signInNotice,
 }: LoginFormProps) {
   const router = useRouter();
   const safeCallback = sanitizeCallbackUrl(callbackURL);
@@ -101,12 +101,12 @@ export function LoginForm({
         </CardHeader>
 
         <CardContent className="space-y-3">
-          {suspendedError ? (
+          {signInNotice ? (
             <div
               role="alert"
               className="rounded-md border border-overdue/30 bg-overdue/10 px-3 py-2 text-xs text-overdue"
             >
-              This account has been suspended and cannot access Folio.
+              {signInNotice}
             </div>
           ) : null}
           <GoogleAuthButton
@@ -139,12 +139,12 @@ export function LoginForm({
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {suspendedError ? (
+        {signInNotice ? (
           <div
             role="alert"
             className="rounded-md border border-overdue/30 bg-overdue/10 px-3 py-2 text-xs text-overdue"
           >
-            This account has been suspended and cannot access Folio.
+            {signInNotice}
           </div>
         ) : null}
 

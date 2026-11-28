@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { NotificationsSettingsPanel } from "@/components/workspace/notifications-settings-panel";
 import { SettingsSubnav } from "@/components/workspace/settings-subnav";
 import { ViewHeader } from "@/components/workspace/view-header";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { notificationRepository } from "@/server/dal/notification-repository";
 import { webPushTransport } from "@/server/providers/channels/web-push-notification-channel";
 
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 };
 
 export default async function NotificationsSettingsPage() {
-  const { user } = await requireSession();
+  const { user } = await requireWorkspacePageSession();
   const subscriptions =
     await notificationRepository.listPushSubscriptionsForUser(user.id);
 

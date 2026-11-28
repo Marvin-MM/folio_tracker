@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { TodayWorkspaceClient } from "@/components/workspace/today-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { taskRepository } from "@/server/dal/task-repository";
 import { habitService } from "@/server/services/habit-service";
 
@@ -16,7 +16,7 @@ interface TodayPageProps {
 
 export default async function TodayPage({ searchParams }: TodayPageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

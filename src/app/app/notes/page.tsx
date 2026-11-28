@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { NotesWorkspaceClient } from "@/components/workspace/notes-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { noteRepository } from "@/server/dal/note-repository";
 
 
@@ -15,7 +15,7 @@ interface NotesPageProps {
 
 export default async function NotesPage({ searchParams }: NotesPageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

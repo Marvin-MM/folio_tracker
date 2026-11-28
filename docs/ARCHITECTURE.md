@@ -35,7 +35,7 @@ flowchart TB
   end
 
   subgraph Infra["Persistence & External Services"]
-    DB[("Turso / libSQL (SQLite WAL) — 40 tables, primary and composite keys, FKs, CHECK & Partial Unique Indexes")]
+    DB[("Turso / libSQL (SQLite WAL) — 41 tables, primary and composite keys, FKs, CHECK & Partial Unique Indexes")]
     RDS[("Redis 3-Tier (Upstash -> ioredis -> Memory) — RateLimiter")]
     ING["Inngest v4 Durable Engine — 17 Functions, Plan-Safe Concurrency (default 5, crons 1) & LIMIT 200 Crons"]
     EXT["External Delivery & Identity (Resend, VAPID Web Push, Google OAuth)"]
@@ -95,7 +95,7 @@ flowchart LR
   end
 
   subgraph Foundations["Schema & Concrete Adapters"]
-    SCHEMA["src/server/db/ (40 Drizzle tables, migrations 0000-0014, authoritative Turso or SQLite WAL, withDbRetry)"]
+    SCHEMA["src/server/db/ (41 Drizzle tables, migrations 0000-0015, authoritative Turso or SQLite WAL, withDbRetry)"]
     ADAPT["External Adapters (Inngest v4, Resend, web-push, Upstash / ioredis / InMemory)"]
   end
 
@@ -117,16 +117,18 @@ flowchart LR
 | :--- | :--- | :--- |
 | `EventBus` | `InngestEventBus`, `InMemoryEventBus` | Post-commit durable event emission with deterministic deduplication `id` |
 | `NotificationChannel` (OCP) | `InAppNotificationChannel`, `WebPushNotificationChannel`, `EmailNotificationChannel` | Isolated per-channel delivery (`Promise.allSettled`, `404`/`410` auto-prune, email fallback) |
-| `RateLimiter` (ISP) | `UpstashRateLimiter`, `IoRedisRateLimiter` (Lua), `InMemoryRateLimiter` | Sliding-window protection (`auth` 10/10m, `project_invite` 20/1h, `habit_monitor_invite` 20/1h, `habit_history_import` 150/10m, `habit_month_pin` 10/15m, `test_push` 5/5m, `operation_invite` 20/1h, `operation_fork` 30/1h, `operation_flag` 30/1h) |
+| `RateLimiter` (ISP) | `UpstashRateLimiter`, `IoRedisRateLimiter` (Lua), `InMemoryRateLimiter` | Sliding-window protection (`auth` 10/10m, `project_invite` 20/1h, `habit_monitor_invite` 20/1h, `habit_history_import` 150/10m, `habit_month_pin` 10/15m, `operation_invite` 20/1h, `operation_fork` 30/1h, `operation_flag` 30/1h) |
 | `AuthEmailDispatcher` | `InngestAuthEmailDispatcher`, `ResendAuthEmailDispatcher`, `ConsoleAuthEmailDispatcher` | Verification & password-reset emails without logging raw tokens |
+
+The settings action, test API and test worker share a per-account test-email quota on the database primary. One atomic libSQL batch expires old reservations and claims a slot if fewer than two attempts remain active in the rolling 24-hour window. A worker retry reuses its reservation and Resend idempotency key. In the settings test, opted-in email starts alongside push. Fallback email waits for push to finish.
 
 ---
 
-## 3. Unified Entity-Relationship Model (40 Tables)
+## 3. Unified Entity-Relationship Model (41 Tables)
 
 Entity IDs generally use ULIDs. Memberships use composite keys and outbox rows use deterministic event IDs. Timestamps use Unix milliseconds. Recurring events also retain IANA timezones and local calendar keys. Foreign keys specify cascading deletion or nulling according to ownership.
 
-### 3A. Auth, Admin Audits, Projects, Tasks, Notes & Reminders (15 Tables)
+### 3A. Auth, Admin Audits, Projects, Tasks, Notes & Reminders (16 Tables)
 
 ```mermaid
 erDiagram
@@ -254,6 +256,12 @@ erDiagram
     integer quarantined_at "Nullable"
   }
   users ||--o{ notification_outbox : "queues"
+  test_email_reservations {
+    text user_id PK "FK CASCADE"
+    text request_id PK "Shared with Resend idempotency key"
+    integer reserved_at "Database UTC milliseconds"
+  }
+  users ||--o{ test_email_reservations : "reserves"
 
   users ||--o{ sessions : "holds"
   users ||--o{ accounts : "links"

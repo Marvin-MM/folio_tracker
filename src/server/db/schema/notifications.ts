@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   index,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
@@ -76,6 +77,16 @@ export type PushSubscriptionRecord = typeof pushSubscriptions.$inferSelect;
 export type NewPushSubscriptionRecord = typeof pushSubscriptions.$inferInsert;
 export type NotificationRecord = typeof notifications.$inferSelect;
 export type NewNotificationRecord = typeof notifications.$inferInsert;
+
+export const testEmailReservations = sqliteTable(
+  "test_email_reservations",
+  {
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    requestId: text("request_id").notNull(),
+    reservedAt: integer("reserved_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.requestId] })]
+);
 
 // Unreadable events are retained for explicit operator recovery.
 export const notificationOutbox = sqliteTable(

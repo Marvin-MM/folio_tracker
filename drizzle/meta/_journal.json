@@ -106,6 +106,13 @@
       "when": 1795876975588,
       "tag": "0014_notification_quarantine",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1795888525415,
+      "tag": "0015_test_email_quota",
+      "breakpoints": true
     }
   ]
 }

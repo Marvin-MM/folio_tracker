@@ -34,5 +34,5 @@ export interface NotificationDispatchResult {
 
 export interface NotificationChannel {
   readonly name: string;
-  send(payload: NotificationPayload): Promise<NotificationDispatchResult>;
+  send(payload: NotificationPayload, pushOutcome?: Promise<boolean>): Promise<NotificationDispatchResult>;
 }

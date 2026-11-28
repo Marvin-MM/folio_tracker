@@ -30,7 +30,7 @@ export const sendTestReminderFn = inngest.createFunction(
       entityId: "test-reminder",
       deliveryKey: event.id,
       deepLink: "/app/settings/notifications",
-      remindAt: Date.now(),
+      remindAt: event.ts,
       timezone: event.data.timezone,
     };
 

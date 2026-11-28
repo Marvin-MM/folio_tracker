@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { HabitsMonthClient } from "@/components/habits/habits-month-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import type { ScoringMode } from "@/server/domain/habit-analytics";
 import { habitMonitorService } from "@/server/services/habit-monitor-service";
 import { habitService } from "@/server/services/habit-service";
@@ -18,7 +18,7 @@ interface HabitsPageProps {
 
 export default async function HabitsPage({ searchParams }: HabitsPageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

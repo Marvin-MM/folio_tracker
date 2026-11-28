@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { RemindersWorkspaceClient } from "@/components/workspace/reminders-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { reminderRepository } from "@/server/dal/reminder-repository";
 
 
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 };
 
 export default async function RemindersPage() {
-  const { user } = await requireSession();
+  const { user } = await requireWorkspacePageSession();
   const timezone = user.timezone || "UTC";
   const initialFetchedAtMs = getServerTimestampMs();
   const items = await reminderRepository.listActiveForUserWithEntities(user.id);

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { authClient } from "@/lib/auth-client";
-import { sanitizeCallbackUrl } from "@/lib/redirect";
+import { loginUrlFor, sanitizeCallbackUrl } from "@/lib/redirect";
 
 interface GoogleAuthButtonProps {
   callbackURL: string;
@@ -39,6 +39,7 @@ export function GoogleAuthButton({
       const { error } = await authClient.signIn.social({
         provider: "google",
         callbackURL: safeCallback,
+        errorCallbackURL: loginUrlFor(safeCallback),
       });
       if (error) {
         setErrorMessage("Unable to sign in with Google. Please try again.");

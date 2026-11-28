@@ -1,6 +1,6 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
-import { sanitizeCallbackUrl } from "@/lib/redirect";
+import { loginUrlFor, WORKSPACE_PATH_HEADER } from "@/lib/redirect";
 
 /**
  * Next.js 16 optimistic network-boundary redirect & cache-isolation proxy.
@@ -18,20 +18,25 @@ import { sanitizeCallbackUrl } from "@/lib/redirect";
  * presence, preventing stale/revoked cookies from creating a redirect loop.
  */
 export function proxy(request: NextRequest) {
-  const { pathname, search } = request.nextUrl;
+  const { pathname, searchParams } = request.nextUrl;
 
   if (pathname === "/app" || pathname.startsWith("/app/")) {
     const sessionCookie = getSessionCookie(request);
+    const query = new URLSearchParams(searchParams);
+    query.delete("_rsc");
+    const target = query.size ? `${pathname}?${query}` : pathname;
     if (!sessionCookie) {
-      const loginUrl = new URL("/login", request.url);
-      const safeTarget = sanitizeCallbackUrl(`${pathname}${search}`);
-      loginUrl.searchParams.set("callbackURL", safeTarget);
+      const loginUrl = new URL(loginUrlFor(target), request.url);
       const redirectResponse = NextResponse.redirect(loginUrl);
       redirectResponse.headers.set("Cache-Control", "private, no-store");
       return redirectResponse;
     }
 
-    const response = NextResponse.next();
+    // Only pass the actual request target to the server render. Layouts and
+    // pages render concurrently and must agree on the expired-session redirect.
+    const headers = new Headers(request.headers);
+    headers.set(WORKSPACE_PATH_HEADER, target);
+    const response = NextResponse.next({ request: { headers } });
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }

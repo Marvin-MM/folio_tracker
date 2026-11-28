@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { OperationsHubQueryView } from "@/components/operations/operations-hub-query-view";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { operationService } from "@/server/services/operation-service";
 
 
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 };
 
 export default async function OperationsHubPage() {
-  const { user } = await requireSession();
+  const { user } = await requireWorkspacePageSession();
   const timezone = user.timezone || "UTC";
   const initialFetchedAtMs = getServerTimestampMs();
   const initialData = await operationService.listOperationsHub(user.id);

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { DayPageClient } from "@/components/habits/day-page-client";
 import { isFeatureEnabled } from "@/config/features";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { isValidDateKey } from "@/server/domain/habit-analytics";
 import { habitService } from "@/server/services/habit-service";
 import DayPageLoading from "./loading";
@@ -21,7 +21,7 @@ interface DayPageProps {
 }
 
 async function DayPageContent({ params }: DayPageProps) {
-  const [{ user }, { date }] = await Promise.all([requireSession(), params]);
+  const [{ user }, { date }] = await Promise.all([requireWorkspacePageSession(), params]);
   if (!isFeatureEnabled("dayPage") || !isValidDateKey(date)) {
     notFound();
   }

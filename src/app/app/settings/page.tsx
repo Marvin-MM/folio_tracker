@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { SettingsPanel } from "@/components/workspace/settings-panel";
 import { SettingsSubnav } from "@/components/workspace/settings-subnav";
 import { ViewHeader } from "@/components/workspace/view-header";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { userRepository } from "@/server/dal/user-repository";
 
 
@@ -27,7 +27,7 @@ function getSupportedTimezones(): string[] {
 }
 
 export default async function SettingsPage() {
-  const { user } = await requireSession();
+  const { user } = await requireWorkspacePageSession();
 
   const [profile, connectedProviders] = await Promise.all([
     userRepository.getById(user.id),

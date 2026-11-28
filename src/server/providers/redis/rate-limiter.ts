@@ -11,8 +11,7 @@ export type RateLimitBucket =
   | "habit_month_pin"
   | "operation_invite"
   | "operation_fork"
-  | "operation_flag"
-  | "test_push";
+  | "operation_flag";
 
 export interface RateLimitPolicy {
   maxRequests: number;
@@ -60,11 +59,6 @@ export const RATE_LIMIT_POLICIES: Record<RateLimitBucket, RateLimitPolicy> = {
     maxRequests: 30,
     windowMs: 60 * 60 * 1000,
     upstashWindow: "1 h",
-  },
-  test_push: {
-    maxRequests: 5,
-    windowMs: 5 * 60 * 1000,
-    upstashWindow: "5 m",
   },
 };
 
@@ -313,14 +307,6 @@ export class UpstashRateLimiter implements RateLimiter {
           RATE_LIMIT_POLICIES.operation_flag.upstashWindow
         ),
         prefix: "folio:rl:operation_flag",
-      }),
-      test_push: new Ratelimit({
-        redis,
-        limiter: Ratelimit.slidingWindow(
-          RATE_LIMIT_POLICIES.test_push.maxRequests,
-          RATE_LIMIT_POLICIES.test_push.upstashWindow
-        ),
-        prefix: "folio:rl:test_push",
       }),
     };
   }

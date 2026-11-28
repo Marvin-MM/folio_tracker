@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ProjectWorkspaceClient } from "@/components/workspace/project-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { ForbiddenError, NotFoundError } from "@/server/dal/errors";
 import { projectService } from "@/server/services/project-service";
 
@@ -20,7 +20,7 @@ export default async function ProjectPage({
   searchParams,
 }: ProjectPageProps) {
   const [{ user }, { projectId }, query] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     params,
     searchParams,
   ]);

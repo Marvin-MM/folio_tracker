@@ -46,13 +46,13 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 flowchart LR
   Browser["Browser / PWA\n(Warm Paper · Carbon Ink)"] --> Edge["Next.js 16 Edge & Proxy\nCSP · cacheComponents ('use cache') · private, no-store on /app, /api, /invite & ?token="]
   Edge --> Core["Server Actions · RSC · API\nZod -> requireSession -> Pure Domain & Services"]
-  Core --> Turso[("Turso / libSQL (40 Tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
+  Core --> Turso[("Turso / libSQL (41 Tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
   Core --> Redis[("Upstash / Local Redis\nRateLimiter")]
   Core -->|"Post-commit deterministic events"| Inngest["Inngest v4 (17 Functions)\nReminders · Nudges · Review Digests · Ops Staleness & Invites\nconcurrency: 5 (env-configurable) · LIMIT 200"]
   Inngest --> Channels["In-App · Web Push · Resend"]
 ```
 
-For full visual flowcharts, the 40-table ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+For full visual flowcharts, the 41-table ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
@@ -118,6 +118,8 @@ pnpm dlx inngest-cli@latest dev
 
 Open `http://localhost:3000` (health check: `http://localhost:3000/api/health`, local Inngest dashboard: `http://localhost:8288`).
 
+Stopping `bun start` with Ctrl+C can report exit code 130. When switching to `bun dev`, the first request includes development compilation. An expired workspace session redirects to sign-in and preserves the requested page. A connect timeout to `oauth2.googleapis.com:443` during sign-in means the server could not reach Google's token endpoint. Check DNS, outbound HTTPS and any required proxy from the machine running Next.js, then start a fresh sign-in.
+
 ---
 
 ## Environment Variables
@@ -136,13 +138,13 @@ All variables are documented in [`.env.example`](.env.example).
 | `NEXT_PUBLIC_SITE_URL` | Optional | Public canonical origin override for SEO metadata, sitemap, and Open Graph URLs (falls back to `BETTER_AUTH_URL` or `https://folio.renult.xyz`) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Production (optional locally) | Powers Google OAuth sign-in (sole sign-in method in production; local dev supports both Google and Email/Password) |
 | `ADMIN_EMAILS` | Optional | Comma-separated allowlist of verified user emails automatically promoted to `admin` at boot/runtime and automatically demoted when removed (fail-closed when unset) |
-| `RESEND_API_KEY` / `EMAIL_FROM` | Optional | Auth and invitation emails use redacted local logs when unset. Reminder, nudge and digest emails report skipped delivery. |
+| `RESEND_API_KEY` / `EMAIL_FROM` | Email delivery | The key authorizes sending. `EMAIL_FROM` supplies the full sender, such as `Folio <folio@example.com>`. With no key, reminders skip email and invitation and auth flows use redacted logs. |
 | `INNGEST_DEV` | Local Dev | Set `"1"` locally; omit in production |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | Production | Inngest Cloud authentication |
 | `INNGEST_CONCURRENCY_LIMIT` | Optional | Per-function worker concurrency cap (defaults to `5` for Inngest Free Plan) |
 | `REDIS_URL` | Local Dev | Optional local Redis (e.g. `redis://127.0.0.1:6379`); falls back to memory |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Production | Serverless Upstash Redis for rate limiting |
-| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Optional | Web Push VAPID keys (`VAPID_PRIVATE_KEY` is server-only) |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push | The key pair identifies the app to push services. The subject is the operator’s monitored `mailto:` address or public HTTPS contact URL. |
 
 ---
 
@@ -208,7 +210,7 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
     └── server/
         ├── auth.ts           # Better Auth config, anti-mass-assignment fields & unverified-link policy
         ├── admin-policy.ts   # Fail-closed ADMIN_EMAILS parser & fingerprint helpers
-        ├── db/               # 40 Drizzle tables (incl. operations*, operations-social*, admin_audit_logs, habit_month_*, habit_extensions*)
+        ├── db/               # 41 Drizzle tables (incl. operations*, operations-social*, admin_audit_logs, habit_month_*, habit_extensions*)
         ├── domain/           # Pure zero-I/O engines (operations interpolator/scanner/DTOs/handles, habit analytics, month locks)
         ├── dal/              # Tenant-scoped repos, direct-Turso RBAC/operation-auth, 'use cache' public readers, HabitMonitorReadDal
         ├── services/         # 17 ACID domain services + Vitest integration & security suites
@@ -233,7 +235,7 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
    ```
 2. **Google OAuth (required for production sign-in):** Create a Web OAuth 2.0 Client in Google Cloud Console with callback `https://<your-domain>/api/auth/callback/google`.
 3. **Web Push VAPID Keys:** Run `pnpm dlx web-push generate-vapid-keys` and configure `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT="mailto:notifications@<your-domain>"`.
-4. **Resend Email:** Verify your sending domain in Resend and set `RESEND_API_KEY` + `EMAIL_FROM="Folio <notifications@your-domain>"`.
+4. Configure the sending identity and key using the Resend setup below.
 5. **Upstash Redis:** Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` for distributed rate limiting.
 6. **Deploy on Vercel & Sync Inngest Cloud:**
    - Import the repository into Vercel, add all production environment variables (omit `INNGEST_DEV`, set `BETTER_AUTH_URL="https://<your-domain>"`), and deploy.
@@ -243,3 +245,19 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
    - `GET https://<your-domain>/api/health` → `200 { "status": "ok", "database": "connected" }` with `Cache-Control: private, no-store`.
    - `GET https://<your-domain>/sw.js` → `Cache-Control: no-cache, no-store, must-revalidate`.
    - Verify `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy` headers on responses.
+
+### Send from folio@example.com with Resend
+
+Apply pending migrations through `0015_test_email_quota` to the intended database before running the updated app and workers.
+
+1. In Resend → Domains, add **`example.com`**. In the DNS zone for `example.com`, publish the exact sending records shown for that subdomain, including DKIM and the return-path SPF and MX records. A DNS provider that automatically appends `example.com` expects relative record names. Leave existing mailbox MX records in place. Wait for Resend to show **Verified**. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
+2. Create a Resend API key with **Sending access** scoped to `example.com`. Set the two server-side values below in the environment that runs Folio and its notification workers. Restart locally or redeploy the relevant Vercel environment. In the Vercel dashboard, enter the sender value without surrounding quotes. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+
+   ```dotenv
+   RESEND_API_KEY="re_your_sending_key"
+   EMAIL_FROM="Folio <folio@example.com>"
+   ```
+
+3. Sign in to a test account, enable email reminders, and use **Settings → Notifications → Test multi-channel delivery**. `EMAIL_FROM` is passed to Resend in full, with outer whitespace trimmed. The recipient is the signed-in account’s email. Verify acceptance in the channel results and delivery in Resend’s email log. Leaving the sender blank selects Resend’s `onboarding@resend.dev` test sender, which can only send to the address associated with your Resend account.
+
+The settings test allows two eligible email attempts per account in a rolling 24 hours. A provider timeout can still mean Resend accepted a message, so it counts as an attempt. With email reminders disabled, a successful push skips email and uses no quota. Each test still attempts push and adds an in-app notification. Normal reminders, invitations and authentication emails use their existing delivery rules. Sending from a verified address works without a mailbox. To receive replies at that address, configure an inbox or forwarding with your mail host.

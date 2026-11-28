@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { UpcomingWorkspaceClient } from "@/components/workspace/upcoming-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { taskRepository } from "@/server/dal/task-repository";
 
 
@@ -17,7 +17,7 @@ export default async function UpcomingPage({
   searchParams,
 }: UpcomingPageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

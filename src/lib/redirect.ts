@@ -1,5 +1,11 @@
 import { DEFAULT_AUTHENTICATED_PATH } from "./constants";
 
+export const WORKSPACE_PATH_HEADER = "x-folio-workspace-path";
+
+export function loginUrlFor(path: string | null): string {
+  return `/login?${new URLSearchParams({ callbackURL: sanitizeCallbackUrl(path) })}`;
+}
+
 const AUTH_ROUTE_PREFIXES = [
   "/login",
   "/register",

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { OperationEditQueryView } from "@/components/operations/operation-edit-query-view";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { ForbiddenError, NotFoundError } from "@/server/dal/errors";
 import { operationService } from "@/server/services/operation-service";
 
@@ -17,7 +17,7 @@ interface OperationEditPageProps {
 export default async function OperationEditPage({
   params,
 }: OperationEditPageProps) {
-  const [{ user }, { id }] = await Promise.all([requireSession(), params]);
+  const [{ user }, { id }] = await Promise.all([requireWorkspacePageSession(), params]);
   const timezone = user.timezone || "UTC";
   const initialFetchedAtMs = getServerTimestampMs();
 

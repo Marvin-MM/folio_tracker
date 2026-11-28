@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { InboxWorkspaceClient } from "@/components/workspace/inbox-workspace-client";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { taskRepository } from "@/server/dal/task-repository";
 
 
@@ -15,7 +15,7 @@ interface InboxPageProps {
 
 export default async function InboxPage({ searchParams }: InboxPageProps) {
   const [{ user }, params] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     searchParams,
   ]);
 

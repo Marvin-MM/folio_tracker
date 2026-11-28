@@ -358,6 +358,7 @@ export function NotificationsSettingsPanel({
               <p className="text-[11px] text-muted-foreground">
                 Sends a live reminder to your In-App Bell, active Web Push
                 devices, and email ({emailRemindersEnabled ? "enabled" : "fallback only"}).
+                {" "}You can test email twice per rolling 24 hours.
               </p>
             </div>
             <Button

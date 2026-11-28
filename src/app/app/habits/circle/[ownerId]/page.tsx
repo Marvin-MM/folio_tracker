@@ -6,7 +6,7 @@ import { HabitsSubnav } from "@/components/habits/habits-subnav";
 import { Button } from "@/components/ui/button";
 import { ViewHeader } from "@/components/workspace/view-header";
 import { getServerTimestampMs } from "@/lib/query/clock";
-import { requireSession } from "@/server/dal/auth-guard";
+import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { ForbiddenError, NotFoundError } from "@/server/dal/errors";
 import { habitMonitorReadDal } from "@/server/dal/habits-social";
 import type { ScoringMode } from "@/server/domain/habit-analytics";
@@ -27,7 +27,7 @@ export default async function FriendHabitsPage({
   searchParams,
 }: FriendHabitsPageProps) {
   const [{ user }, routeParams, query] = await Promise.all([
-    requireSession(),
+    requireWorkspacePageSession(),
     params,
     searchParams,
   ]);

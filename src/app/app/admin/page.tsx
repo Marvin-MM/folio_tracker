@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { AdminPortalView } from "@/components/admin/admin-portal-view";
 import { getServerTimestampMs } from "@/lib/query/clock";
 import { requireAdmin } from "@/server/dal/auth-guard";
+import { redirectToWorkspaceLogin } from "@/server/dal/page-session";
 import { ForbiddenError, UnauthorizedError } from "@/server/dal/errors";
 import { adminService } from "@/server/services/admin-service";
 
@@ -19,7 +20,7 @@ export default async function AdminPortalPage() {
     user = authContext.user;
   } catch (error) {
     if (error instanceof UnauthorizedError) {
-      redirect("/login");
+      return redirectToWorkspaceLogin();
     }
     if (error instanceof ForbiddenError) {
       // Zero discovery leak: return 404 for authenticated non-admins

@@ -1,8 +1,9 @@
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, lte, sql } from "drizzle-orm";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
 import {
   notifications,
   pushSubscriptions,
+  testEmailReservations,
   type NotificationRecord,
   type PushSubscriptionRecord,
 } from "@/server/db/schema";
@@ -27,6 +28,7 @@ export interface UpsertPushSubscriptionInput {
 }
 
 export interface NotificationRepository {
+  reserveTestEmail(userId: string, requestId: string): Promise<boolean>;
   create(
     input: CreateNotificationInput,
     executor?: DbExecutor
@@ -60,6 +62,28 @@ export interface NotificationRepository {
 
 export class DrizzleNotificationRepository implements NotificationRepository {
   constructor(private readonly database: AppDatabase = db) {}
+
+  async reserveTestEmail(userId: string, requestId: string): Promise<boolean> {
+    const table = testEmailReservations;
+    const nowMs = sql`CAST(unixepoch('subsec') * 1000 AS INTEGER)`;
+    // One atomic batch on the primary. A worker retry can reuse its reservation
+    // and Resend idempotency key, even when both slots are already occupied.
+    const [, , reservation] = await withDbRetry(() => this.database.batch([
+      this.database.delete(table).where(and(
+        eq(table.userId, userId),
+        lte(table.reservedAt, sql`${nowMs} - ${24 * 60 * 60 * 1000}`),
+      )),
+      this.database.run(sql`
+        INSERT INTO ${table} (user_id, request_id, reserved_at)
+        SELECT ${userId}, ${requestId}, ${nowMs}
+        WHERE (SELECT COUNT(*) FROM ${table} WHERE ${table.userId} = ${userId}) < 2
+        ON CONFLICT (user_id, request_id) DO NOTHING
+      `),
+      this.database.select({ id: table.requestId }).from(table)
+        .where(and(eq(table.userId, userId), eq(table.requestId, requestId))),
+    ]));
+    return reservation.length > 0;
+  }
 
   async create(
     input: CreateNotificationInput,

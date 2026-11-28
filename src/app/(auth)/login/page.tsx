@@ -40,6 +40,14 @@ function AuthCardSkeleton() {
   );
 }
 
+function signInNotice(error?: string): string | undefined {
+  if (!error) return;
+  if (error === "suspended") return "This account has been suspended and cannot access Folio.";
+  if (error === "access_denied") return "Google sign-in was cancelled. You can try again.";
+  if (error === "invalid_code") return "Folio couldn’t complete sign-in with Google. Start a new sign-in to try again.";
+  return "Sign-in could not be completed. Please start a new sign-in.";
+}
+
 async function LoginPageContent({ searchParams }: LoginPageProps) {
   const [params, existingSession] = await Promise.all([
     searchParams,
@@ -59,9 +67,7 @@ async function LoginPageContent({ searchParams }: LoginPageProps) {
       emailPasswordEnabled={emailPasswordEnabled}
       resetSuccess={emailPasswordEnabled && params.reset === "success"}
       verifiedSuccess={emailPasswordEnabled && params.verified === "1"}
-      suspendedError={
-        params.error === "suspended" || Boolean(existingSession?.user.isSuspended)
-      }
+      signInNotice={signInNotice(existingSession?.user.isSuspended ? "suspended" : params.error)}
     />
   );
 }

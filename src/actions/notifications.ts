@@ -3,13 +3,9 @@
 import { z } from "zod";
 import { isAllowedWebPushEndpoint } from "@/lib/web-push-endpoint";
 import { requireSession } from "@/server/dal/auth-guard";
-import { RateLimitError } from "@/server/dal/errors";
 import { notificationRepository } from "@/server/dal/notification-repository";
 import type { PushSubscriptionRecord } from "@/server/db/schema";
 import type { NotificationDispatchResult } from "@/server/providers/notification-channel";
-import {
-  defaultRateLimiter,
-} from "@/server/providers/redis";
 import { notificationService } from "@/server/services/notification-service";
 import {
   actionErr,
@@ -94,17 +90,6 @@ export async function sendTestReminderAction(): Promise<
 > {
   try {
     const { user } = await requireSession();
-    const limitResult = await defaultRateLimiter.limit("test_push", user.id);
-    if (!limitResult.allowed) {
-      throw new RateLimitError({
-        message: `Test reminder limit reached (5 per 5 min). Retry in ${limitResult.retryAfterSeconds}s.`,
-        retryAfterSeconds: limitResult.retryAfterSeconds,
-        limit: limitResult.limit,
-        remaining: limitResult.remaining,
-        resetAtMs: limitResult.resetAtMs,
-      });
-    }
-
     const results = await notificationService.sendTestReminder(
       user.id,
       user.timezone || "UTC"
