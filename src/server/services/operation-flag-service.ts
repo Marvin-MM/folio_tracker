@@ -1,3 +1,4 @@
+import { enqueueNotification, dispatchQueuedNotification } from "./notification-outbox";
 import {
   ConflictError,
   NotFoundError,
@@ -9,16 +10,16 @@ import {
   resolveOperationAccess,
 } from "@/server/dal/operation-auth";
 import {
-  operationRepository,
+  DrizzleOperationRepository,
   type OperationRepository,
 } from "@/server/dal/operations";
 import {
-  operationsSocialRepository,
+  DrizzleOperationsSocialRepository,
   type OperationStepFlagWithReporter,
   type OperationsSocialRepository,
 } from "@/server/dal/operations-social";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase } from "@/server/db";
@@ -56,9 +57,9 @@ export class OperationFlagService {
 
   constructor(deps: OperationFlagServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.operations = deps.operations ?? operationRepository;
-    this.social = deps.social ?? operationsSocialRepository;
-    this.users = deps.users ?? userRepository;
+    this.operations = deps.operations ?? new DrizzleOperationRepository(this.database);
+    this.social = deps.social ?? new DrizzleOperationsSocialRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
     this.now = deps.now ?? (() => Date.now());
@@ -94,7 +95,7 @@ export class OperationFlagService {
 
     const nowMs = this.now();
 
-    const { flag, operation, reporterName } = await withDbRetry(() =>
+    const { flag, event } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
         const access = await resolveOperationAccess(
           {
@@ -142,37 +143,26 @@ export class OperationFlagService {
           tx
         );
 
-        return {
-          flag: created,
-          operation: access.operation,
-          reporterName: reporter?.name ?? "A runner",
-        };
+        const event =
+          access.operation.ownerId !== userId
+            ? await enqueueNotification(tx, userId, nowMs, {
+                id: `op-flag-${created.id}`,
+                name: "app/operation.step_flagged",
+                data: {
+                  flagId: created.id,
+                  operationId: access.operation.id,
+                  operationTitle: access.operation.title,
+                  ownerId: access.operation.ownerId,
+                  reporterName: reporter?.name ?? "A runner",
+                  stepKey: created.stepKey,
+                  messagePreview: cleanMessage.slice(0, 140),
+                },
+              })
+            : null;
+        return { flag: created, event };
       })
     );
-
-    if (operation.ownerId !== userId) {
-      try {
-        await this.eventBus.emit({
-          id: `op-flag-${flag.id}`,
-          name: "app/operation.step_flagged",
-          data: {
-            flagId: flag.id,
-            operationId: operation.id,
-            operationTitle: operation.title,
-            ownerId: operation.ownerId,
-            reporterName,
-            stepKey: flag.stepKey,
-            messagePreview: cleanMessage.slice(0, 140),
-          },
-        });
-      } catch (error) {
-        console.warn(
-          "Operation step flag notification emit failed:",
-          error instanceof Error ? error.message : "Unknown error"
-        );
-      }
-    }
-
+    if (event) await dispatchQueuedNotification(this.database, this.eventBus, event);
     return flag;
   }
 

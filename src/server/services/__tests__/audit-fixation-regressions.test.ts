@@ -49,7 +49,6 @@ import {
 } from "@/server/providers/channels/web-push-notification-channel";
 import { InMemoryEventBus } from "@/server/providers/event-bus";
 import { InMemoryRateLimiter } from "@/server/providers/redis/rate-limiter";
-import { InMemoryUnreadCounterCache } from "@/server/providers/redis/unread-counter-cache";
 import { AccountService } from "@/server/services/account-service";
 import { HabitMonitorService } from "@/server/services/habit-monitor-service";
 import { HabitService } from "@/server/services/habit-service";
@@ -108,10 +107,7 @@ describe("End-to-End Audit Fixation Regressions — Security, Concurrency, Offli
     reminderRepo = new DrizzleReminderRepository(conn.db);
     notifRepo = new DrizzleNotificationRepository(conn.db);
     userRepo = new DrizzleUserRepository(conn.db);
-    workspaceRepo = new DrizzleWorkspaceRepository(
-      conn.db,
-      new InMemoryUnreadCounterCache()
-    );
+    workspaceRepo = new DrizzleWorkspaceRepository(conn.db);
 
     const bus = new InMemoryEventBus();
     const rateLimiter = new InMemoryRateLimiter({ now: () => fixedNowMs });
@@ -166,7 +162,6 @@ describe("End-to-End Audit Fixation Regressions — Security, Concurrency, Offli
       projects: projectRepo,
       reminders: reminderRepo,
       operationsSocial: opSocialRepo,
-      unreadCache: new InMemoryUnreadCounterCache(),
       eventBus: bus,
     });
 
@@ -620,7 +615,7 @@ describe("End-to-End Audit Fixation Regressions — Security, Concurrency, Offli
     });
 
     const mockTransport: PushTransport = {
-      isConfigured: () => true,
+      configuration: () => "ready",
       async send(sub) {
         if (sub.endpoint.endsWith("expired-410")) {
           const err = new Error("Gone") as Error & { statusCode: number };
@@ -649,13 +644,32 @@ describe("End-to-End Audit Fixation Regressions — Security, Concurrency, Offli
         remindAt: fixedNowMs,
         timezone: "UTC",
       })
-    ).rejects.toThrow("Service Unavailable");
+    ).rejects.toThrow("Transient Web Push delivery failure.");
 
     // Expired 410 subscription was pruned; 503 subscription remains intact for retry
     const remaining = await notifRepo.listPushSubscriptionsForUser(ownerId);
     expect(remaining.map((s) => s.endpoint)).toEqual([
       "https://fcm.googleapis.com/fcm/send/transient-503",
     ]);
+  });
+
+  it("keeps scheduled reminders visible beside the newest 150 deliveries", async () => {
+    const [task] = await conn.db.insert(tasks).values({ userId: ownerId, title: "Delivery history" }).returning();
+    await conn.client.execute({
+      sql: `WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<151)
+        INSERT INTO reminders(id,user_id,task_id,remind_at,sent_at,status,created_at,updated_at)
+        SELECT 'history-' || n, ?, ?, n, n, 'sent', n, n FROM seq`,
+      args: [ownerId, task!.id],
+    });
+    const repo = new DrizzleReminderRepository(conn.db);
+    const scheduled = await repo.create({ userId: ownerId, taskId: task!.id, noteId: null,
+      remindAt: fixedNowMs, timezone: "UTC", status: "scheduled" });
+    const rows = await repo.listActiveForUserWithEntities(ownerId);
+    expect(rows.some(row => row.reminder.id === scheduled.id)).toBe(true);
+    const history = rows.filter(row => row.reminder.status === "sent");
+    expect(history).toHaveLength(150);
+    expect(history[0]?.reminder.id).toBe("history-151");
+    expect(history.some(row => row.reminder.id === "history-1")).toBe(false);
   });
 
   it("DB-01 & ST-03: deduplicates system notifications via partial unique index and normalizes public cache tags", async () => {

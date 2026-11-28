@@ -1,8 +1,10 @@
-import { NextResponse } from "next/server";
+import { connection, NextResponse } from "next/server";
 import { libsqlClient } from "@/server/db";
 
 
 export async function GET() {
+  await connection();
+  const start = performance.now();
   try {
     await libsqlClient.execute("SELECT 1");
     return NextResponse.json(
@@ -14,6 +16,7 @@ export async function GET() {
       {
         status: 200,
         headers: {
+          "Server-Timing": `db;dur=${(performance.now() - start).toFixed(1)}`,
           "Cache-Control": "private, no-store",
         },
       }
@@ -28,6 +31,7 @@ export async function GET() {
       {
         status: 503,
         headers: {
+          "Server-Timing": `db;dur=${(performance.now() - start).toFixed(1)}`,
           "Cache-Control": "private, no-store",
         },
       }

@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import { canUserReadEntity } from "@/server/dal/auth-guard";
 import {
   reminderRepository,
@@ -122,50 +123,63 @@ export async function executeScheduledReminderDelivery(
 
   const target = getReminderTarget(claimed);
 
-  // 3. Load scoped entity context (re-enforces `canUserReadEntity` inside repository)
-  const summary = await runStep("load-entity-context", async () => {
-    return remRepo.getEntitySummary(
-      claimed.taskId
-        ? { taskId: claimed.taskId, noteId: null }
-        : { noteId: claimed.noteId!, taskId: null },
+  const send = async (
+    channel: NotificationChannel,
+    pushDelivered?: boolean
+  ): Promise<NotificationDispatchResult> => {
+    const summary = await remRepo.getEntitySummary(
+      target.entityType === "task"
+        ? { taskId: target.entityId }
+        : { noteId: target.entityId },
       userId,
       database
     );
-  });
-
-  if (!summary) {
-    // Access vanished or entity was deleted right between claim and load; send nothing
-    return {
-      status: "cancelled_access_revoked",
+    if (!summary)
+      return {
+        channel: channel.name,
+        delivered: false,
+        skipped: true,
+        detail: "Access revoked.",
+      };
+    const payload: NotificationPayload = {
+      userId,
+      type: "reminder.due",
+      title: summary.title,
+      body: summary.snippet,
+      entityType: target.entityType,
+      entityId: target.entityId,
       reminderId,
-      expectedVersion: version,
+      deliveryKey: `reminder-${reminderId}-v${version}`,
+      deepLink: summary.deepLink,
+      remindAt: claimed.remindAt,
+      timezone: claimed.timezone,
+      pushDelivered,
     };
-  }
-
-  const payload: NotificationPayload = {
-    userId,
-    type: "reminder.due",
-    title: summary.title,
-    body: summary.snippet,
-    entityType: target.entityType,
-    entityId: target.entityId,
-    reminderId,
-    deepLink: summary.deepLink,
-    remindAt: claimed.remindAt,
-    timezone: claimed.timezone,
+    return channel.send(payload);
   };
 
-  const inAppResult = await runStep("dispatch-in-app", async () => {
-    return inApp.send(payload);
-  });
-
-  const webPushResult = await runStep("dispatch-web-push", async () => {
-    return webPush.send(payload);
-  });
-
-  const emailResult = await runStep("dispatch-email", async () => {
-    return email.send(payload);
-  });
+  const [inAppResult, webPushResult] = await Promise.all([
+    runStep("dispatch-in-app", () => send(inApp)),
+    runStep("dispatch-web-push", () => send(webPush)).catch(exhaustedPushResult),
+  ]);
+  const emailResult = await runStep("dispatch-email", () =>
+    send(email, webPushResult.delivered)
+  );
+  if (
+    [inAppResult, webPushResult, emailResult].every(
+      (result) => result.detail === "Access revoked."
+    )
+  ) {
+    await runStep("cancel-revoked-claim", () =>
+      remSvc.cancelForRevokedAccess(
+        reminderId,
+        userId,
+        version,
+        claimed.sentAt ?? undefined
+      )
+    );
+    return { status: "cancelled_access_revoked", reminderId, expectedVersion: version };
+  }
 
   return {
     status: "delivered",

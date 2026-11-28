@@ -1,7 +1,11 @@
+import { purgeAgedNotificationQuarantine, reconcileNotifications, type OutboxCursor } from "./notification-outbox";
+import { defaultEventBus, type EventBus } from "@/server/providers/event-bus";
+import { webPushTransport } from "@/server/providers/channels/web-push-notification-channel";
+import { sql } from "drizzle-orm";
 import { getConfiguredAdminEmails } from "@/server/admin-policy";
 import { isEmailPasswordAuthEnabled, isGoogleOAuthConfigured } from "@/server/auth";
 import {
-  adminRepository,
+  DrizzleAdminRepository,
   type AdminRepository,
   type AdminUserDirectoryFilter,
   type AdminUsersDirectoryPage,
@@ -16,7 +20,7 @@ import {
   NotFoundError,
   ValidationError,
 } from "@/server/dal/errors";
-import { db, libsqlClient, withDbRetry, type AppDatabase } from "@/server/db";
+import { db, withDbRetry, type AppDatabase } from "@/server/db";
 import {
   DEFAULT_INNGEST_CONCURRENCY,
   INNGEST_CRON_CONCURRENCY,
@@ -30,8 +34,7 @@ import {
 import {
   DEFAULT_OUTBOX_MIN_AGE_MS,
   DEFAULT_SWEEPER_BATCH_SIZE,
-  reminderService,
-  type ReminderService,
+  ReminderService,
 } from "@/server/services/reminder-service";
 
 export type HealthProbeStatus = "healthy" | "fallback" | "degraded";
@@ -105,14 +108,19 @@ interface LiveSubsystemProbes {
 }
 
 export class AdminService {
+  private readonly repo: AdminRepository;
+  private readonly reminders: Pick<ReminderService, "reconcileUndispatchedBatch">;
+
   constructor(
-    private readonly repo: AdminRepository = adminRepository,
+    repo?: AdminRepository,
     private readonly database: AppDatabase = db,
-    private readonly reminders: Pick<
-      ReminderService,
-      "reconcileUndispatchedBatch"
-    > = reminderService
-  ) {}
+    reminders?: Pick<ReminderService, "reconcileUndispatchedBatch">,
+    private readonly bus: EventBus = defaultEventBus,
+    private readonly now: () => number = Date.now
+  ) {
+    this.repo = repo ?? new DrizzleAdminRepository(database);
+    this.reminders = reminders ?? new ReminderService({ database, eventBus: bus, now });
+  }
 
   private async probeLiveSubsystems(): Promise<LiveSubsystemProbes> {
     const redisBackend = getRedisBackend();
@@ -124,7 +132,7 @@ export class AdminService {
       }> => {
         try {
           const t0 = performance.now();
-          await withTimeout(libsqlClient.execute("SELECT 1"), PROBE_TIMEOUT_MS);
+          await withTimeout(this.database.get(sql`SELECT 1`), PROBE_TIMEOUT_MS);
           return {
             status: "healthy",
             latencyMs: Math.max(0, Math.round(performance.now() - t0)),
@@ -195,11 +203,12 @@ export class AdminService {
     pushSubscriptionsCount: number,
     probes: LiveSubsystemProbes
   ): PlatformHealthReport {
-    const checkedAtMs = Date.now();
+    const checkedAtMs = this.now();
 
     const dbUrl = process.env.TURSO_DATABASE_URL?.trim() || "file:local.db";
     const dbMode =
-      dbUrl.startsWith("libsql://") || dbUrl.startsWith("https://")
+      (!dbUrl.startsWith("file:") && dbUrl !== ":memory:") ||
+      Boolean(process.env.TURSO_SYNC_URL?.trim())
         ? "Turso Remote"
         : "Local SQLite (WAL)";
 
@@ -229,13 +238,12 @@ export class AdminService {
     const authStatus: HealthProbeStatus =
       !emailPasswordEnabled && !googleConfigured ? "degraded" : "healthy";
 
-    const vapidReady = Boolean(
-      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() &&
-        process.env.VAPID_PRIVATE_KEY?.trim()
-    );
+    const vapidStatus = webPushTransport.configuration();
+    const vapidReady = vapidStatus === "ready";
     const resendReady = Boolean(process.env.RESEND_API_KEY?.trim());
-    const channelsStatus: HealthProbeStatus =
-      vapidReady && resendReady ? "healthy" : "fallback";
+    const channelsStatus: HealthProbeStatus = vapidStatus === "invalid"
+      ? "degraded"
+      : vapidReady && resendReady ? "healthy" : "fallback";
 
     const subsystems: HealthSubsystemCheck[] = [
       {
@@ -249,12 +257,12 @@ export class AdminService {
         latencyMs: probes.dbLatencyMs,
         details: [
           { label: "Mode", value: dbMode },
-          { label: "Schema", value: "35 tables · ULID · FKs ON" },
+          { label: "Schema", value: "Drizzle migrations · foreign keys" },
         ],
       },
       {
         key: "redis",
-        label: "Rate Limit & Counter Cache",
+        label: "Rate Limiting",
         status: probes.redisStatus,
         summary: probes.redisLabel,
         latencyMs: probes.redisLatencyMs,
@@ -301,13 +309,13 @@ export class AdminService {
         key: "channels",
         label: "Delivery Channels",
         status: channelsStatus,
-        summary: `${vapidReady ? "VAPID Push Ready" : "Push Inactive"} · ${resendReady ? "Resend Active" : "Console Email"}`,
+        summary: `${vapidReady ? "VAPID Push Ready" : vapidStatus === "invalid" ? "Invalid VAPID configuration" : "Push Inactive"} · ${resendReady ? "Resend Active" : "Notification email disabled"}`,
         latencyMs: null,
         details: [
           { label: "Push Devices", value: `${pushSubscriptionsCount}` },
           {
             label: "Email Transport",
-            value: resendReady ? "Resend API" : "Dev Console",
+            value: resendReady ? "Resend API" : "Auth/invite console only",
           },
         ],
       },
@@ -341,7 +349,7 @@ export class AdminService {
   }
 
   async getOverviewSummary(days = 14): Promise<AdminOverviewSummaryPayload> {
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const [kpis, dailySeries, probes] = await Promise.all([
       this.repo.getPlatformKpis(nowMs),
       this.repo.getDailyPlatformSeries(days, nowMs),
@@ -366,7 +374,7 @@ export class AdminService {
   async getUsersDirectorySection(
     options: AdminUserDirectoryFilter = {}
   ): Promise<AdminUsersSectionPayload> {
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const usersPage = await this.repo.listUsersDirectory(options, nowMs);
     return {
       generatedAtMs: nowMs,
@@ -378,7 +386,7 @@ export class AdminService {
     category: PlatformTimelineCategory = "all",
     limit = 60
   ): Promise<AdminTimelineSectionPayload> {
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const timeline = await this.repo.listPlatformTimeline(category, limit);
     return {
       generatedAtMs: nowMs,
@@ -389,7 +397,7 @@ export class AdminService {
   async getOverview(
     options: AdminOverviewQueryOptions = {}
   ): Promise<AdminOverviewPayload> {
-    const nowMs = Date.now();
+    const nowMs = this.now();
     const [kpis, dailySeries, usersPage, timeline, probes] = await Promise.all([
       this.repo.getPlatformKpis(nowMs),
       this.repo.getDailyPlatformSeries(options.days ?? 14, nowMs),
@@ -418,27 +426,59 @@ export class AdminService {
   async reconcileOutboxNow(actorUserId: string): Promise<{
     reconciledCount: number;
   }> {
-    const reconciledCount = await this.reminders.reconcileUndispatchedBatch(
+    const reminderCount = await this.reminders.reconcileUndispatchedBatch(
       DEFAULT_SWEEPER_BATCH_SIZE,
       DEFAULT_OUTBOX_MIN_AGE_MS
     );
+    const nowMs = this.now();
+    const social = await reconcileNotifications(
+      this.database, this.bus, { nowMs, cutoff: nowMs - DEFAULT_OUTBOX_MIN_AGE_MS }
+    );
+    const reconciledCount = reminderCount + social.delivered;
 
     await withDbRetry(() =>
       this.repo.recordAuditLog({
         actorUserId,
         action: "admin.outbox_reconciled",
-        targetType: "reminder",
-        metadata: { reconciledCount },
+        targetType: "system",
+        metadata: { reconciledCount, unreadable: social.unreadable },
       })
     );
 
     return { reconciledCount };
   }
 
+  async retryQuarantinedNotifications(actorUserId: string, after?: OutboxCursor) {
+    const result = await reconcileNotifications(this.database, this.bus, {
+      after, retryQuarantine: true, nowMs: this.now(),
+    });
+    await withDbRetry(() => this.repo.recordAuditLog({
+      actorUserId,
+      action: "admin.notification_quarantine_retried",
+      targetType: "system",
+      metadata: { delivered: result.delivered, unreadable: result.unreadable },
+    }));
+    return result;
+  }
+
+  async purgeQuarantinedNotifications(actorUserId: string) {
+    const nowMs = this.now();
+    return withDbRetry(() => this.database.transaction(async (tx) => {
+      const purged = await purgeAgedNotificationQuarantine(tx, nowMs);
+      await this.repo.recordAuditLog({
+        actorUserId,
+        action: "admin.notification_quarantine_purged",
+        targetType: "system",
+        metadata: { purged },
+      }, tx);
+      return { purged };
+    }));
+  }
+
   async sweepExpiredRecordsNow(
     actorUserId: string
   ): Promise<SweepExpiredSummary> {
-    const nowMs = Date.now();
+    const nowMs = this.now();
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
         const summary = await this.repo.sweepExpiredRecords(nowMs, tx);

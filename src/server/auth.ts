@@ -1,5 +1,8 @@
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { z } from "zod";
+import { isValidIanaTimezone } from "./services/user-preferences-service";
+import { dispatchAuthEmail } from "./providers/dispatch-auth-email";
 import { nextCookies } from "better-auth/next-js";
 import { and, eq } from "drizzle-orm";
 import { ulid } from "ulidx";
@@ -78,6 +81,7 @@ export const auth = betterAuth({
         required: false,
         defaultValue: "UTC",
         input: true,
+        validator: { input: z.string().refine(isValidIanaTimezone, "Invalid timezone.") },
       },
       emailRemindersEnabled: {
         type: "boolean",
@@ -116,37 +120,26 @@ export const auth = betterAuth({
     minPasswordLength: 8,
     maxPasswordLength: 128,
     sendResetPassword: async ({ user, url }) => {
-      // Avoid awaiting remote SMTP/API inline where timing could leak account existence
-      void authEmailDispatcher
-        .sendPasswordResetEmail({
+      await dispatchAuthEmail("password_reset", () =>
+        authEmailDispatcher.sendPasswordResetEmail({
           to: user.email,
           recipientName: user.name,
           resetUrl: url,
         })
-        .catch((error: unknown) => {
-          console.error(
-            "AuthEmailDispatcher password reset error:",
-            error instanceof Error ? error.message : "Unknown error"
-          );
-        });
+      );
     },
   },
   emailVerification: {
     sendOnSignUp: emailPasswordEnabled,
     autoSignInAfterVerification: true,
     sendVerificationEmail: async ({ user, url }) => {
-      void authEmailDispatcher
-        .sendVerificationEmail({
+      await dispatchAuthEmail("verification", () =>
+        authEmailDispatcher.sendVerificationEmail({
           to: user.email,
           recipientName: user.name,
           verificationUrl: url,
         })
-        .catch((error: unknown) => {
-          console.error(
-            "AuthEmailDispatcher verification error:",
-            error instanceof Error ? error.message : "Unknown error"
-          );
-        });
+      );
     },
   },
   socialProviders:
@@ -250,6 +243,7 @@ export const auth = betterAuth({
       secure: isProduction,
     },
     database: {
+      joins: true,
       generateId: () => ulid(),
     },
   },

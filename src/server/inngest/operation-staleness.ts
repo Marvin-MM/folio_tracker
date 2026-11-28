@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import { Resend } from "resend";
 import { APP_NAME } from "@/lib/constants";
 import {
@@ -218,6 +219,7 @@ export async function deliverStaleOperationNudge(
   const notifPayload: NotificationPayload = {
     userId: payload.ownerId,
     type: "operation_stale",
+    deliveryKey: payload.dedupKey,
     title: `Review due: ${payload.operationTitle}`,
     body: `Your operation "${payload.operationTitle}" hasn't been verified in ${payload.daysSinceVerified} days — review steps or mark verified.`,
     entityType: "operation",
@@ -234,12 +236,12 @@ export async function deliverStaleOperationNudge(
 
   const pushResult = await runStep("deliver-web-push", () =>
     webPushChannel.send(notifPayload)
-  );
+  ).catch(exhaustedPushResult);
   results.push(pushResult);
 
   if (!pushResult.delivered) {
     const emailResult = await runStep("deliver-email-fallback", () =>
-      emailChannel.send(notifPayload)
+      emailChannel.send({ ...notifPayload, pushDelivered: pushResult.delivered })
     );
     results.push(emailResult);
   }
@@ -332,23 +334,49 @@ export const sendOperationInviteInAppFn = inngest.createFunction(
       const payload: NotificationPayload = {
         userId: data.ownerId,
         type: "operation_step_flagged",
+        deliveryKey: `flag-${data.flagId}`,
         title: `Step flagged on "${data.operationTitle}"`,
         body: `${data.reporterName}: "${data.messagePreview}"`,
         entityType: "operation",
         entityId: data.operationId,
         deepLink: `/app/operations/${data.operationId}`,
       };
-      await step.run("flag-in-app", () => defaultInAppChannel.send(payload));
-      await step.run("flag-push", () => defaultWebPushChannel.send(payload));
-      return { delivered: true, kind: "step_flagged" };
+      const send = async (channel: NotificationChannel) =>
+        (await operationsSocialRepository.canReceiveFlag(
+          data.flagId,
+          data.operationId,
+          data.ownerId
+        ))
+          ? channel.send(payload)
+          : { channel: channel.name, delivered: false, skipped: true };
+      const results = await Promise.all([
+        step.run("flag-in-app", () => send(defaultInAppChannel)),
+        step.run("flag-push", () => send(defaultWebPushChannel)).catch(exhaustedPushResult),
+      ]);
+      return { channels: results, kind: "step_flagged" };
     }
 
     const data = event.data;
+    const isPending = async () => {
+      const row = await operationsSocialRepository.getInvitationById(data.invitationId);
+      if (
+        !row ||
+        row.status !== "pending" ||
+        row.expiresAt <= Date.now() ||
+        row.targetUserId !== data.targetUserId
+      )
+        return false;
+      return (
+        (await operationsSocialRepository.findVerifiedUserByEmail(row.targetEmail))
+          ?.id === data.targetUserId
+      );
+    };
     const roleLabel =
       data.role === "collaborator" ? "Collaborator" : "Viewer";
     const payload: NotificationPayload = {
       userId: data.targetUserId,
       type: "operation_invited",
+      deliveryKey: `operation-invite-${data.invitationId}`,
       title: `${data.inviterName} shared an operation with you`,
       body: `You've been invited as ${roleLabel} on "${data.operationTitle}".`,
       entityType: "operation_invitation",
@@ -356,9 +384,15 @@ export const sendOperationInviteInAppFn = inngest.createFunction(
       deepLink: "/app/operations?tab=shared",
     };
 
-    await step.run("invite-in-app", () => defaultInAppChannel.send(payload));
-    await step.run("invite-push", () => defaultWebPushChannel.send(payload));
-    return { delivered: true, kind: "invited_in_app" };
+    const send = async (channel: NotificationChannel) =>
+      (await isPending())
+        ? channel.send(payload)
+        : { channel: channel.name, delivered: false, skipped: true };
+    const results = await Promise.all([
+      step.run("invite-in-app", () => send(defaultInAppChannel)),
+      step.run("invite-push", () => send(defaultWebPushChannel)).catch(exhaustedPushResult),
+    ]);
+    return { channels: results, kind: "invited_in_app" };
   }
 );
 
@@ -379,6 +413,16 @@ export const sendOperationInviteEmailFn = inngest.createFunction(
     const roleLabel = role === "collaborator" ? "Collaborator" : "Viewer";
 
     return step.run("dispatch-operation-invite-email", async () => {
+      const row = await operationsSocialRepository.getInvitationById(
+        event.data.invitationId
+      );
+      if (
+        !row ||
+        row.status !== "pending" ||
+        row.expiresAt <= Date.now() ||
+        row.targetEmail !== targetEmail
+      )
+        return { delivered: false };
       const apiKey = process.env.RESEND_API_KEY?.trim();
       const from =
         process.env.EMAIL_FROM?.trim() || `${APP_NAME} <onboarding@resend.dev>`;
@@ -392,7 +436,7 @@ export const sendOperationInviteEmailFn = inngest.createFunction(
             operationTitle,
           })
         );
-        return { delivered: true, provider: "console" };
+        return { delivered: false, provider: "console" };
       }
 
       const resend = new Resend(apiKey);
@@ -407,12 +451,15 @@ export const sendOperationInviteEmailFn = inngest.createFunction(
         </div>
       `;
 
-      const res = await resend.emails.send({
-        from,
-        to: targetEmail,
-        subject: `${inviterName} invited you to "${operationTitle}" on ${APP_NAME}`,
-        html,
-      });
+      const res = await resend.emails.send(
+        {
+          from,
+          to: targetEmail,
+          subject: `${inviterName} invited you to "${operationTitle}" on ${APP_NAME}`,
+          html,
+        },
+        { idempotencyKey: `operation-invite-${event.data.invitationId}` }
+      );
 
       if (res.error) {
         throw new Error(`Resend operation invite error: ${res.error.message}`);

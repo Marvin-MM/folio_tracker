@@ -8,8 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getServerTimestampMs } from "@/lib/query/clock";
 import {
   requireSession,
-  resolveLiveUserShellStatus,
 } from "@/server/dal/auth-guard";
+import { isAdminEmail } from "@/server/admin-policy";
 import { ForbiddenError, UnauthorizedError } from "@/server/dal/errors";
 import { notificationRepository } from "@/server/dal/notification-repository";
 import { workspaceRepository } from "@/server/dal/workspace-repository";
@@ -75,21 +75,9 @@ async function AuthenticatedAppShell({
     throw error;
   }
 
-  const [shellUser, cookieStore] = await Promise.all([
-    resolveLiveUserShellStatus(user.id),
-    cookies(),
-  ]);
-
-  if (shellUser.isSuspended) {
-    redirect("/login?error=suspended");
-  }
-
-  const initialRailCollapsed =
-    cookieStore.get("folio-rail-collapsed")?.value === "1";
-  const timezone = shellUser.timezone || user.timezone || "UTC";
-  const resolvedName = shellUser.name || user.name;
-  const resolvedEmailReminders =
-    shellUser.emailRemindersEnabled ?? user.emailRemindersEnabled ?? true;
+  const cookieStore = await cookies();
+  const initialRailCollapsed = cookieStore.get("folio-rail-collapsed")?.value === "1";
+  const timezone = user.timezone || "UTC";
   const initialFetchedAtMs = getServerTimestampMs();
   const [summary, initialNotifications] = await Promise.all([
     workspaceRepository.getSidebarSummary(user.id, timezone),
@@ -98,13 +86,14 @@ async function AuthenticatedAppShell({
 
   return (
     <WorkspaceShell
+      key={user.id}
       user={{
         id: user.id,
-        name: resolvedName,
+        name: user.name,
         email: user.email,
         timezone,
-        emailRemindersEnabled: resolvedEmailReminders,
-        isAdmin: shellUser.isAdmin,
+        emailRemindersEnabled: user.emailRemindersEnabled ?? true,
+        isAdmin: user.emailVerified && isAdminEmail(user.email),
       }}
       summary={summary}
       initialNotifications={initialNotifications}

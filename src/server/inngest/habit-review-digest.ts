@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import { Resend } from "resend";
 import { APP_NAME } from "@/lib/constants";
 import {
@@ -442,6 +443,7 @@ export async function executeHabitReviewDigestDelivery(
   const payload: NotificationPayload = {
     userId: input.monitorUserId,
     type: "habit.review_open",
+    deliveryKey: input.dedupKey,
     title: `${context.ownerName}'s habit review window is open`,
     body: `${context.ownerName}'s habit review window is now open${pctSegment} — view progress and leave feedback.`,
     entityType: "habit_review",
@@ -463,9 +465,9 @@ export async function executeHabitReviewDigestDelivery(
   );
   const webPushResult = await runStep("dispatch-digest-web-push", () =>
     webPush.send(payload)
-  );
+  ).catch(exhaustedPushResult);
   const emailResult = await runStep("dispatch-digest-email", () =>
-    email.send(payload)
+    email.send({ ...payload, pushDelivered: webPushResult.delivered })
   );
 
   return {
@@ -547,6 +549,25 @@ export const sendHabitMonitorRequestFn = inngest.createFunction(
   },
   async ({ event, step }) => {
     const { requestId, ownerName, targetUserId, scope } = event.data;
+    const sendIfPending = async (
+      channel: NotificationChannel,
+      payload: NotificationPayload
+    ) => {
+      const [request, recipient] = await Promise.all([
+        habitSocialRepository.findRequestById(requestId),
+        habitSocialRepository.findUserById(targetUserId),
+      ]);
+      if (
+        request?.status === "pending" &&
+        request.expiresAt > Date.now() &&
+        request.targetUserId === targetUserId &&
+        recipient?.emailVerified &&
+        !recipient.isSuspended
+      ) {
+        return channel.send(payload);
+      }
+      return { channel: channel.name, delivered: false, skipped: true };
+    };
     const scopeText =
       scope === "all" ? "all their habits" : "selected habits";
     const payload: NotificationPayload = {
@@ -556,14 +577,20 @@ export const sendHabitMonitorRequestFn = inngest.createFunction(
       body: `Accept or decline to monitor ${scopeText} and share periodic check-in reviews.`,
       entityType: "habit_monitor_request",
       entityId: requestId,
+      deliveryKey: `monitor-invite-${requestId}`,
       deepLink: "/app/habits/circle",
     };
 
-    await step.run("dispatch-req-in-app", () => defaultInAppChannel.send(payload));
-    await step.run("dispatch-req-push", () => defaultWebPushChannel.send(payload));
-    await step.run("dispatch-req-email", () => defaultEmailChannel.send(payload));
-
-    return { dispatched: true };
+    const [inApp, push] = await Promise.all([
+      step.run("dispatch-req-in-app", () => sendIfPending(defaultInAppChannel, payload)),
+      step
+        .run("dispatch-req-push", () => sendIfPending(defaultWebPushChannel, payload))
+        .catch(exhaustedPushResult),
+    ]);
+    const email = await step.run("dispatch-req-email", () =>
+      sendIfPending(defaultEmailChannel, { ...payload, pushDelivered: push.delivered })
+    );
+    return { channels: [inApp, push, email] };
   }
 );
 
@@ -577,7 +604,15 @@ export const sendHabitMonitorInviteFn = inngest.createFunction(
   async ({ event, step }) => {
     const { ownerName, targetEmail, scope, inviteUrl } = event.data;
 
-    await step.run("send-habit-invite-email", async () => {
+    return step.run("send-habit-invite-email", async () => {
+      const request = await habitSocialRepository.findRequestById(event.data.requestId);
+      if (
+        !request ||
+        request.status !== "pending" ||
+        request.expiresAt <= Date.now() ||
+        request.targetEmail !== targetEmail
+      )
+        return { dispatched: false };
       const apiKey = process.env.RESEND_API_KEY?.trim();
       if (!apiKey) {
         console.info(
@@ -589,26 +624,28 @@ export const sendHabitMonitorInviteFn = inngest.createFunction(
             timestamp: new Date().toISOString(),
           })
         );
-        return;
+        return { dispatched: false };
       }
 
       const from =
         process.env.EMAIL_FROM?.trim() || `${APP_NAME} <onboarding@resend.dev>`;
       const resend = new Resend(apiKey);
-      const { error } = await resend.emails.send({
-        from,
-        to: targetEmail,
-        subject: `${ownerName} invited you to monitor their habits on ${APP_NAME}`,
-        html: renderHabitMonitorInviteHtml({ ownerName, scope, inviteUrl }),
-        text: `${ownerName} invited you to their Accountability Circle on ${APP_NAME}.\n\nReview & accept: ${inviteUrl}\n\nExpires in 7 days.`,
-      });
+      const { error } = await resend.emails.send(
+        {
+          from,
+          to: targetEmail,
+          subject: `${ownerName} invited you to monitor their habits on ${APP_NAME}`,
+          html: renderHabitMonitorInviteHtml({ ownerName, scope, inviteUrl }),
+          text: `${ownerName} invited you to their Accountability Circle on ${APP_NAME}.\n\nReview & accept: ${inviteUrl}\n\nExpires in 7 days.`,
+        },
+        { idempotencyKey: `habit-invite-${event.data.requestId}` }
+      );
 
       if (error) {
         throw new Error(`Resend habit invite email failed: ${error.message}`);
       }
+      return { dispatched: true };
     });
-
-    return { dispatched: true };
   }
 );
 
@@ -630,8 +667,12 @@ export const sendHabitCommentNotificationFn = inngest.createFunction(
     } = event.data;
 
     // Live Turso re-verification: never deliver comment previews to a revoked monitor or suspended user
-    const allowed = await step.run("verify-comment-recipient", async () => {
-      const recipient = await habitSocialRepository.findUserById(recipientUserId);
+    const canReceive = async () => {
+      const [recipient, comment] = await Promise.all([
+        habitSocialRepository.findUserById(recipientUserId),
+        habitSocialRepository.getCommentById(commentId),
+      ]);
+      if (!comment || comment.ownerId !== ownerId) return false;
       if (!recipient || recipient.isSuspended) return false;
       if (recipientUserId !== ownerId) {
         const activeMonitor = await habitSocialRepository.getActiveMonitor(
@@ -639,13 +680,15 @@ export const sendHabitCommentNotificationFn = inngest.createFunction(
           recipientUserId
         );
         if (!activeMonitor) return false;
+        if (activeMonitor.scope === "selected" && comment.targetHabitId) {
+          const allowedIds = await habitSocialRepository.listAllowedHabitIdsForMonitor(
+            activeMonitor.id
+          );
+          return allowedIds.includes(comment.targetHabitId);
+        }
       }
       return true;
-    });
-
-    if (!allowed) {
-      return { dispatched: false, skipped: true };
-    }
+    };
 
     const payload: NotificationPayload = {
       userId: recipientUserId,
@@ -654,15 +697,18 @@ export const sendHabitCommentNotificationFn = inngest.createFunction(
       body: bodyPreview,
       entityType: "habit_comment",
       entityId: commentId,
+      deliveryKey: `comment-${commentId}`,
       deepLink,
     };
 
-    await step.run("dispatch-comment-in-app", () =>
-      defaultInAppChannel.send(payload)
-    );
-    await step.run("dispatch-comment-push", () =>
-      defaultWebPushChannel.send(payload)
-    );
-    return { dispatched: true };
+    const send = async (channel: NotificationChannel) =>
+      (await canReceive())
+        ? channel.send(payload)
+        : { channel: channel.name, delivered: false, skipped: true };
+    const results = await Promise.all([
+      step.run("dispatch-comment-in-app", () => send(defaultInAppChannel)),
+      step.run("dispatch-comment-push", () => send(defaultWebPushChannel)).catch(exhaustedPushResult),
+    ]);
+    return { channels: results };
   }
 );

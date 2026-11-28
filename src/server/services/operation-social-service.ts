@@ -1,13 +1,13 @@
 import { NotFoundError, ValidationError } from "@/server/dal/errors";
 import {
-  operationsSocialRepository,
+  DrizzleOperationsSocialRepository,
   type OperationsSocialRepository,
 } from "@/server/dal/operations-social";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
-import { withDbRetry, type AppDatabase } from "@/server/db";
+import { db, withDbRetry, type AppDatabase } from "@/server/db";
 
 export interface OperationSocialServiceDeps {
   database?: AppDatabase;
@@ -22,8 +22,9 @@ export class OperationSocialService {
   private readonly now: () => number;
 
   constructor(deps: OperationSocialServiceDeps = {}) {
-    this.social = deps.social ?? operationsSocialRepository;
-    this.users = deps.users ?? userRepository;
+    const database = deps.database ?? db;
+    this.social = deps.social ?? new DrizzleOperationsSocialRepository(database);
+    this.users = deps.users ?? new DrizzleUserRepository(database);
     this.now = deps.now ?? (() => Date.now());
   }
 

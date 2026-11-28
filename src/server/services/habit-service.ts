@@ -30,22 +30,22 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  habitRepository,
+  DrizzleHabitRepository,
   type HabitMetadataPatch,
   type HabitRepository,
   type LinkedHabitTaskSummary,
   type UpdateHabitSettingsRowInput,
 } from "@/server/dal/habits";
 import {
-  habitViewRepository,
+  DrizzleHabitViewRepository,
   type HabitViewRepository,
 } from "@/server/dal/habit-views";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  taskRepository,
+  DrizzleTaskRepository,
   type TaskRepository,
   type TaskScope,
 } from "@/server/dal/task-repository";
@@ -565,10 +565,10 @@ export class HabitService {
 
   constructor(deps: HabitServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.habits = deps.habits ?? habitRepository;
-    this.views = deps.views ?? habitViewRepository;
-    this.tasks = deps.tasks ?? taskRepository;
-    this.projects = deps.projects ?? projectRepository;
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
+    this.views = deps.views ?? new DrizzleHabitViewRepository(this.database);
+    this.tasks = deps.tasks ?? new DrizzleTaskRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
@@ -656,6 +656,22 @@ export class HabitService {
     }
   }
 
+  private async assertLockPolicyUnchanged(
+    userId: string,
+    checked: HabitTrackerSettingsRecord,
+    tx: DbExecutor
+  ) {
+    const current = await this.habits.getOrCreateSettings(userId, tx);
+    if (
+      current.monthLockPinHash !== checked.monthLockPinHash ||
+      current.monthLockEnabled !== checked.monthLockEnabled ||
+      current.monthLockGraceDays !== checked.monthLockGraceDays ||
+      (current.monthLockPinLockedUntil ?? 0) > this.now()
+    ) {
+      throw new ConflictError("Month lock settings changed. Refresh and try again.");
+    }
+  }
+
   private async verifyPinWithBruteForceProtection(
     userId: string,
     settings: HabitTrackerSettingsRecord,
@@ -703,11 +719,11 @@ export class HabitService {
 
     const valid =
       Boolean(settings.monthLockPinHash && settings.monthLockPinSalt) &&
-      verifyMonthLockPin(
+      (await verifyMonthLockPin(
         trimmed,
         settings.monthLockPinHash!,
         settings.monthLockPinSalt!
-      );
+      ));
 
     if (!valid) {
       const failure = await withDbRetry(() =>
@@ -775,9 +791,7 @@ export class HabitService {
   private metadataPatch(
     input: { energyNeed?: EnergyNeed; place?: Place; tags?: string[] },
     fallbackTitle: string
-  ):
-    | { energyNeed?: EnergyNeed; place?: Place; tagsJson?: string }
-    | undefined {
+  ): { energyNeed?: EnergyNeed; place?: Place; tagsJson?: string } | undefined {
     if (!isFeatureEnabled("habitMetadata")) return undefined;
     const patch: { energyNeed?: EnergyNeed; place?: Place; tagsJson?: string } =
       {};
@@ -1254,8 +1268,7 @@ export class HabitService {
       : null;
 
     const savedPrompt = dayEntry?.journalPromptId
-      ? REVIEW_PROMPTS.find((prompt) => prompt.id === dayEntry.journalPromptId) ??
-        null
+      ? (REVIEW_PROMPTS.find((prompt) => prompt.id === dayEntry.journalPromptId) ?? null)
       : null;
     const { previousDateKey, nextDateKey } = getAdjacentDateKeys(
       dateKey,
@@ -2054,11 +2067,10 @@ export class HabitService {
 
     // Security: when an Accountability PIN is configured, require PIN verification
     // before disabling month locks or extending the auto-lock grace window.
-    if (
-      patch.monthLockEnabled === false ||
-      patch.monthLockGraceDays !== undefined
-    ) {
+    let checkedPolicy: HabitTrackerSettingsRecord | undefined;
+    if (patch.monthLockEnabled === false || patch.monthLockGraceDays !== undefined) {
       const currentSettings = await this.habits.getOrCreateSettings(userId);
+      checkedPolicy = currentSettings;
       const hasPin = Boolean(
         currentSettings.monthLockPinHash && currentSettings.monthLockPinSalt
       );
@@ -2075,9 +2087,14 @@ export class HabitService {
       }
     }
 
-    const updated = await withDbRetry(() =>
-      this.habits.updateSettings(userId, patch)
-    );
+    const updated = await withDbRetry(() => {
+      if (!checkedPolicy) return this.habits.updateSettings(userId, patch);
+      const checked = checkedPolicy;
+      return this.database.transaction(async (tx) => {
+        await this.assertLockPolicyUnchanged(userId, checked, tx);
+        return this.habits.updateSettings(userId, patch, tx);
+      });
+    });
     return sanitizeHabitTrackerSettings(updated);
   }
 
@@ -2185,11 +2202,8 @@ export class HabitService {
     const cleanedReason = input.reason?.trim().slice(0, 200) || null;
     const saved = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
-        const latestLock = await this.habits.getMonthLock(
-          userId,
-          input.yearMonth,
-          tx
-        );
+        await this.assertLockPolicyUnchanged(userId, settings, tx);
+        const latestLock = await this.habits.getMonthLock(userId, input.yearMonth, tx);
         const preservedManualLockedAt =
           latestLock?.lockedAt ??
           (currentState.phase === "locked_manual" ? nowMs : null);
@@ -2237,12 +2251,19 @@ export class HabitService {
       );
     }
 
-    const hashed = hashMonthLockPin(newPin);
+    const hashed = await hashMonthLockPin(newPin);
     const updated = await withDbRetry(() =>
-      this.habits.updateMonthLockPin(userId, {
-        pinHash: hashed.hash,
-        pinSalt: hashed.salt,
-        nowMs: this.now(),
+      this.database.transaction(async (tx) => {
+        await this.assertLockPolicyUnchanged(userId, settings, tx);
+        return this.habits.updateMonthLockPin(
+          userId,
+          {
+            pinHash: hashed.hash,
+            pinSalt: hashed.salt,
+            nowMs: this.now(),
+          },
+          tx
+        );
       })
     );
     return sanitizeHabitTrackerSettings(updated);
@@ -2264,10 +2285,17 @@ export class HabitService {
     );
 
     const updated = await withDbRetry(() =>
-      this.habits.updateMonthLockPin(userId, {
-        pinHash: null,
-        pinSalt: null,
-        nowMs: this.now(),
+      this.database.transaction(async (tx) => {
+        await this.assertLockPolicyUnchanged(userId, settings, tx);
+        return this.habits.updateMonthLockPin(
+          userId,
+          {
+            pinHash: null,
+            pinSalt: null,
+            nowMs: this.now(),
+          },
+          tx
+        );
       })
     );
     return sanitizeHabitTrackerSettings(updated);

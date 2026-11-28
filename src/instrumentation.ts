@@ -5,6 +5,8 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { dbConnection } = await import("@/server/db");
+    await dbConnection.pragmasReady;
     const { ensureAdminRolesSyncedForCurrentEnv } = await import(
       "@/server/services/admin-role-sync"
     );

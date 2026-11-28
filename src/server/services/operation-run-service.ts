@@ -11,27 +11,27 @@ import {
   NotFoundError,
   ValidationError,
 } from "@/server/dal/errors";
-import { habitRepository, type HabitRepository } from "@/server/dal/habits";
+import { DrizzleHabitRepository, type HabitRepository } from "@/server/dal/habits";
 import {
   assertOperationCapability,
   resolveOperationAccess,
 } from "@/server/dal/operation-auth";
 import {
-  operationRepository,
+  DrizzleOperationRepository,
   type OperationReferenceNoteSummary,
   type OperationRepository,
 } from "@/server/dal/operations";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import {
-  taskRepository,
+  DrizzleTaskRepository,
   type TaskRepository,
   type TaskScope,
 } from "@/server/dal/task-repository";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
@@ -173,11 +173,11 @@ export class OperationRunService {
 
   constructor(deps: OperationRunServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.operations = deps.operations ?? operationRepository;
-    this.habits = deps.habits ?? habitRepository;
-    this.tasks = deps.tasks ?? taskRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
-    this.users = deps.users ?? userRepository;
+    this.operations = deps.operations ?? new DrizzleOperationRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
+    this.tasks = deps.tasks ?? new DrizzleTaskRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     const eventBus: EventBus = deps.eventBus ?? defaultEventBus;

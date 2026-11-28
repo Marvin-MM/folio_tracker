@@ -10,7 +10,7 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
@@ -133,7 +133,7 @@ export class ReminderService {
 
   constructor(deps: ReminderServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.reminders = deps.reminders ?? reminderRepository;
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -241,11 +241,6 @@ export class ReminderService {
     }
 
     const target = normalizeTarget(input);
-    const allowed = await canUserReadEntity(userId, target, this.database);
-    if (!allowed) {
-      throw new ForbiddenError();
-    }
-
     const result = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
         // Re-verify inside transaction to prevent TOCTOU if access was just revoked
@@ -434,13 +429,15 @@ export class ReminderService {
   async cancelForRevokedAccess(
     reminderId: string,
     userId: string,
-    expectedVersion: number
+    expectedVersion: number,
+    claimedAt?: number
   ): Promise<ReminderRecord | null> {
     return withDbRetry(() =>
       this.reminders.cancelIfRevoked({
         reminderId,
         userId,
         expectedVersion,
+        claimedAt,
         nowMs: this.now(),
       })
     );

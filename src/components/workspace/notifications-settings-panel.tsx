@@ -21,11 +21,16 @@ import {
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
+import type { NotificationDispatchResult } from "@/server/providers/notification-channel";
 import type { PushSubscriptionRecord } from "@/server/db/schema";
 
 interface NotificationsSettingsPanelProps {
   vapidPublicKey: string | null;
-  initialSubscriptions: PushSubscriptionRecord[];
+  vapidStatus: "ready" | "missing" | "invalid";
+  initialSubscriptions: Pick<
+    PushSubscriptionRecord,
+    "id" | "endpoint" | "userAgent" | "createdAt"
+  >[];
   emailRemindersEnabled: boolean;
   timezone: string;
 }
@@ -95,8 +100,17 @@ function getClientEnvSnapshot() {
   return cachedClientSnapshot;
 }
 
+function matchesApplicationKey(subscription: PushSubscription, publicKey: string) {
+  const existing = subscription.options.applicationServerKey;
+  if (!existing) return false;
+  const key = new Uint8Array(existing);
+  const expected = urlBase64ToUint8Array(publicKey);
+  return key.length === expected.length && key.every((byte, i) => byte === expected[i]);
+}
+
 export function NotificationsSettingsPanel({
   vapidPublicKey,
+  vapidStatus,
   initialSubscriptions,
   emailRemindersEnabled,
   timezone,
@@ -109,7 +123,9 @@ export function NotificationsSettingsPanel({
   );
 
   const [subscriptions, setSubscriptions] = useState(initialSubscriptions);
-  const [browserSubscribed, setBrowserSubscribed] = useState(false);
+  const [browserEndpoint, setBrowserEndpoint] = useState<string | null>(null);
+  const [results, setResults] = useState<NotificationDispatchResult[]>([]);
+  const browserSubscribed = subscriptions.some((sub) => sub.endpoint === browserEndpoint);
   const [isToggling, setIsToggling] = useState(false);
   const [isTesting, startTestTransition] = useTransition();
 
@@ -122,7 +138,14 @@ export function NotificationsSettingsPanel({
       .then((reg) => reg?.pushManager.getSubscription() ?? null)
       .then((sub) => {
         if (!cancelled) {
-          setBrowserSubscribed(Boolean(sub));
+          setBrowserEndpoint(
+            sub &&
+              vapidPublicKey &&
+              matchesApplicationKey(sub, vapidPublicKey) &&
+              Notification.permission === "granted"
+              ? sub.endpoint
+              : null
+          );
         }
       })
       .catch(() => {
@@ -132,7 +155,7 @@ export function NotificationsSettingsPanel({
     return () => {
       cancelled = true;
     };
-  }, [env.mounted, env.pushSupported]);
+  }, [env.mounted, env.pushSupported, vapidPublicKey]);
 
   const handleTogglePush = async (checked: boolean) => {
     if (!env.pushSupported) {
@@ -147,20 +170,28 @@ export function NotificationsSettingsPanel({
 
     setIsToggling(true);
     try {
-      const registration = await navigator.serviceWorker.register("/sw.js", {
-        scope: "/",
-      });
-      await navigator.serviceWorker.ready;
+      // Safari requires the permission prompt to start in the click gesture.
+      if (checked && (await Notification.requestPermission()) !== "granted") {
+        setBrowserEndpoint(null);
+        toast.error("Allow notifications in your browser settings to enable push.");
+        return;
+      }
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const registration = await navigator.serviceWorker.ready;
 
       if (checked) {
-        const permission = await Notification.requestPermission();
-        if (permission !== "granted") {
-          toast.error("Notification permission was not granted.");
-          setBrowserSubscribed(false);
-          return;
-        }
-
         let subscription = await registration.pushManager.getSubscription();
+        if (subscription && !matchesApplicationKey(subscription, vapidPublicKey)) {
+          const removed = await removePushSubscriptionAction({
+            endpoint: subscription.endpoint,
+          });
+          if (!removed.ok) throw new Error(removed.error.message);
+          const oldEndpoint = subscription.endpoint;
+          setSubscriptions((prev) => prev.filter((row) => row.endpoint !== oldEndpoint));
+          if (!(await subscription.unsubscribe()))
+            throw new Error("Unable to replace the previous push subscription.");
+          subscription = null;
+        }
         if (!subscription) {
           subscription = await registration.pushManager.subscribe({
             userVisibleOnly: true,
@@ -188,7 +219,7 @@ export function NotificationsSettingsPanel({
           return;
         }
 
-        setBrowserSubscribed(true);
+        setBrowserEndpoint(subscription.endpoint);
         setSubscriptions((prev) => [
           res.data,
           ...prev.filter((s) => s.endpoint !== res.data.endpoint),
@@ -198,13 +229,12 @@ export function NotificationsSettingsPanel({
         const existing = await registration.pushManager.getSubscription();
         if (existing) {
           const endpoint = existing.endpoint;
+          const removed = await removePushSubscriptionAction({ endpoint });
+          if (!removed.ok) throw new Error(removed.error.message);
           await existing.unsubscribe();
-          await removePushSubscriptionAction({ endpoint });
-          setSubscriptions((prev) =>
-            prev.filter((s) => s.endpoint !== endpoint)
-          );
+          setSubscriptions((prev) => prev.filter((s) => s.endpoint !== endpoint));
         }
-        setBrowserSubscribed(false);
+        setBrowserEndpoint(null);
         toast.success("Browser push notifications disabled.");
       }
     } catch (error) {
@@ -225,6 +255,12 @@ export function NotificationsSettingsPanel({
       return;
     }
     setSubscriptions((prev) => prev.filter((s) => s.endpoint !== endpoint));
+    if (endpoint === browserEndpoint) {
+      setBrowserEndpoint(null);
+      const registration = await navigator.serviceWorker.getRegistration("/");
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription?.endpoint === endpoint) await subscription.unsubscribe();
+    }
     toast.success("Subscription removed.");
   };
 
@@ -236,16 +272,13 @@ export function NotificationsSettingsPanel({
         return;
       }
 
-      const delivered = res.data.results
-        .filter((r) => r.delivered)
-        .map((r) => r.channel.replace("_", " "));
-
-      await invalidate(["notifications", "sidebar"]);
-      toast.success(
-        delivered.length > 0
-          ? `Test reminder dispatched via: ${delivered.join(", ")}.`
-          : "Test reminder queued."
+      setResults(res.data.results);
+      const expired = new Set(
+        res.data.results.flatMap((result) => result.removedDeviceIds ?? [])
       );
+      if (expired.size)
+        setSubscriptions((prev) => prev.filter((sub) => !expired.has(sub.id)));
+      await invalidate(["notifications"]);
     });
   };
 
@@ -289,7 +322,7 @@ export function NotificationsSettingsPanel({
                   : "border-reminder/40 text-[10px] font-normal text-reminder"
               }
             >
-              {vapidPublicKey ? "VAPID Ready" : "VAPID Unconfigured"}
+              {{ ready: "VAPID Ready", missing: "VAPID Unconfigured", invalid: "VAPID Invalid" }[vapidStatus]}
             </Badge>
           </div>
         </CardHeader>
@@ -348,6 +381,32 @@ export function NotificationsSettingsPanel({
               )}
             </Button>
           </div>
+          {results.length > 0 && (
+            <ul
+              aria-label="Delivery results"
+              aria-live="polite"
+              className="space-y-1 text-xs text-muted-foreground"
+            >
+              {results.map((result) => (
+                <li key={result.channel}>
+                  <strong>
+                    {{ in_app: "In-app", web_push: "Web Push", email: "Email" }[
+                      result.channel
+                    ] ?? result.channel}
+                  </strong>
+                  {" · "}
+                  {result.channel === "web_push" && result.detail
+                    ? result.detail
+                    : result.delivered
+                      ? result.channel === "in_app"
+                        ? "Added to the bell."
+                        : "Accepted by the email provider."
+                      : result.detail ||
+                        (result.skipped ? "Skipped." : "Delivery failed.")}
+                </li>
+              ))}
+            </ul>
+          )}
         </CardContent>
       </Card>
 

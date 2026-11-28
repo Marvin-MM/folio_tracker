@@ -41,7 +41,6 @@ import type {
   NotificationPayload,
 } from "@/server/providers/notification-channel";
 import { InMemoryRateLimiter } from "@/server/providers/redis/rate-limiter";
-import { InMemoryUnreadCounterCache } from "@/server/providers/redis/unread-counter-cache";
 import { AccountService } from "@/server/services/account-service";
 import { NoteService } from "@/server/services/note-service";
 import { ProjectInviteService } from "@/server/services/project-invite-service";
@@ -327,6 +326,31 @@ describe("Security, Concurrency, Outbox & Scale Hardening Verification Suite", (
       .from(reminders)
       .where(eq(reminders.id, viewerReminder.id));
     expect(dbRem!.status).toBe("cancelled");
+  });
+
+  it("records a cancelled delivery when membership ends between the claim and the channel steps", async () => {
+    const project = await projectSvc.createProject(userAId, { name: "Pending delivery" });
+    await projectRepo.addMember({ projectId: project.id, userId: userBId, role: "viewer" });
+    const { task } = await taskSvc.createTask(userAId, { projectId: project.id, title: "Shared item" });
+    const reminder = await reminderSvc.attachReminder(userBId, {
+      taskId: task.id, timezone: "UTC", remindAt: Date.now() + 60_000,
+    });
+    const channel = createSpyChannel("test");
+    const outcome = await executeScheduledReminderDelivery({
+      reminderId: reminder.id, userId: userBId, taskId: task.id, noteId: null,
+      version: reminder.version, remindAt: reminder.remindAt,
+    }, {
+      database: conn.db, reminders: remRepo, reminderService: reminderSvc,
+      inAppChannel: channel.channel, webPushChannel: channel.channel, emailChannel: channel.channel,
+      runStep: async (id, fn) => {
+        const result = await fn();
+        if (id === "verify-and-claim-reminder") await projectSvc.removeMember(project.id, userAId, userBId);
+        return result;
+      },
+    });
+    expect(outcome.status).toBe("cancelled_access_revoked");
+    expect(channel.payloads).toEqual([]);
+    expect(await remRepo.getByIdForUser(reminder.id, userBId)).toMatchObject({ status: "cancelled", sentAt: null });
   });
 
   it("3. Concurrent Double-Accept & Double-Delivery Tests: strictly ONE succeeds with zero duplicates", async () => {
@@ -681,15 +705,18 @@ describe("Security, Concurrency, Outbox & Scale Hardening Verification Suite", (
     }
 
     // 6c. Safe Account Offboarding (AccountService.deleteAccount)
-    const unreadCache = new InMemoryUnreadCounterCache();
-    await unreadCache.set(userCId, 4);
+    await notifRepo.create({
+      userId: userCId,
+      type: "test",
+      title: "Unread",
+      body: "Account removal",
+    });
 
     const accountSvc = new AccountService({
       database: conn.db,
       users: userRepo,
       projects: projectRepo,
       reminders: remRepo,
-      unreadCache,
       eventBus: bus,
     });
 
@@ -716,12 +743,35 @@ describe("Security, Concurrency, Outbox & Scale Hardening Verification Suite", (
 
     // After removing the other member, Carol can cleanly delete her account
     await projectSvc.removeMember(carolSharedProject.id, userCId, userAId);
+    const otherProject = await projectSvc.createProject(userAId, {
+      name: "Shared with Carol",
+    });
+    await projectRepo.addMember({
+      projectId: otherProject.id,
+      userId: userCId,
+      role: "editor",
+    });
+    const { task: contributed } = await taskSvc.createTask(userCId, {
+      title: "Shared task",
+      projectId: otherProject.id,
+    });
+    const otherReminder = await reminderSvc.attachReminder(userAId, {
+      taskId: contributed.id,
+      remindAt: Date.now() + 3600_000,
+      timezone: "UTC",
+    });
     bus.clear();
 
     const deleted = await accountSvc.deleteAccount(userCId);
     expect(deleted.deleted).toBe(true);
+    expect(bus.events).toContainEqual(
+      expect.objectContaining({
+        name: "app/reminder.cancelled",
+        data: expect.objectContaining({ reminderId: otherReminder.id }),
+      })
+    );
     expect(deleted.cancelledReminderCount).toBeGreaterThanOrEqual(1);
-    expect(await unreadCache.get(userCId)).toBe(0);
+    expect(await notifRepo.countUnreadForUser(userCId)).toBe(0);
 
     // Verify cascade removed Carol's task & reminder, and emitted cancellation
     expect(

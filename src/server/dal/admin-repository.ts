@@ -6,6 +6,7 @@ import {
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
   lte,
@@ -24,6 +25,7 @@ import {
   habitReactions,
   habits,
   notes,
+  notificationOutbox,
   notifications,
   operationInvitations,
   projectActivities,
@@ -80,6 +82,7 @@ export interface PlatformKpis {
     remindersSnoozed: number;
     remindersCancelled: number;
     undispatchedOutboxBacklog: number;
+    quarantinedNotifications: number;
     pushSubscriptions: number;
     unreadNotifications: number;
   };
@@ -248,10 +251,24 @@ function describeAuditEvent(
     }
     case "admin.outbox_reconciled":
       return {
-        title: `${actor} reconciled reminder outbox`,
-        detail: `${Number(meta.reconciledCount ?? 0)} undispatched reminder(s) queued`,
+        title: `${actor} reconciled notification outbox`,
+        detail: `${Number(meta.reconciledCount ?? 0)} pending event(s) queued`,
         tone: "reminder",
       };
+    case "admin.notification_quarantine_retried":
+      return {
+        title: `${actor} retried quarantined notifications`,
+        detail: `${Number(meta.delivered ?? 0)} recovered · ${Number(meta.unreadable ?? 0)} still unreadable`,
+        tone: "reminder",
+      };
+    case "admin.notification_quarantine_purged": {
+      const purged = Number(meta.purged ?? 0);
+      return {
+        title: `${actor} purged quarantined notifications`,
+        detail: `${purged} ${purged === 1 ? "event" : "events"} permanently deleted`,
+        tone: "done",
+      };
+    }
     case "admin.expired_swept":
       return {
         title: `${actor} swept expired platform records`,
@@ -379,6 +396,8 @@ export class DrizzleAdminRepository implements AdminRepository {
       reminderStatusRows,
       remindersSent7dCount,
       outboxBacklogCount,
+      socialOutboxCount,
+      quarantinedCount,
       pushSubsCount,
       unreadNotifCount,
       accountProviderRows,
@@ -483,6 +502,12 @@ export class DrizzleAdminRepository implements AdminRepository {
             lte(reminders.updatedAt, outboxCutoffMs)
           )
         ),
+      this.database
+        .select({ value: count() })
+        .from(notificationOutbox)
+        .where(and(isNull(notificationOutbox.quarantinedAt), lte(notificationOutbox.createdAt, outboxCutoffMs))),
+      this.database.select({ value: count() }).from(notificationOutbox)
+        .where(isNotNull(notificationOutbox.quarantinedAt)),
       this.database.select({ value: count() }).from(pushSubscriptions),
       this.database
         .select({ value: count() })
@@ -561,7 +586,10 @@ export class DrizzleAdminRepository implements AdminRepository {
         remindersSent7d: Number(remindersSent7dCount[0]?.value ?? 0),
         remindersSnoozed: reminderByStatus.get("snoozed") ?? 0,
         remindersCancelled: reminderByStatus.get("cancelled") ?? 0,
-        undispatchedOutboxBacklog: Number(outboxBacklogCount[0]?.value ?? 0),
+        undispatchedOutboxBacklog:
+          Number(outboxBacklogCount[0]?.value ?? 0) +
+          Number(socialOutboxCount[0]?.value ?? 0),
+        quarantinedNotifications: Number(quarantinedCount[0]?.value ?? 0),
         pushSubscriptions: Number(pushSubsCount[0]?.value ?? 0),
         unreadNotifications: Number(unreadNotifCount[0]?.value ?? 0),
       },

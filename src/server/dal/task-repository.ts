@@ -1,25 +1,20 @@
-import { endOfDay } from "date-fns";
-import { fromZonedTime, toZonedTime } from "date-fns-tz";
+import { getEndOfTodayUtcMs, smartViewFilter } from "./task-smart-view";
 import {
   and,
   asc,
   desc,
   eq,
-  exists,
-  gt,
   gte,
   inArray,
   isNotNull,
   isNull,
   lte,
   ne,
-  or,
   sql,
 } from "drizzle-orm";
 import { generateEvenPositions } from "@/lib/fractional-index";
 import { db, type AppDatabase, type DbExecutor } from "@/server/db";
 import {
-  projectMembers,
   projects,
   reminders,
   tasks,
@@ -169,16 +164,6 @@ export interface TaskRepository {
     userId: string,
     timezone: string
   ): Promise<TaskListQueryResult>;
-}
-
-function getEndOfTodayUtcMs(timezone: string, now: Date): number {
-  try {
-    const zonedNow = toZonedTime(now, timezone);
-    return fromZonedTime(endOfDay(zonedNow), timezone).getTime();
-  } catch {
-    const zonedNow = toZonedTime(now, "UTC");
-    return fromZonedTime(endOfDay(zonedNow), "UTC").getTime();
-  }
 }
 
 export class DrizzleTaskRepository implements TaskRepository {
@@ -608,137 +593,27 @@ export class DrizzleTaskRepository implements TaskRepository {
     userId: string,
     timezone: string
   ): Promise<TaskListQueryResult> {
-    const referenceUtcMs = Date.now();
-    const endOfTodayMs = getEndOfTodayUtcMs(
-      timezone,
-      new Date(referenceUtcMs)
-    );
-
-    const dueReminderTaskRows = await this.database
-      .select({ taskId: reminders.taskId })
-      .from(reminders)
-      .where(
-        and(
-          eq(reminders.userId, userId),
-          isNotNull(reminders.taskId),
-          inArray(reminders.status, ["scheduled", "snoozed"]),
-          lte(reminders.remindAt, endOfTodayMs)
-        )
-      );
-
-    const reminderTaskIds = Array.from(
-      new Set(
-        dueReminderTaskRows
-          .map((r) => r.taskId)
-          .filter((id): id is string => typeof id === "string")
-      )
-    );
-
-    const condition =
-      reminderTaskIds.length > 0
-        ? or(
-            lte(tasks.dueAt, endOfTodayMs),
-            inArray(tasks.id, reminderTaskIds)
-          )
-        : lte(tasks.dueAt, endOfTodayMs);
-
-    const activeProjectMembershipPredicate = or(
-      isNull(tasks.projectId),
-      exists(
-        this.database
-          .select({ one: projectMembers.userId })
-          .from(projectMembers)
-          .where(
-            and(
-              eq(projectMembers.projectId, tasks.projectId),
-              eq(projectMembers.userId, userId)
-            )
-          )
-      )
-    );
-
-    const rows = await this.database
-      .select()
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.userId, userId),
-          activeProjectMembershipPredicate,
-          inArray(tasks.status, ["todo", "in_progress"]),
-          condition
-        )
-      )
-      .orderBy(asc(tasks.dueAt), asc(tasks.position), asc(tasks.id))
-      .limit(150);
-
-    const items = await this.hydrateTasks(userId, rows);
-    return { items, referenceUtcMs };
+    return this.listSmartView(userId, timezone, "today");
   }
 
   async listUpcomingWithReminders(
     userId: string,
     timezone: string
   ): Promise<TaskListQueryResult> {
+    return this.listSmartView(userId, timezone, "upcoming");
+  }
+
+  private async listSmartView(
+    userId: string,
+    timezone: string,
+    view: "today" | "upcoming"
+  ): Promise<TaskListQueryResult> {
     const referenceUtcMs = Date.now();
-    const endOfTodayMs = getEndOfTodayUtcMs(
-      timezone,
-      new Date(referenceUtcMs)
-    );
-
-    const futureReminderTaskRows = await this.database
-      .select({ taskId: reminders.taskId })
-      .from(reminders)
-      .where(
-        and(
-          eq(reminders.userId, userId),
-          isNotNull(reminders.taskId),
-          inArray(reminders.status, ["pending_far", "scheduled", "snoozed"]),
-          gt(reminders.remindAt, endOfTodayMs)
-        )
-      );
-
-    const futureReminderTaskIds = Array.from(
-      new Set(
-        futureReminderTaskRows
-          .map((r) => r.taskId)
-          .filter((id): id is string => typeof id === "string")
-      )
-    );
-
-    const condition =
-      futureReminderTaskIds.length > 0
-        ? or(
-            gt(tasks.dueAt, endOfTodayMs),
-            inArray(tasks.id, futureReminderTaskIds)
-          )
-        : gt(tasks.dueAt, endOfTodayMs);
-
-    const activeProjectMembershipPredicate = or(
-      isNull(tasks.projectId),
-      exists(
-        this.database
-          .select({ one: projectMembers.userId })
-          .from(projectMembers)
-          .where(
-            and(
-              eq(projectMembers.projectId, tasks.projectId),
-              eq(projectMembers.userId, userId)
-            )
-          )
-      )
-    );
-
+    const endOfTodayMs = getEndOfTodayUtcMs(timezone, new Date(referenceUtcMs));
     const rows = await this.database
       .select()
       .from(tasks)
-      .where(
-        and(
-          eq(tasks.userId, userId),
-          activeProjectMembershipPredicate,
-          inArray(tasks.status, ["todo", "in_progress"]),
-          condition
-        )
-      )
+      .where(smartViewFilter(this.database, userId, endOfTodayMs, view))
       .orderBy(asc(tasks.dueAt), asc(tasks.position), asc(tasks.id))
       .limit(150);
 

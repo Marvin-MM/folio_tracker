@@ -12,6 +12,8 @@ export interface CreateNotificationInput {
   type: string;
   title: string;
   body: string;
+  deepLink?: string | null;
+  deliveryKey?: string | null;
   entityType?: string | null;
   entityId?: string | null;
 }
@@ -52,11 +54,8 @@ export interface NotificationRepository {
     userId: string
   ): Promise<PushSubscriptionRecord[]>;
   countPushSubscriptionsForUser(userId: string): Promise<number>;
-  deletePushSubscriptionByEndpoint(endpoint: string): Promise<void>;
-  deletePushSubscriptionForUser(
-    userId: string,
-    endpoint: string
-  ): Promise<void>;
+  pruneExpiredDevice(device: PushSubscriptionRecord): Promise<boolean>;
+  deletePushSubscriptionForUser(userId: string, endpoint: string): Promise<void>;
 }
 
 export class DrizzleNotificationRepository implements NotificationRepository {
@@ -75,6 +74,8 @@ export class DrizzleNotificationRepository implements NotificationRepository {
         body: input.body,
         entityType: input.entityType ?? null,
         entityId: input.entityId ?? null,
+        deepLink: input.deepLink ?? null,
+        deliveryKey: input.deliveryKey ?? null,
         isRead: false,
         createdAt: Date.now(),
       })
@@ -100,6 +101,8 @@ export class DrizzleNotificationRepository implements NotificationRepository {
           body: input.body,
           entityType: input.entityType ?? null,
           entityId: input.entityId ?? null,
+          deepLink: input.deepLink ?? null,
+          deliveryKey: input.deliveryKey ?? null,
           isRead: false,
           createdAt: Date.now(),
         })
@@ -121,7 +124,7 @@ export class DrizzleNotificationRepository implements NotificationRepository {
       .select()
       .from(notifications)
       .where(eq(notifications.userId, userId))
-      .orderBy(desc(notifications.createdAt))
+      .orderBy(desc(notifications.createdAt), desc(notifications.id))
       .limit(limit);
   }
 
@@ -179,13 +182,11 @@ export class DrizzleNotificationRepository implements NotificationRepository {
       this.database
         .update(notifications)
         .set({ isRead: true })
-        .where(
-          and(eq(notifications.userId, userId), eq(notifications.isRead, false))
-        )
-        .returning({ id: notifications.id })
+        .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)))
+        .run()
     );
 
-    return updated.length;
+    return updated.rowsAffected;
   }
 
   /**
@@ -244,12 +245,21 @@ export class DrizzleNotificationRepository implements NotificationRepository {
     return row?.value ?? 0;
   }
 
-  async deletePushSubscriptionByEndpoint(endpoint: string): Promise<void> {
-    await withDbRetry(() =>
+  async pruneExpiredDevice(device: PushSubscriptionRecord): Promise<boolean> {
+    const result = await withDbRetry(() =>
       this.database
         .delete(pushSubscriptions)
-        .where(eq(pushSubscriptions.endpoint, endpoint))
+        .where(
+          and(
+            eq(pushSubscriptions.id, device.id),
+            eq(pushSubscriptions.userId, device.userId),
+            eq(pushSubscriptions.p256dh, device.p256dh),
+            eq(pushSubscriptions.auth, device.auth)
+          )
+        )
+        .run()
     );
+    return result.rowsAffected > 0;
   }
 
   async deletePushSubscriptionForUser(

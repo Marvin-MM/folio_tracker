@@ -57,8 +57,15 @@ export async function withWorkspaceAuth(
   handler: (auth: AuthenticatedContext) => Promise<NextResponse>
 ): Promise<NextResponse> {
   try {
+    const start = performance.now();
     const auth = await requireSession();
-    return await handler(auth);
+    const authenticated = performance.now();
+    const response = await handler(auth);
+    response.headers.set(
+      "Server-Timing",
+      `auth;dur=${(authenticated - start).toFixed(1)}, handler;dur=${(performance.now() - authenticated).toFixed(1)}`
+    );
+    return response;
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof UnauthorizedError) {

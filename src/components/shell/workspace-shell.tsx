@@ -132,7 +132,11 @@ export function WorkspaceShell({
       return;
     }
     const channel = new BroadcastChannel("folio-sw-sync");
-    const onMessage = () => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "notification_received") {
+        void invalidateWorkspaceDomains(queryClient, user.id, ["notifications"]);
+        return;
+      }
       void invalidateWorkspaceDomains(queryClient, user.id, [
         "tasks",
         "reminders",
@@ -202,11 +206,17 @@ export function WorkspaceShell({
 
   const dataValue = useMemo(
     () => ({
+      unreadCount: liveSummary.unreadNotificationsCount,
       notifications: liveNotifications,
       projects: liveSummary.projects,
       timezone: liveTimezone,
     }),
-    [liveNotifications, liveSummary.projects, liveTimezone]
+    [
+      liveNotifications,
+      liveSummary.projects,
+      liveSummary.unreadNotificationsCount,
+      liveTimezone,
+    ]
   );
 
   return (
@@ -260,6 +270,7 @@ export function WorkspaceShell({
               </Button>
               <NotificationBell
                 initialNotifications={liveNotifications}
+                totalUnread={liveSummary.unreadNotificationsCount}
                 timezone={liveTimezone}
               />
               <ThemeToggle compact />

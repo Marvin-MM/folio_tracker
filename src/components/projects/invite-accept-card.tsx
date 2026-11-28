@@ -48,6 +48,22 @@ export function InviteAcceptCard({
 
   const callbackPath = `/invite/${encodeURIComponent(token)}`;
 
+  if (preview.status === "sign_in_required") {
+    return (
+      <Card className="border-border bg-card shadow-none">
+        <CardHeader>
+          <CardTitle className="text-base">Sign in to view your project invitation</CardTitle>
+          <CardDescription>Use the account that received the invitation.</CardDescription>
+        </CardHeader>
+        <CardFooter>
+          <Button asChild className="mira-row w-full text-xs">
+            <Link href={`/login?callbackURL=${encodeURIComponent(callbackPath)}`}>Sign in</Link>
+          </Button>
+        </CardFooter>
+      </Card>
+    );
+  }
+
   if (preview.status !== "valid") {
     const titleByStatus: Record<typeof preview.status, string> = {
       expired: "Invitation expired",

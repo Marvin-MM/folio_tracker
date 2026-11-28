@@ -45,3 +45,6 @@ pnpm-debug.log*
 # TypeScript & generated Next.js types
 *.tsbuildinfo
 next-env.d.ts
+
+# Local development audit notes
+/docs/AUDIT.md

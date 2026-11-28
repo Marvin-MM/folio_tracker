@@ -203,9 +203,8 @@ async function queryLiveUserShellStatus(
 }
 
 /**
- * Per-request memoized live Turso user + admin status lookup so `AppShellLayout`
- * and child RSC pages (`AdminPortalPage`, etc.) share ONE database read per request
- * without ever caching RBAC state across requests.
+ * Request-scoped lookup for live administrator checks. The workspace shell reads
+ * its profile from the user joined to the authenticated session.
  */
 const getCachedDefaultUserShellStatus = cache(
   (userId: string): Promise<LiveUserShellStatus> =>

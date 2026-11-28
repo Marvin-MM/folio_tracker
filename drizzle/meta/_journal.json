@@ -92,6 +92,20 @@
       "when": 1795862133462,
       "tag": "0012_phase_b_habit_extensions",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795870870608,
+      "tag": "0013_notification_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1795876975588,
+      "tag": "0014_notification_quarantine",
+      "breakpoints": true
     }
   ]
 }

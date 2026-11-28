@@ -7,18 +7,11 @@ import type {
   NotificationDispatchResult,
   NotificationPayload,
 } from "@/server/providers/notification-channel";
-import {
-  defaultUnreadCounterCache,
-  type UnreadCounterCache,
-} from "@/server/providers/redis/unread-counter-cache";
 
 export class InAppNotificationChannel implements NotificationChannel {
   readonly name = "in_app";
 
-  constructor(
-    private readonly repo: NotificationRepository = notificationRepository,
-    private readonly unreadCache: UnreadCounterCache = defaultUnreadCounterCache
-  ) {}
+  constructor(private readonly repo: NotificationRepository = notificationRepository) {}
 
   async send(
     payload: NotificationPayload
@@ -26,6 +19,8 @@ export class InAppNotificationChannel implements NotificationChannel {
     const { notification, inserted } = await this.repo.createIdempotent({
       userId: payload.userId,
       type: payload.type,
+      deepLink: payload.deepLink,
+      deliveryKey: payload.deliveryKey,
       title: payload.title,
       body: payload.body,
       entityType: payload.entityType,
@@ -42,8 +37,6 @@ export class InAppNotificationChannel implements NotificationChannel {
         detail: "Duplicate notification suppressed.",
       };
     }
-
-    await this.unreadCache.increment(payload.userId, 1);
 
     return {
       channel: this.name,

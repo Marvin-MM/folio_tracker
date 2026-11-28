@@ -38,6 +38,33 @@ export async function adminReconcileOutboxAction(): Promise<
   }
 }
 
+const outboxCursorSchema = z.object({
+  id: z.string().min(1).max(512),
+  createdAt: z.number().int().nonnegative(),
+}).optional();
+
+export async function adminRetryNotificationQuarantineAction(cursor?: z.input<typeof outboxCursorSchema>) {
+  const parsed = outboxCursorSchema.safeParse(cursor);
+  if (!parsed.success) {
+    return actionErr("VALIDATION_ERROR", "Invalid notification quarantine cursor.");
+  }
+  try {
+    const { user } = await requireAdmin();
+    return actionOk(await adminService.retryQuarantinedNotifications(user.id, parsed.data));
+  } catch (error) {
+    return mapErrorToActionResult(error);
+  }
+}
+
+export async function adminPurgeNotificationQuarantineAction() {
+  try {
+    const { user } = await requireAdmin();
+    return actionOk(await adminService.purgeQuarantinedNotifications(user.id));
+  } catch (error) {
+    return mapErrorToActionResult(error);
+  }
+}
+
 export async function adminSweepExpiredAction(): Promise<
   ActionResult<SweepExpiredSummary>
 > {

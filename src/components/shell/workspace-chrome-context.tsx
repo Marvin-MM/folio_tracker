@@ -10,6 +10,7 @@ interface WorkspaceActionsContextValue {
 }
 
 interface WorkspaceDataContextValue {
+  unreadCount: number;
   notifications: NotificationRecord[];
   projects: SidebarProjectItem[];
   timezone: string;

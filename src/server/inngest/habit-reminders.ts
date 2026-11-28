@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import {
   habitRepository,
   type HabitRepository,
@@ -351,6 +352,7 @@ export async function executeHabitNudgeDelivery(
   const payload: NotificationPayload = {
     userId: input.userId,
     type: "habit.nudge",
+    deliveryKey: input.dedupKey,
     title: message.title,
     body: message.body,
     entityType: "habit_nudge",
@@ -364,9 +366,9 @@ export async function executeHabitNudgeDelivery(
   );
   const webPushResult = await runStep("dispatch-habit-web-push", () =>
     webPush.send(payload)
-  );
+  ).catch(exhaustedPushResult);
   const emailResult = await runStep("dispatch-habit-email", () =>
-    email.send(payload)
+    email.send({ ...payload, pushDelivered: webPushResult.delivered })
   );
 
   return {

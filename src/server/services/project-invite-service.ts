@@ -1,3 +1,4 @@
+import { enqueueNotification, dispatchQueuedNotification } from "./notification-outbox";
 import crypto from "node:crypto";
 import {
   assertProjectRole,
@@ -13,10 +14,10 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
-import { userRepository, type UserRepository } from "@/server/dal/user-repository";
+import { DrizzleUserRepository, type UserRepository } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase } from "@/server/db";
 import type {
   InvitationRole,
@@ -54,6 +55,7 @@ export interface CreateInvitationResult {
 }
 
 export type InvitationPreviewResult =
+  | { status: "sign_in_required" }
   | {
       status: "valid";
       projectId: string;
@@ -91,8 +93,8 @@ export class ProjectInviteService {
 
   constructor(deps: ProjectInviteServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.projects = deps.projects ?? projectRepository;
-    this.users = deps.users ?? userRepository;
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
@@ -105,13 +107,6 @@ export class ProjectInviteService {
     actorId: string,
     input: { email: string; role: InvitationRole }
   ): Promise<CreateInvitationResult> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     const limitResult = await this.rateLimiter.limit("project_invite", actorId);
     if (!limitResult.allowed) {
       throw new RateLimitError({
@@ -133,8 +128,11 @@ export class ProjectInviteService {
     const nowMs = this.now();
     const expiresAt = nowMs + INVITE_EXPIRY_MS;
 
-    const { invitation, projectName, inviterName } = await withDbRetry(() =>
+    const invitePath = `/invite/${rawToken}`;
+    const baseUrl = process.env.BETTER_AUTH_URL?.trim() || "http://localhost:3000";
+    const { invitation, event } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         const project = await this.projects.getProjectById(projectId, tx);
         if (!project) {
           throw new NotFoundError("Project not found.");
@@ -197,63 +195,44 @@ export class ProjectInviteService {
 
         const inviter = await this.users.getById(actorId, tx);
 
-        return {
-          invitation: created,
-          projectName: project.name,
-          inviterName: inviter?.name ?? "A project owner",
-        };
+        const event = await enqueueNotification(tx, actorId, nowMs, {
+          id: `project-invite-${created.id}`,
+          name: "app/project.invited",
+          data: {
+            invitationId: created.id,
+            projectId,
+            projectName: project.name,
+            inviterName: inviter?.name ?? "A project owner",
+            email,
+            role: input.role,
+            inviteUrl: `${baseUrl}${invitePath}`,
+          },
+        });
+        return { invitation: created, event };
       })
     );
-
-    const invitePath = `/invite/${rawToken}`;
-    const baseUrl =
-      process.env.BETTER_AUTH_URL?.trim() || "http://localhost:3000";
-
-    try {
-      await this.eventBus.emit({
-        id: `project-invite-${invitation.id}`,
-        name: "app/project.invited",
-        data: {
-          invitationId: invitation.id,
-          projectId,
-          projectName,
-          inviterName,
-          email,
-          role: input.role,
-          inviteUrl: `${baseUrl}${invitePath}`,
-        },
-      });
-    } catch (error) {
-      const isLocalDev =
-        process.env.INNGEST_DEV === "1" ||
-        process.env.NODE_ENV !== "production";
-      if (isLocalDev) {
-        console.warn(
-          JSON.stringify({
-            event: "project.invite.inngest_dev_unreachable",
-            invitationId: invitation.id,
-            reason: error instanceof Error ? error.message : "Unknown error",
-          })
-        );
-      } else {
-        throw error;
-      }
-    }
-
+    await dispatchQueuedNotification(this.database, this.eventBus, event);
     return { invitation, invitePath };
   }
 
   async previewInvitationByToken(
     rawToken: string,
-    viewerEmail?: string | null
+    viewerEmail?: string | null,
+    emailVerified = false
   ): Promise<InvitationPreviewResult> {
     const trimmed = rawToken.trim();
     if (!trimmed) {
       return { status: "not_found" };
     }
 
-    const tokenHash = hashInviteToken(trimmed);
-    const match = await this.projects.findInvitationByTokenHash(tokenHash);
+    const accountLink = trimmed.startsWith("account.");
+    if (accountLink && !trimmed.slice(8)) return { status: "not_found" };
+    if (accountLink && !viewerEmail) return { status: "sign_in_required" };
+    const match = accountLink
+      ? viewerEmail && emailVerified
+        ? await this.projects.findRecipientInvitation(trimmed.slice(8), viewerEmail)
+        : null
+      : await this.projects.findInvitationByTokenHash(hashInviteToken(trimmed));
     if (!match) {
       return { status: "not_found" };
     }
@@ -306,7 +285,7 @@ export class ProjectInviteService {
     }
   ): Promise<{ projectId: string; role: InvitationRole; alreadyMember: boolean }> {
     const trimmed = rawToken.trim();
-    if (!trimmed) {
+    if (!trimmed || trimmed === "account.") {
       throw new NotFoundError("Invitation not found.");
     }
 
@@ -322,10 +301,9 @@ export class ProjectInviteService {
 
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
-        const match = await this.projects.findInvitationByTokenHash(
-          tokenHash,
-          tx
-        );
+        const match = trimmed.startsWith("account.")
+          ? await this.projects.findRecipientInvitation(trimmed.slice(8), userEmail, tx)
+          : await this.projects.findInvitationByTokenHash(tokenHash, tx);
         if (!match) {
           throw new NotFoundError("This invitation link is invalid.");
         }
@@ -401,15 +379,9 @@ export class ProjectInviteService {
     actorId: string,
     invitationId: string
   ): Promise<void> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         const existing = await this.projects.findInvitationById(
           invitationId,
           projectId,

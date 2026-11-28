@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db, type AppDatabase, type DbExecutor } from "@/server/db";
 import {
   notes,
+  projectMembers,
   projects,
   reminders,
   type NoteRecord,
@@ -42,10 +43,8 @@ export interface UpdateNoteRowInput {
 }
 
 export interface NoteRepository {
-  create(
-    input: CreateNoteRowInput,
-    executor?: DbExecutor
-  ): Promise<NoteRecord>;
+  togglePinForEditor(noteId: string, userId: string): Promise<NoteRecord | null>;
+  create(input: CreateNoteRowInput, executor?: DbExecutor): Promise<NoteRecord>;
   getAuthMetadata(
     noteId: string,
     executor?: DbExecutor
@@ -158,6 +157,32 @@ export class DrizzleNoteRepository implements NoteRepository {
    * Minimal ownership/project metadata lookup used strictly by service-layer
    * authorization before dispatching tenant-scoped mutations.
    */
+  async togglePinForEditor(noteId: string, userId: string): Promise<NoteRecord | null> {
+    const editableProjects = this.database
+      .select({ id: projectMembers.projectId })
+      .from(projectMembers)
+      .where(
+        and(
+          eq(projectMembers.userId, userId),
+          inArray(projectMembers.role, ["owner", "editor"])
+        )
+      );
+    const [updated] = await this.database
+      .update(notes)
+      .set({ isPinned: sql`NOT ${notes.isPinned}`, updatedAt: Date.now() })
+      .where(
+        and(
+          eq(notes.id, noteId),
+          or(
+            and(isNull(notes.projectId), eq(notes.userId, userId)),
+            inArray(notes.projectId, editableProjects)
+          )
+        )
+      )
+      .returning();
+    return updated ?? null;
+  }
+
   async getAuthMetadata(
     noteId: string,
     executor: DbExecutor = this.database

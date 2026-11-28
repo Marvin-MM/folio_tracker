@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray } from "drizzle-orm";
+import { type SQL, and, asc, count, desc, eq, gt, inArray } from "drizzle-orm";
 import { db, type AppDatabase, type DbExecutor } from "@/server/db";
 import {
   notes,
@@ -139,6 +139,15 @@ export interface ProjectRepository {
     projectId: string,
     executor?: DbExecutor
   ): Promise<ProjectInvitationRecord | null>;
+  findRecipientInvitation(
+    id: string,
+    verifiedEmail: string,
+    executor?: DbExecutor
+  ): Promise<ProjectInvitationWithMeta | null>;
+  getActiveInviteRecipient(
+    invitationId: string,
+    projectId: string
+  ): Promise<{ userId: string } | null>;
   findInvitationByTokenHash(
     tokenHash: string,
     executor?: DbExecutor
@@ -572,6 +581,24 @@ export class DrizzleProjectRepository implements ProjectRepository {
     tokenHash: string,
     executor: DbExecutor = this.database
   ): Promise<ProjectInvitationWithMeta | null> {
+    return this.invitationWithMeta(eq(projectInvitations.tokenHash, tokenHash), executor);
+  }
+
+  async findRecipientInvitation(id: string, verifiedEmail: string, executor: DbExecutor = this.database) {
+    return this.invitationWithMeta(and(eq(projectInvitations.id, id),
+      eq(projectInvitations.email, verifiedEmail.trim().toLowerCase()))!, executor);
+  }
+
+  async getActiveInviteRecipient(invitationId: string, projectId: string) {
+    const [row] = await this.database.select({ userId: users.id }).from(projectInvitations)
+      .innerJoin(users, eq(users.email, projectInvitations.email))
+      .where(and(eq(projectInvitations.id, invitationId), eq(projectInvitations.projectId, projectId),
+        eq(projectInvitations.status, "pending"), gt(projectInvitations.expiresAt, Date.now()),
+        eq(users.emailVerified, true), eq(users.isSuspended, false))).limit(1);
+    return row ?? null;
+  }
+
+  private async invitationWithMeta(predicate: SQL, executor: DbExecutor) {
     const [row] = await executor
       .select({
         invitation: projectInvitations,
@@ -581,7 +608,7 @@ export class DrizzleProjectRepository implements ProjectRepository {
       .from(projectInvitations)
       .innerJoin(projects, eq(projectInvitations.projectId, projects.id))
       .innerJoin(users, eq(projectInvitations.invitedById, users.id))
-      .where(eq(projectInvitations.tokenHash, tokenHash))
+      .where(predicate)
       .limit(1);
 
     return row ?? null;

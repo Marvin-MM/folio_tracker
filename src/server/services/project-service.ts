@@ -10,14 +10,14 @@ import {
 } from "@/server/dal/errors";
 import type { NoteWithReminders } from "@/server/dal/note-repository";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectActivityWithActor,
   type ProjectMemberWithUser,
   type ProjectRepository,
   type ProjectTaskWithMeta,
 } from "@/server/dal/project-repository";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import { db, withDbRetry, type AppDatabase } from "@/server/db";
@@ -70,8 +70,8 @@ export class ProjectService {
 
   constructor(deps: ProjectServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.projects = deps.projects ?? projectRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     this.reminderService = new ReminderService({
@@ -178,19 +178,13 @@ export class ProjectService {
       isArchived?: boolean;
     }
   ): Promise<ProjectRecord> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     if (patch.name !== undefined && !patch.name.trim()) {
       throw new ValidationError("Project name cannot be empty.");
     }
 
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         const updated = await this.projects.updateProject(
           projectId,
           {
@@ -230,15 +224,9 @@ export class ProjectService {
   }
 
   async deleteProject(projectId: string, actorId: string): Promise<void> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     const cancelledEvents = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         // Collect ALL active scheduled reminders on tasks/notes in this project BEFORE cascade delete
         const activeScheduled =
           await this.reminders.findActiveScheduledForProject(projectId, tx);
@@ -269,19 +257,13 @@ export class ProjectService {
     targetUserId: string,
     nextRole: InvitationRole
   ): Promise<void> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     if (actorId === targetUserId) {
       throw new ForbiddenError("Project owners cannot demote themselves.");
     }
 
     await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         const existing = await this.projects.getMember(
           projectId,
           targetUserId,
@@ -320,19 +302,13 @@ export class ProjectService {
     actorId: string,
     targetUserId: string
   ): Promise<void> {
-    await assertProjectRole(
-      projectId,
-      actorId,
-      ["owner"],
-      this.membershipLookup
-    );
-
     if (actorId === targetUserId) {
       throw new ForbiddenError("Project owners cannot remove themselves.");
     }
 
     await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
         const existing = await this.projects.getMember(
           projectId,
           targetUserId,

@@ -30,24 +30,34 @@ export class NotificationService {
   async dispatchAll(
     payload: NotificationPayload
   ): Promise<NotificationDispatchResult[]> {
-    const settled = await Promise.allSettled(
-      this.channels.map((channel) => channel.send(payload))
-    );
-
-    return settled.map((result, idx) => {
-      const channelName = this.channels[idx]?.name ?? "unknown";
-      if (result.status === "fulfilled") {
-        return result.value;
+    const deliver = async (
+      channel: NotificationChannel,
+      message: NotificationPayload
+    ) => {
+      try {
+        return await channel.send(message);
+      } catch {
+        return {
+          channel: channel.name,
+          delivered: false,
+          detail: "Delivery failed. Check the provider configuration or try again.",
+        };
       }
-      return {
-        channel: channelName,
-        delivered: false,
-        detail:
-          result.reason instanceof Error
-            ? result.reason.message
-            : "Channel delivery failed.",
-      };
-    });
+    };
+    const push = this.channels.find((channel) => channel.name === "web_push");
+    const pushResult = push && deliver(push, payload);
+    return Promise.all(
+      this.channels.map(async (channel) => {
+        if (channel === push && pushResult) return pushResult;
+        if (channel.name === "email" && pushResult) {
+          return deliver(channel, {
+            ...payload,
+            pushDelivered: (await pushResult).delivered,
+          });
+        }
+        return deliver(channel, payload);
+      })
+    );
   }
 
   async sendTestReminder(
@@ -59,7 +69,7 @@ export class NotificationService {
       type: "reminder.test",
       title: "Test reminder from Folio",
       body: "Your multi-channel notification pipeline is active and ready.",
-      entityType: "task",
+      entityType: "test",
       entityId: "test-reminder",
       deepLink: "/app/settings/notifications",
       remindAt: Date.now(),

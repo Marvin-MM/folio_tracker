@@ -224,6 +224,7 @@ export interface OperationsSocialRepository {
     },
     executor?: DbExecutor
   ): Promise<OperationStepFlagRecord>;
+  canReceiveFlag(flagId: string, operationId: string, ownerId: string): Promise<boolean>;
   listFlagsForOperation(
     operationId: string,
     statusFilter?: OperationStepFlagStatus,
@@ -993,6 +994,24 @@ export class DrizzleOperationsSocialRepository
       throw new Error("Failed to insert operation step flag.");
     }
     return created;
+  }
+
+  async canReceiveFlag(flagId: string, operationId: string, ownerId: string) {
+    const [row] = await this.database
+      .select({ id: operationStepFlags.id })
+      .from(operationStepFlags)
+      .innerJoin(operations, eq(operations.id, operationStepFlags.operationId))
+      .innerJoin(users, eq(users.id, operations.ownerId))
+      .where(
+        and(
+          eq(operationStepFlags.id, flagId),
+          eq(operationStepFlags.status, "open"),
+          eq(operations.id, operationId),
+          eq(operations.ownerId, ownerId),
+          eq(users.isSuspended, false)
+        )
+      );
+    return Boolean(row);
   }
 
   async listFlagsForOperation(

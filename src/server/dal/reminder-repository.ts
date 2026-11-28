@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { db, type AppDatabase, type DbExecutor } from "@/server/db";
 import {
   notes,
@@ -6,11 +6,11 @@ import {
   projects,
   reminders,
   tasks,
+  users,
   type ReminderRecord,
   type ReminderStatus,
   type ReminderTarget,
 } from "@/server/db/schema";
-import { canUserReadEntity } from "./auth-guard";
 
 export interface CreateReminderRowInput {
   userId: string;
@@ -86,6 +86,7 @@ export interface ReminderRepository {
       reminderId: string;
       userId: string;
       expectedVersion: number;
+      claimedAt?: number;
       nowMs?: number;
     },
     executor?: DbExecutor
@@ -144,6 +145,18 @@ const ACTIVE_REMINDER_STATUSES: ReminderStatus[] = [
   "scheduled",
   "snoozed",
 ];
+
+/** Requires tasks and notes to be joined on the reminder's target foreign key. */
+export function readableReminderTarget(database: AppDatabase, userId: string) {
+  const memberships = database.select({ projectId: projectMembers.projectId })
+    .from(projectMembers).where(eq(projectMembers.userId, userId));
+  return or(
+    and(isNull(tasks.projectId), eq(tasks.userId, userId)),
+    inArray(tasks.projectId, memberships),
+    and(isNull(notes.projectId), eq(notes.userId, userId)),
+    inArray(notes.projectId, memberships)
+  );
+}
 
 export class DrizzleReminderRepository implements ReminderRepository {
   constructor(private readonly database: AppDatabase = db) {}
@@ -213,108 +226,49 @@ export class DrizzleReminderRepository implements ReminderRepository {
       .orderBy(asc(reminders.remindAt), asc(reminders.id));
   }
 
-  async listActiveForUserWithEntities(
-    userId: string
-  ): Promise<EnrichedReminderItem[]> {
-    const rows = await this.database
-      .select()
+  async listActiveForUserWithEntities(userId: string): Promise<EnrichedReminderItem[]> {
+    const list = (statuses: ReminderStatus[]) => this.database
+      .select({
+        reminder: reminders,
+        taskTitle: tasks.title,
+        taskStatus: tasks.status,
+        taskProject: tasks.projectId,
+        noteTitle: notes.title,
+        noteProject: notes.projectId,
+      })
       .from(reminders)
-      .where(
-        and(
-          eq(reminders.userId, userId),
-          inArray(reminders.status, [...ACTIVE_REMINDER_STATUSES, "sent"])
-        )
-      )
-      .orderBy(asc(reminders.remindAt), asc(reminders.id))
-      .limit(150);
-
-    if (rows.length === 0) {
-      return [];
-    }
-
-    const taskIds = rows
-      .map((r) => r.taskId)
-      .filter((id): id is string => typeof id === "string");
-    const noteIds = rows
-      .map((r) => r.noteId)
-      .filter((id): id is string => typeof id === "string");
-
-    const [taskRows, noteRows, memberRows] = await Promise.all([
-      taskIds.length > 0
-        ? this.database
-            .select({
-              id: tasks.id,
-              userId: tasks.userId,
-              title: tasks.title,
-              status: tasks.status,
-              projectId: tasks.projectId,
-            })
-            .from(tasks)
-            .where(inArray(tasks.id, taskIds))
-        : Promise.resolve([]),
-      noteIds.length > 0
-        ? this.database
-            .select({
-              id: notes.id,
-              userId: notes.userId,
-              title: notes.title,
-              projectId: notes.projectId,
-            })
-            .from(notes)
-            .where(inArray(notes.id, noteIds))
-        : Promise.resolve([]),
-      this.database
-        .select({ projectId: projectMembers.projectId })
-        .from(projectMembers)
-        .where(eq(projectMembers.userId, userId)),
+      .leftJoin(tasks, eq(tasks.id, reminders.taskId))
+      .leftJoin(notes, eq(notes.id, reminders.noteId))
+      .where(and(
+        eq(reminders.userId, userId),
+        inArray(reminders.status, statuses),
+        readableReminderTarget(this.database, userId)
+      ));
+    // Bound each visible section separately so old deliveries cannot hide active reminders.
+    const [active, recent] = await this.database.batch([
+      list(ACTIVE_REMINDER_STATUSES).orderBy(asc(reminders.remindAt), asc(reminders.id)).limit(150),
+      list(["sent"]).orderBy(desc(reminders.sentAt), desc(reminders.remindAt), desc(reminders.id)).limit(150),
     ]);
 
-    const memberProjectIds = new Set(memberRows.map((m) => m.projectId));
-
-    const taskMap = new Map(
-      taskRows
-        .filter((t) =>
-          t.projectId ? memberProjectIds.has(t.projectId) : t.userId === userId
-        )
-        .map((t) => [t.id, t])
-    );
-
-    const noteMap = new Map(
-      noteRows
-        .filter((n) =>
-          n.projectId ? memberProjectIds.has(n.projectId) : n.userId === userId
-        )
-        .map((n) => [n.id, n])
-    );
-
-    const enriched: EnrichedReminderItem[] = [];
-    for (const reminder of rows) {
-      if (reminder.taskId) {
-        const task = taskMap.get(reminder.taskId);
-        if (!task) continue;
-        enriched.push({
+    return [...active, ...recent].map(
+      ({ reminder, taskTitle, taskStatus, taskProject, noteTitle, noteProject }) => {
+        const projectId = taskProject ?? noteProject;
+        const path = projectId
+          ? `/app/projects/${encodeURIComponent(projectId)}`
+          : reminder.taskId
+            ? "/app/inbox"
+            : "/app/notes";
+        const params = new URLSearchParams();
+        if (projectId && reminder.noteId) params.set("tab", "notes");
+        params.set("item", (reminder.taskId ?? reminder.noteId)!);
+        return {
           reminder,
-          entityTitle: task.title,
-          entityStatus: task.status,
-          deepLink: task.projectId
-            ? `/app/projects/${encodeURIComponent(task.projectId)}?item=${encodeURIComponent(task.id)}`
-            : `/app/inbox?item=${encodeURIComponent(task.id)}`,
-        });
-      } else if (reminder.noteId) {
-        const note = noteMap.get(reminder.noteId);
-        if (!note) continue;
-        enriched.push({
-          reminder,
-          entityTitle: note.title,
-          entityStatus: null,
-          deepLink: note.projectId
-            ? `/app/projects/${encodeURIComponent(note.projectId)}?tab=notes&item=${encodeURIComponent(note.id)}`
-            : `/app/notes?item=${encodeURIComponent(note.id)}`,
-        });
+          entityTitle: (taskTitle ?? noteTitle)!,
+          entityStatus: taskStatus,
+          deepLink: `${path}?${params}`,
+        };
       }
-    }
-
-    return enriched;
+    );
   }
 
   async updateWithVersion(
@@ -407,6 +361,7 @@ export class DrizzleReminderRepository implements ReminderRepository {
       reminderId: string;
       userId: string;
       expectedVersion: number;
+      claimedAt?: number;
       nowMs?: number;
     },
     executor: DbExecutor = this.database
@@ -416,6 +371,7 @@ export class DrizzleReminderRepository implements ReminderRepository {
       .update(reminders)
       .set({
         status: "cancelled",
+        sentAt: null,
         version: sql`${reminders.version} + 1`,
         updatedAt: now,
       })
@@ -423,7 +379,9 @@ export class DrizzleReminderRepository implements ReminderRepository {
         and(
           eq(reminders.id, params.reminderId),
           eq(reminders.userId, params.userId),
-          eq(reminders.status, "scheduled"),
+          params.claimedAt === undefined
+            ? eq(reminders.status, "scheduled")
+            : and(eq(reminders.status, "sent"), eq(reminders.sentAt, params.claimedAt)),
           eq(reminders.version, params.expectedVersion)
         )
       )
@@ -537,70 +495,32 @@ export class DrizzleReminderRepository implements ReminderRepository {
     userId: string,
     executor: DbExecutor = this.database
   ): Promise<ScheduledReminderCancellationTarget[]> {
-    const ownedProjects = await executor
+    const ownedProjects = executor
       .select({ id: projects.id })
       .from(projects)
       .where(eq(projects.ownerId, userId));
+    const deletedTasks = executor
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(or(eq(tasks.userId, userId), inArray(tasks.projectId, ownedProjects)));
+    const deletedNotes = executor
+      .select({ id: notes.id })
+      .from(notes)
+      .where(or(eq(notes.userId, userId), inArray(notes.projectId, ownedProjects)));
 
-    const ownedProjectIds = ownedProjects.map((p) => p.id);
-
-    const directUserReminders = await executor
-      .select({
-        id: reminders.id,
-        userId: reminders.userId,
-        version: reminders.version,
-      })
+    return executor
+      .select({ id: reminders.id, userId: reminders.userId, version: reminders.version })
       .from(reminders)
       .where(
-        and(eq(reminders.userId, userId), eq(reminders.status, "scheduled"))
+        and(
+          eq(reminders.status, "scheduled"),
+          or(
+            eq(reminders.userId, userId),
+            inArray(reminders.taskId, deletedTasks),
+            inArray(reminders.noteId, deletedNotes)
+          )
+        )
       );
-
-    const ownedProjectTaskReminders =
-      ownedProjectIds.length > 0
-        ? await executor
-            .select({
-              id: reminders.id,
-              userId: reminders.userId,
-              version: reminders.version,
-            })
-            .from(reminders)
-            .innerJoin(tasks, eq(reminders.taskId, tasks.id))
-            .where(
-              and(
-                inArray(tasks.projectId, ownedProjectIds),
-                eq(reminders.status, "scheduled")
-              )
-            )
-        : [];
-
-    const ownedProjectNoteReminders =
-      ownedProjectIds.length > 0
-        ? await executor
-            .select({
-              id: reminders.id,
-              userId: reminders.userId,
-              version: reminders.version,
-            })
-            .from(reminders)
-            .innerJoin(notes, eq(reminders.noteId, notes.id))
-            .where(
-              and(
-                inArray(notes.projectId, ownedProjectIds),
-                eq(reminders.status, "scheduled")
-              )
-            )
-        : [];
-
-    // Deduplicate by reminder ID
-    const deduped = new Map<string, ScheduledReminderCancellationTarget>();
-    for (const row of [
-      ...directUserReminders,
-      ...ownedProjectTaskReminders,
-      ...ownedProjectNoteReminders,
-    ]) {
-      deduped.set(row.id, row);
-    }
-    return Array.from(deduped.values());
   }
 
   async findPendingFarWithinHorizon(
@@ -692,8 +612,7 @@ export class DrizzleReminderRepository implements ReminderRepository {
     userId: string,
     executor: DbExecutor = this.database
   ): Promise<{ title: string; snippet: string; deepLink: string } | null> {
-    const canRead = await canUserReadEntity(userId, target, executor);
-    if (!canRead) return null;
+    if (Boolean(target.taskId) === Boolean(target.noteId)) return null;
 
     if (target.taskId) {
       const [task] = await executor
@@ -704,6 +623,7 @@ export class DrizzleReminderRepository implements ReminderRepository {
           projectId: tasks.projectId,
         })
         .from(tasks)
+        .innerJoin(users, and(eq(users.id, userId), eq(users.isSuspended, false)))
         .where(
           and(
             eq(tasks.id, target.taskId),
@@ -736,6 +656,7 @@ export class DrizzleReminderRepository implements ReminderRepository {
           projectId: notes.projectId,
         })
         .from(notes)
+        .innerJoin(users, and(eq(users.id, userId), eq(users.isSuspended, false)))
         .where(
           and(
             eq(notes.id, target.noteId),

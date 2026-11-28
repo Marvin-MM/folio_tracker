@@ -1,0 +1,2 @@
+ALTER TABLE `notification_outbox` ADD `quarantined_at` integer;--> statement-breakpoint
+CREATE INDEX `notification_outbox_quarantine_created_idx` ON `notification_outbox` (`quarantined_at`,`created_at`,`id`);

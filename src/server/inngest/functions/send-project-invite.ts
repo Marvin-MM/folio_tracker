@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import { Resend } from "resend";
 import { APP_NAME } from "@/lib/constants";
 import {
@@ -5,6 +6,14 @@ import {
   inngest,
 } from "@/server/inngest/client";
 import { projectInvitedEvent } from "@/server/inngest/events";
+
+import { projectRepository } from "@/server/dal/project-repository";
+import { InAppNotificationChannel } from "@/server/providers/channels/in-app-notification-channel";
+import { WebPushNotificationChannel } from "@/server/providers/channels/web-push-notification-channel";
+import type { NotificationChannel } from "@/server/providers/notification-channel";
+
+const inApp = new InAppNotificationChannel();
+const push = new WebPushNotificationChannel();
 
 function escapeHtml(value: string): string {
   return value
@@ -73,37 +82,73 @@ export const sendProjectInviteFn = inngest.createFunction(
   async ({ event, step }) => {
     const { projectName, inviterName, email, role, inviteUrl } = event.data;
 
-    await step.run("send-invite-email", async () => {
-      const apiKey = process.env.RESEND_API_KEY?.trim();
-      if (!apiKey) {
-        console.info(
-          JSON.stringify({
-            event: "project.invite.email.dispatched",
-            transport: "dev-console",
-            recipient: maskEmail(email),
-            role,
-            timestamp: new Date().toISOString(),
-          })
-        );
-        return;
-      }
-
-      const from =
-        process.env.EMAIL_FROM?.trim() || `${APP_NAME} <onboarding@resend.dev>`;
-      const resend = new Resend(apiKey);
-      const { error } = await resend.emails.send({
-        from,
-        to: email,
-        subject: `${inviterName} invited you to "${projectName}" on ${APP_NAME}`,
-        html: renderInviteHtml({ projectName, inviterName, role, inviteUrl }),
-        text: `${inviterName} invited you to join "${projectName}" as ${role} on ${APP_NAME}.\n\nAccept invitation: ${inviteUrl}\n\nExpires in 7 days.`,
+    const { invitationId, projectId } = event.data;
+    const notify = async (channel: NotificationChannel) => {
+      const recipient = await projectRepository.getActiveInviteRecipient(
+        invitationId,
+        projectId
+      );
+      if (!recipient) return;
+      return channel.send({
+        userId: recipient.userId,
+        type: "project.invited",
+        entityType: "project_invitation",
+        entityId: invitationId,
+        deliveryKey: `project-invite-${invitationId}`,
+        title: `${inviterName} invited you to ${projectName}`,
+        body: `Review your invitation to join as ${role}.`,
+        deepLink: `/invite/account.${invitationId}`,
       });
+    };
+    const results = await Promise.all([
+      step.run("project-invite-in-app", () => notify(inApp)),
+      step.run("project-invite-push", () => notify(push)).catch(exhaustedPushResult),
+      step.run("send-invite-email", async () => {
+        const invitation = await projectRepository.findInvitationById(
+          invitationId,
+          projectId
+        );
+        if (
+          !invitation ||
+          invitation.status !== "pending" ||
+          invitation.expiresAt <= Date.now()
+        )
+          return false;
+        const apiKey = process.env.RESEND_API_KEY?.trim();
+        if (!apiKey) {
+          console.info(
+            JSON.stringify({
+              event: "project.invite.email.dispatched",
+              transport: "dev-console",
+              recipient: maskEmail(email),
+              role,
+              timestamp: new Date().toISOString(),
+            })
+          );
+          return false;
+        }
 
-      if (error) {
-        throw new Error(`Resend project invite email failed: ${error.message}`);
-      }
-    });
+        const from =
+          process.env.EMAIL_FROM?.trim() || `${APP_NAME} <onboarding@resend.dev>`;
+        const resend = new Resend(apiKey);
+        const { error } = await resend.emails.send(
+          {
+            from,
+            to: email,
+            subject: `${inviterName} invited you to "${projectName}" on ${APP_NAME}`,
+            html: renderInviteHtml({ projectName, inviterName, role, inviteUrl }),
+            text: `${inviterName} invited you to join "${projectName}" as ${role} on ${APP_NAME}.\n\nAccept invitation: ${inviteUrl}\n\nExpires in 7 days.`,
+          },
+          { idempotencyKey: `project-invite-${invitationId}` }
+        );
 
-    return { dispatched: true };
+        if (error) {
+          throw new Error(`Resend project invite email failed: ${error.message}`);
+        }
+        return true;
+      }),
+    ]);
+
+    return { channels: results };
   }
 );

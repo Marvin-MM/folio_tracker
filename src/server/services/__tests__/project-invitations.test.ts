@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   assertProjectRole,
   createDrizzleMembershipLookup,
@@ -19,7 +19,8 @@ import { DrizzleReminderRepository } from "@/server/dal/reminder-repository";
 import { DrizzleTaskRepository } from "@/server/dal/task-repository";
 import { DrizzleUserRepository } from "@/server/dal/user-repository";
 import { createDbConnection, type DbConnection } from "@/server/db/client";
-import { projectInvitations, tasks, users } from "@/server/db/schema";
+import { reconcileNotifications } from "@/server/services/notification-outbox";
+import { notificationOutbox, projectInvitations, tasks, users } from "@/server/db/schema";
 import { InMemoryEventBus } from "@/server/providers/event-bus";
 import { InMemoryRateLimiter } from "@/server/providers/redis/rate-limiter";
 import {
@@ -242,4 +243,74 @@ describe("ProjectInviteService — SHA-256 tokens, expiry, atomic single-use acc
       })
     ).rejects.toBeInstanceOf(ValidationError);
   });
+  it("keeps a recoverable encrypted event when the bus is offline and scopes bell links to the verified recipient", async () => {
+    const nowMs = Date.now() - 75_000;
+    const svc = new ProjectInviteService({
+      now: () => nowMs,
+      database: conn.db,
+      projects: projectRepo,
+      users: new DrizzleUserRepository(conn.db),
+      rateLimiter: new InMemoryRateLimiter(),
+      eventBus: {
+        async emit() {
+          throw new Error("offline");
+        },
+      },
+    });
+    const invite = await svc.createInvitation(projectId, ownerId, {
+      email: "offline@invite.test",
+      role: "viewer",
+    });
+    const [queued] = await conn.db.select().from(notificationOutbox);
+    expect(queued?.id).toBe(`project-invite-${invite.invitation.id}`);
+    expect(queued?.createdAt).toBe(nowMs);
+    expect(queued?.envelope).not.toContain(invite.invitePath);
+    await conn.db
+      .insert(notificationOutbox)
+      .values({
+        id: "unreadable-test",
+        actorId: ownerId,
+        envelope: "corrupt",
+        createdAt: 1,
+      });
+    const bus = new InMemoryEventBus();
+    expect(await reconcileNotifications(conn.db, bus, { cutoff: Date.now() })).toEqual({
+      delivered: 1,
+      unreadable: 1,
+      next: null,
+    });
+    expect(await reconcileNotifications(conn.db, bus, { cutoff: Date.now() })).toEqual({
+      delivered: 0,
+      unreadable: 0,
+      next: null,
+    });
+    expect(
+      await conn.db.select({ id: notificationOutbox.id }).from(notificationOutbox)
+    ).toEqual([{ id: "unreadable-test" }]);
+    expect(bus.events[0]).toMatchObject({
+      id: queued!.id,
+      data: { invitationId: invite.invitation.id },
+    });
+    const link = `account.${invite.invitation.id}`;
+    const find = vi.spyOn(projectRepo, "findRecipientInvitation");
+    try {
+      expect(await svc.previewInvitationByToken(link)).toEqual({ status: "sign_in_required" });
+      expect(await svc.previewInvitationByToken("account.unknown-id")).toEqual({ status: "sign_in_required" });
+      expect(await svc.previewInvitationByToken("account.")).toEqual({ status: "not_found" });
+      await expect(svc.acceptInvitation("account.", { id: ownerId, email: "offline@invite.test", emailVerified: true })).rejects.toThrow("Invitation not found");
+      expect(find).not.toHaveBeenCalled();
+    } finally {
+      find.mockRestore();
+    }
+    expect(
+      (await svc.previewInvitationByToken(link, "offline@invite.test", true)).status
+    ).toBe("valid");
+    expect(
+      (await svc.previewInvitationByToken(link, "offline@invite.test", false)).status
+    ).toBe("not_found");
+    expect(
+      (await svc.previewInvitationByToken(link, "other@invite.test", true)).status
+    ).toBe("not_found");
+  });
+
 });

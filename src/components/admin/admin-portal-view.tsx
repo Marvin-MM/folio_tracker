@@ -29,6 +29,8 @@ import {
 import { toast } from "sonner";
 import {
   adminReconcileOutboxAction,
+  adminRetryNotificationQuarantineAction,
+  adminPurgeNotificationQuarantineAction,
   adminRevokeUserSessionsAction,
   adminSweepExpiredAction,
   adminSyncRolesAction,
@@ -38,11 +40,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
@@ -143,6 +147,8 @@ export function AdminPortalView({
   const [confirmSuspendUser, setConfirmSuspendUser] =
     useState<AdminUserDirectoryItem | null>(null);
   const [suspendDialogOpen, setSuspendDialogOpen] = useState(false);
+  const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
+  const [quarantineCursor, setQuarantineCursor] = useState<{ id: string; createdAt: number }>();
   const [isPending, startTransition] = useTransition();
 
   const summaryQuery = useAdminSummaryQuery(
@@ -218,8 +224,29 @@ export function AdminPortalView({
       }
       await invalidate(["admin"]);
       toast.success(
-        `Outbox reconciliation completed (${res.data.reconciledCount} reminder(s) queued).`
+        `Outbox reconciliation completed (${res.data.reconciledCount} event(s) queued).`
       );
+    });
+  };
+
+  const handleRetryQuarantine = () => {
+    startTransition(async () => {
+      const res = await adminRetryNotificationQuarantineAction(quarantineCursor);
+      if (!res.ok) return void toast.error(res.error.message);
+      setQuarantineCursor(res.data.next ?? undefined);
+      await invalidate(["admin"]);
+      toast.success(`${res.data.delivered} recovered, ${res.data.unreadable} still unreadable.`);
+    });
+  };
+
+  const handlePurgeQuarantine = () => {
+    startTransition(async () => {
+      const res = await adminPurgeNotificationQuarantineAction();
+      if (!res.ok) return void toast.error(res.error.message);
+      setPurgeDialogOpen(false);
+      setQuarantineCursor(undefined);
+      await invalidate(["admin"]);
+      toast.success(`Purged ${res.data.purged} quarantined events.`);
     });
   };
 
@@ -755,15 +782,11 @@ export function AdminPortalView({
                 <div className="flex flex-col justify-between gap-3 rounded-md border border-border bg-background p-3.5">
                   <div className="space-y-1">
                     <p className="text-xs font-medium text-foreground">
-                      Reconcile Reminder Outbox
+                      Reconcile delivery outbox
                     </p>
                     <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      Dispatch up to 200 scheduled reminders waiting over 60s
-                      with{" "}
-                      <code className="font-mono text-[10px] text-foreground">
-                        dispatched_at = NULL
-                      </code>
-                      . Current backlog:{" "}
+                      Retry up to 200 reminders and 200 notification events waiting over 60 seconds.
+                      Current backlog{" "}
                       <span className="mono-tabular font-medium text-foreground">
                         {kpis.delivery.undispatchedOutboxBacklog}
                       </span>
@@ -785,6 +808,54 @@ export function AdminPortalView({
                     )}
                     Reconcile outbox now
                   </Button>
+                </div>
+
+                <div className="flex flex-col justify-between gap-3 rounded-md border border-border bg-background p-3.5">
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-foreground">Notification quarantine</p>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {kpis.delivery.quarantinedNotifications} quarantined. Restore the encryption key and retry a page of up to 200 events.
+                      Events kept for at least 14 days are eligible for permanent deletion.
+                    </p>
+                  </div>
+                  <div className="grid gap-2">
+                    <Button variant="outline" size="sm" className="mira-row" disabled={isPending || !kpis.delivery.quarantinedNotifications} onClick={handleRetryQuarantine}>
+                      {quarantineCursor ? "Retry next page" : "Retry quarantined events"}
+                    </Button>
+                    <Dialog
+                      open={purgeDialogOpen}
+                      onOpenChange={(open) => { if (!isPending) setPurgeDialogOpen(open); }}
+                    >
+                      <DialogTrigger asChild>
+                        <Button variant="outline" size="sm" className="mira-row" disabled={isPending || !kpis.delivery.quarantinedNotifications}>
+                          Purge events after 14 days
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent showCloseButton={!isPending} className="border-border bg-card sm:max-w-[400px]">
+                        <DialogHeader>
+                          <DialogTitle className="text-sm font-semibold text-overdue">
+                            Purge quarantined notifications?
+                          </DialogTitle>
+                          <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+                            This permanently deletes up to 200 events that have been in quarantine for at least 14 days.
+                          </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="gap-2">
+                          <DialogClose asChild>
+                            <Button type="button" variant="outline" size="sm" disabled={isPending} className="mira-row text-xs">
+                              Cancel
+                            </Button>
+                          </DialogClose>
+                          <Button
+                            type="button" variant="destructive" size="sm" className="mira-row text-xs"
+                            disabled={isPending} onClick={handlePurgeQuarantine}
+                          >
+                            {isPending ? "Purging…" : "Confirm purge"}
+                          </Button>
+                        </DialogFooter>
+                      </DialogContent>
+                    </Dialog>
+                  </div>
                 </div>
 
                 <div className="flex flex-col justify-between gap-3 rounded-md border border-border bg-background p-3.5">

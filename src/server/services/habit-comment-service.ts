@@ -1,3 +1,4 @@
+import { enqueueNotification, dispatchQueuedNotification } from "./notification-outbox";
 import {
   CommentWindowClosedError,
   ForbiddenError,
@@ -5,11 +6,11 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  habitRepository,
+  DrizzleHabitRepository,
   type HabitRepository,
 } from "@/server/dal/habits";
 import {
-  habitSocialRepository,
+  DrizzleHabitSocialRepository,
   type HabitCommentWithAuthor,
   type HabitReactionWithAuthor,
   type HabitSocialRepository,
@@ -72,8 +73,8 @@ export class HabitCommentService {
 
   constructor(deps: HabitCommentServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.social = deps.social ?? habitSocialRepository;
-    this.habits = deps.habits ?? habitRepository;
+    this.social = deps.social ?? new DrizzleHabitSocialRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -251,50 +252,29 @@ export class HabitCommentService {
           }
         }
 
-        return {
-          comment: created,
-          authorName: actor.name,
-          recipientUserId,
-          isOwner,
-        };
+        const event = recipientUserId
+          ? await enqueueNotification(tx, actorId, nowMs, {
+              id: `habit-comment-${created.id}`,
+              name: "app/habit.comment_posted",
+              data: {
+                commentId: created.id,
+                ownerId: input.ownerId,
+                authorId: actorId,
+                authorName: actor.name,
+                recipientUserId,
+                cycleKey: created.cycleKey,
+                bodyPreview: body.slice(0, 140),
+                deepLink: isOwner
+                  ? `/app/habits/circle/${input.ownerId}`
+                  : "/app/habits/circle",
+              },
+            })
+          : null;
+        return { comment: created, event };
       })
     );
-
-    if (committed.recipientUserId) {
-      const deepLink = committed.isOwner
-        ? `/app/habits/circle/${input.ownerId}`
-        : "/app/habits/circle";
-      try {
-        await this.eventBus.emit({
-          id: `habit-comment-${committed.comment.id}`,
-          name: "app/habit.comment_posted",
-          data: {
-            commentId: committed.comment.id,
-            ownerId: input.ownerId,
-            authorId: actorId,
-            authorName: committed.authorName,
-            recipientUserId: committed.recipientUserId,
-            cycleKey: committed.comment.cycleKey,
-            bodyPreview: body.slice(0, 140),
-            deepLink,
-          },
-        });
-      } catch (error) {
-        const isLocalDev =
-          process.env.INNGEST_DEV === "1" ||
-          process.env.NODE_ENV !== "production";
-        if (isLocalDev) {
-          console.warn(
-            JSON.stringify({
-              event: "habit.comment.inngest_dev_unreachable",
-              commentId: committed.comment.id,
-              reason: error instanceof Error ? error.message : "Unknown error",
-            })
-          );
-        }
-      }
-    }
-
+    if (committed.event)
+      await dispatchQueuedNotification(this.database, this.eventBus, committed.event);
     return committed.comment;
   }
 
@@ -377,8 +357,8 @@ export class HabitReactionService {
     } = {}
   ) {
     this.database = deps.database ?? db;
-    this.social = deps.social ?? habitSocialRepository;
-    this.habits = deps.habits ?? habitRepository;
+    this.social = deps.social ?? new DrizzleHabitSocialRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
     this.now = deps.now ?? (() => Date.now());
   }
 

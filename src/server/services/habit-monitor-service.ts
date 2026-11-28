@@ -1,3 +1,4 @@
+import { enqueueNotification, dispatchQueuedNotification } from "./notification-outbox";
 import {
   ConflictError,
   EmailMismatchError,
@@ -7,11 +8,11 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  habitRepository,
+  DrizzleHabitRepository,
   type HabitRepository,
 } from "@/server/dal/habits";
 import {
-  habitSocialRepository,
+  DrizzleHabitSocialRepository,
   type HabitSocialRepository,
   type IncomingMonitorRequestItem,
   type KnownCollaborator,
@@ -46,7 +47,6 @@ import {
 } from "@/server/domain/habit-analytics";
 import {
   defaultEventBus,
-  type AppDomainEvent,
   type EventBus,
 } from "@/server/providers/event-bus";
 import {
@@ -297,32 +297,11 @@ export class HabitMonitorService {
 
   constructor(deps: HabitMonitorServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.social = deps.social ?? habitSocialRepository;
-    this.habits = deps.habits ?? habitRepository;
+    this.social = deps.social ?? new DrizzleHabitSocialRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
     this.eventBus = deps.eventBus ?? defaultEventBus;
     this.now = deps.now ?? (() => Date.now());
-  }
-
-  private async emitSafely(event: AppDomainEvent): Promise<void> {
-    try {
-      await this.eventBus.emit(event);
-    } catch (error) {
-      const isLocalDev =
-        process.env.INNGEST_DEV === "1" ||
-        process.env.NODE_ENV !== "production";
-      if (isLocalDev) {
-        console.warn(
-          JSON.stringify({
-            event: "habit.social.inngest_dev_unreachable",
-            eventName: event.name,
-            reason: error instanceof Error ? error.message : "Unknown error",
-          })
-        );
-      } else {
-        throw error;
-      }
-    }
   }
 
   private async enforceInviteRateLimit(ownerId: string): Promise<void> {
@@ -596,7 +575,7 @@ export class HabitMonitorService {
     const nowMs = this.now();
     const expiresAt = nowMs + INVITE_EXPIRY_MS;
 
-    const { request, ownerName, targetUser } = await withDbRetry(() =>
+    const { request, event, targetUser } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
         const isCollaborator = await this.social.isProjectCollaborator(
           ownerId,
@@ -673,21 +652,21 @@ export class HabitMonitorService {
           tx
         );
 
-        return { request: created, ownerName: owner.name, targetUser: target };
+        const event = await enqueueNotification(tx, ownerId, nowMs, {
+          id: `habit-monitor-req-${created.id}`,
+          name: "app/habit.monitor_requested",
+          data: {
+            requestId: created.id,
+            ownerId,
+            ownerName: owner.name,
+            targetUserId: target.id,
+            scope: created.scope,
+          },
+        });
+        return { request: created, event, targetUser: target };
       })
     );
-
-    await this.emitSafely({
-      id: `habit-monitor-req-${request.id}`,
-      name: "app/habit.monitor_requested",
-      data: {
-        requestId: request.id,
-        ownerId,
-        ownerName,
-        targetUserId: targetUser.id,
-        scope: request.scope,
-      },
-    });
+    await dispatchQueuedNotification(this.database, this.eventBus, event);
 
     return {
       request: {
@@ -808,44 +787,40 @@ export class HabitMonitorService {
           tx
         );
 
-        return {
-          request: created,
-          ownerName: owner.name,
-          existingUserId: existingUser?.id ?? null,
-        };
+        const baseUrl = process.env.BETTER_AUTH_URL?.trim() || "http://localhost:3000";
+        const event = await enqueueNotification(
+          tx,
+          ownerId,
+          nowMs,
+          existingUser
+            ? {
+                id: `habit-monitor-req-${created.id}`,
+                name: "app/habit.monitor_requested",
+                data: {
+                  requestId: created.id,
+                  ownerId,
+                  ownerName: owner.name,
+                  targetUserId: existingUser.id,
+                  scope: created.scope,
+                },
+              }
+            : {
+                id: `habit-monitor-inv-${created.id}`,
+                name: "app/habit.monitor_invited",
+                data: {
+                  requestId: created.id,
+                  ownerId,
+                  ownerName: owner.name,
+                  targetEmail: normalizedEmail,
+                  scope: created.scope,
+                  inviteUrl: `${baseUrl}/invite/habit/${rawToken}`,
+                },
+              }
+        );
+        return { request: created, event };
       })
     );
-
-    const baseUrl =
-      process.env.BETTER_AUTH_URL?.trim() || "http://localhost:3000";
-
-    if (committed.existingUserId) {
-      await this.emitSafely({
-        id: `habit-monitor-req-${committed.request.id}`,
-        name: "app/habit.monitor_requested",
-        data: {
-          requestId: committed.request.id,
-          ownerId,
-          ownerName: committed.ownerName,
-          targetUserId: committed.existingUserId,
-          scope: committed.request.scope,
-        },
-      });
-    } else {
-      const invitePath = `/invite/habit/${rawToken}`;
-      await this.emitSafely({
-        id: `habit-monitor-inv-${committed.request.id}`,
-        name: "app/habit.monitor_invited",
-        data: {
-          requestId: committed.request.id,
-          ownerId,
-          ownerName: committed.ownerName,
-          targetEmail: normalizedEmail,
-          scope: committed.request.scope,
-          inviteUrl: `${baseUrl}${invitePath}`,
-        },
-      });
-    }
+    await dispatchQueuedNotification(this.database, this.eventBus, committed.event);
 
     // Uniform anti-enumeration response regardless of whether an account existed
     return {

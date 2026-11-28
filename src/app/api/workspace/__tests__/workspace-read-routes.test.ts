@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommentWindowClosedError,
   ForbiddenError,
@@ -9,7 +9,6 @@ import {
 
 vi.mock("@/server/dal/auth-guard", () => ({
   requireSession: vi.fn(),
-  resolveLiveUserShellStatus: vi.fn(),
 }));
 
 vi.mock("@/server/dal/workspace-repository", () => ({
@@ -25,13 +24,12 @@ vi.mock("@/server/dal/notification-repository", () => ({
 }));
 
 import { GET as getBootstrap } from "@/app/api/workspace/bootstrap/route";
-import {
-  requireSession,
-  resolveLiveUserShellStatus,
-} from "@/server/dal/auth-guard";
+import { requireSession } from "@/server/dal/auth-guard";
 import { notificationRepository } from "@/server/dal/notification-repository";
 import { workspaceRepository } from "@/server/dal/workspace-repository";
 import { withWorkspaceAuth, workspaceJson } from "@/server/http/workspace-api";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const mockedRequireSession = vi.mocked(requireSession);
 
@@ -101,27 +99,20 @@ describe("withWorkspaceAuth (GET /api/workspace/* security boundary)", () => {
     expect(await ok.json()).toEqual({ userId: "u1" });
   });
 
-  it("GET /api/workspace/bootstrap returns fresh DB profile name and timezone rather than stale cookie cache", async () => {
+  it("GET /api/workspace/bootstrap uses the live joined session profile and verified admin policy", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ada@example.com");
     mockedRequireSession.mockResolvedValueOnce({
       session: { id: "s1", userId: "u1", token: "tok", expiresAt: new Date() },
       user: {
         id: "u1",
-        name: "Stale Cookie Name",
+        name: "Fresh DB Name",
         email: "ada@example.com",
         emailVerified: true,
-        timezone: "UTC",
+        timezone: "Africa/Kampala",
         emailRemindersEnabled: true,
       },
     } as Awaited<ReturnType<typeof requireSession>>);
 
-    vi.mocked(resolveLiveUserShellStatus).mockResolvedValueOnce({
-      isAdmin: true,
-      isSuspended: false,
-      email: "ada@example.com",
-      name: "Fresh DB Name",
-      timezone: "Africa/Kampala",
-      emailRemindersEnabled: true,
-    });
     vi.mocked(workspaceRepository.getSidebarSummary).mockResolvedValueOnce({
       inboxCount: 1,
       todayCount: 1,

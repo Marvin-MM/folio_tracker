@@ -9,16 +9,16 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  noteRepository,
+  DrizzleNoteRepository,
   type NoteAuthMetadata,
   type NoteRepository,
 } from "@/server/dal/note-repository";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
@@ -68,9 +68,9 @@ export class NoteService {
 
   constructor(deps: NoteServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.notes = deps.notes ?? noteRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
-    this.projects = deps.projects ?? projectRepository;
+    this.notes = deps.notes ?? new DrizzleNoteRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
@@ -113,17 +113,18 @@ export class NoteService {
       throw new ValidationError("Note title cannot be empty.");
     }
 
-    if (input.projectId) {
-      await assertProjectRole(
-        input.projectId,
-        userId,
-        ["owner", "editor"],
-        this.membershipLookup
-      );
-    }
-
     const { note, reminder, shouldDispatch } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        if (input.projectId) {
+          await assertProjectRole(
+            input.projectId,
+            userId,
+            ["owner", "editor"],
+            this.membershipLookup,
+            tx
+          );
+        }
+
         const createdNote = await this.notes.create(
           {
             userId,
@@ -192,23 +193,24 @@ export class NoteService {
       throw new ValidationError("Note title cannot be empty.");
     }
 
-    const existing = await this.notes.getAuthMetadata(noteId);
-    if (!existing) {
-      throw new NotFoundError("Note not found.");
-    }
-    await this.assertCanMutateNote(existing, userId);
-
-    if (input.projectId && input.projectId !== existing.projectId) {
-      await assertProjectRole(
-        input.projectId,
-        userId,
-        ["owner", "editor"],
-        this.membershipLookup
-      );
-    }
-
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.notes.getAuthMetadata(noteId, tx);
+        if (!existing) {
+          throw new NotFoundError("Note not found.");
+        }
+        await this.assertCanMutateNote(existing, userId, tx);
+
+        if (input.projectId && input.projectId !== existing.projectId) {
+          await assertProjectRole(
+            input.projectId,
+            userId,
+            ["owner", "editor"],
+            this.membershipLookup,
+            tx
+          );
+        }
+
         const patch = {
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           ...(input.content !== undefined ? { content: input.content } : {}),
@@ -252,37 +254,23 @@ export class NoteService {
   }
 
   async togglePin(userId: string, noteId: string): Promise<NoteRecord> {
-    const existing = await this.notes.getAuthMetadata(noteId);
-    if (!existing) {
-      throw new NotFoundError("Note not found.");
-    }
-    await this.assertCanMutateNote(existing, userId);
-
     const updated = await withDbRetry(() =>
-      existing.projectId
-        ? this.notes.updateProjectNote(noteId, existing.projectId, {
-            isPinned: !existing.isPinned,
-          })
-        : this.notes.updatePersonalNote(noteId, userId, {
-            isPinned: !existing.isPinned,
-          })
+      this.notes.togglePinForEditor(noteId, userId)
     );
-
-    if (!updated) {
-      throw new NotFoundError("Note not found.");
-    }
-    return updated;
+    if (updated) return updated;
+    if (await this.notes.getAuthMetadata(noteId)) throw new ForbiddenError();
+    throw new NotFoundError("Note not found.");
   }
 
   async deleteNote(userId: string, noteId: string): Promise<void> {
-    const existing = await this.notes.getAuthMetadata(noteId);
-    if (!existing) {
-      throw new NotFoundError("Note not found.");
-    }
-    await this.assertCanMutateNote(existing, userId);
-
     const cancelledEvents = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.notes.getAuthMetadata(noteId, tx);
+        if (!existing) {
+          throw new NotFoundError("Note not found.");
+        }
+        await this.assertCanMutateNote(existing, userId, tx);
+
         // Collect ALL active scheduled reminders across all users BEFORE cascade delete
         const activeScheduled =
           await this.reminders.findActiveScheduledForNote(noteId, tx);

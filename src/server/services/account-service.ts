@@ -1,26 +1,22 @@
 import { NotFoundError, ValidationError } from "@/server/dal/errors";
 import {
-  operationsSocialRepository,
+  DrizzleOperationsSocialRepository,
   type OperationsSocialRepository,
 } from "@/server/dal/operations-social";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase } from "@/server/db";
 import { defaultEventBus, type EventBus } from "@/server/providers/event-bus";
-import {
-  defaultUnreadCounterCache,
-  type UnreadCounterCache,
-} from "@/server/providers/redis/unread-counter-cache";
 import {
   buildCancelledReminderEvent,
   ReminderService,
@@ -32,7 +28,6 @@ export interface AccountServiceDeps {
   projects?: ProjectRepository;
   reminders?: ReminderRepository;
   operationsSocial?: OperationsSocialRepository;
-  unreadCache?: UnreadCounterCache;
   eventBus?: EventBus;
 }
 
@@ -49,16 +44,14 @@ export class AccountService {
   private readonly projects: ProjectRepository;
   private readonly reminders: ReminderRepository;
   private readonly operationsSocial: OperationsSocialRepository;
-  private readonly unreadCache: UnreadCounterCache;
   private readonly reminderService: ReminderService;
 
   constructor(deps: AccountServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.users = deps.users ?? userRepository;
-    this.projects = deps.projects ?? projectRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
-    this.operationsSocial = deps.operationsSocial ?? operationsSocialRepository;
-    this.unreadCache = deps.unreadCache ?? defaultUnreadCounterCache;
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
+    this.operationsSocial = deps.operationsSocial ?? new DrizzleOperationsSocialRepository(this.database);
     this.reminderService = new ReminderService({
       database: this.database,
       reminders: this.reminders,
@@ -72,7 +65,7 @@ export class AccountService {
    *    `owner` of any project with other active members.
    * 2. Collects all active `scheduled` reminder IDs (personal + owned projects)
    *    and public operation slugs inside an ACID transaction BEFORE cascading user deletion.
-   * 3. Post-commit, resets cached unread counters and emits batched
+   * 3. Post-commit, emits batched
    *    `app/reminder.cancelled` events.
    */
   async deleteAccount(userId: string): Promise<DeleteAccountResult> {
@@ -129,8 +122,6 @@ export class AccountService {
           };
         })
       );
-
-    await this.unreadCache.reset(userId);
 
     if (cancelledEvents.length > 0) {
       await this.reminderService.emitControlEventsSafely(cancelledEvents);

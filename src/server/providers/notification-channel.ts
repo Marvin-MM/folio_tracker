@@ -12,8 +12,12 @@ export interface NotificationPayload {
     | "habit_review"
     | "habit_comment"
     | "operation"
-    | "operation_invitation";
+    | "operation_invitation"
+    | "project_invitation"
+    | "test";
   entityId: string;
+  deliveryKey?: string;
+  pushDelivered?: boolean;
   reminderId?: string;
   deepLink: string;
   remindAt?: number;
@@ -24,7 +28,7 @@ export interface NotificationDispatchResult {
   channel: string;
   delivered: boolean;
   skipped?: boolean;
-  removedEndpoints?: string[];
+  removedDeviceIds?: string[];
   detail?: string;
 }
 

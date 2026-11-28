@@ -1,4 +1,5 @@
-import webpush from "web-push";
+import { createECDH } from "node:crypto";
+import { sendNotification, setVapidDetails } from "web-push";
 import {
   notificationRepository,
   type NotificationRepository,
@@ -10,8 +11,10 @@ import type {
   NotificationPayload,
 } from "@/server/providers/notification-channel";
 
+export type VapidStatus = "ready" | "missing" | "invalid";
+
 export interface PushTransport {
-  isConfigured(): boolean;
+  configuration(): VapidStatus;
   send(
     subscription: {
       endpoint: string;
@@ -34,27 +37,33 @@ function getHttpStatusCode(error: unknown): number | null {
 }
 
 export class WebPushTransport implements PushTransport {
-  private vapidConfigured = false;
+  private status?: VapidStatus;
 
-  private ensureVapid(): boolean {
-    if (this.vapidConfigured) return true;
-
+  configuration(): VapidStatus {
+    if (this.status) return this.status;
     const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
     const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-    const subject =
-      process.env.VAPID_SUBJECT?.trim() || "mailto:notifications@example.com";
-
-    if (!publicKey || !privateKey) {
-      return false;
+    const subject = process.env.VAPID_SUBJECT?.trim() || "mailto:notifications@example.com";
+    if (!publicKey && !privateKey) {
+      this.status = "missing";
+      return this.status;
     }
 
-    webpush.setVapidDetails(subject, publicKey, privateKey);
-    this.vapidConfigured = true;
-    return true;
-  }
-
-  isConfigured(): boolean {
-    return this.ensureVapid();
+    try {
+      if (!publicKey || !privateKey) throw new Error("Incomplete VAPID pair");
+      const pair = createECDH("prime256v1");
+      pair.setPrivateKey(Buffer.from(privateKey, "base64url"));
+      if (pair.getPublicKey().toString("base64url") !== publicKey) {
+        throw new Error("Mismatched VAPID pair");
+      }
+      setVapidDetails(subject, publicKey, privateKey);
+      this.status = "ready";
+    } catch {
+      // The provider's exception may contain the configured subject or keys.
+      console.error("Invalid Web Push VAPID configuration.");
+      this.status = "invalid";
+    }
+    return this.status;
   }
 
   async send(
@@ -64,30 +73,33 @@ export class WebPushTransport implements PushTransport {
     },
     serializedPayload: string
   ): Promise<void> {
-    if (!this.ensureVapid()) {
+    if (this.configuration() !== "ready") {
       throw new Error("VAPID credentials are not configured.");
     }
-    await webpush.sendNotification(subscription, serializedPayload);
+    await sendNotification(subscription, serializedPayload, { timeout: 10_000 });
   }
 }
+
+export const webPushTransport = new WebPushTransport();
 
 export class WebPushNotificationChannel implements NotificationChannel {
   readonly name = "web_push";
 
   constructor(
     private readonly repo: NotificationRepository = notificationRepository,
-    private readonly transport: PushTransport = new WebPushTransport()
+    private readonly transport: PushTransport = webPushTransport
   ) {}
 
   async send(
     payload: NotificationPayload
   ): Promise<NotificationDispatchResult> {
-    if (!this.transport.isConfigured()) {
+    const status = this.transport.configuration();
+    if (status !== "ready") {
       return {
         channel: this.name,
         delivered: false,
         skipped: true,
-        detail: "VAPID keys not configured.",
+        detail: status === "invalid" ? "VAPID configuration is invalid." : "VAPID keys not configured.",
       };
     }
 
@@ -110,6 +122,7 @@ export class WebPushNotificationChannel implements NotificationChannel {
       reminderId: payload.reminderId ?? null,
       entityType: payload.entityType,
       entityId: payload.entityId,
+      deliveryKey: payload.deliveryKey,
     });
 
     const settled = await Promise.allSettled(
@@ -124,8 +137,9 @@ export class WebPushNotificationChannel implements NotificationChannel {
       )
     );
 
-    const removedEndpoints: string[] = [];
+    const removedDeviceIds: string[] = [];
     const retryableErrors: unknown[] = [];
+    const rejectedStatuses = new Set<number>();
     let successCount = 0;
 
     for (let i = 0; i < settled.length; i++) {
@@ -139,31 +153,35 @@ export class WebPushNotificationChannel implements NotificationChannel {
 
       const statusCode = getHttpStatusCode(outcome.reason);
       if (statusCode === 404 || statusCode === 410) {
-        await this.repo.deletePushSubscriptionByEndpoint(sub.endpoint);
-        removedEndpoints.push(sub.endpoint);
-      } else if (
-        statusCode === null ||
-        statusCode === 429 ||
-        statusCode >= 500
-      ) {
+        if (await this.repo.pruneExpiredDevice(sub)) removedDeviceIds.push(sub.id);
+      } else if (statusCode === null || statusCode === 429 || statusCode >= 500) {
         retryableErrors.push(outcome.reason);
+      } else {
+        rejectedStatuses.add(statusCode);
       }
     }
 
     // Re-throw transient push service failures (5xx / 429 / network) when no
     // subscription succeeded so Inngest exponential retries can recover cleanly.
     if (successCount === 0 && retryableErrors.length > 0) {
-      const firstError = retryableErrors[0];
-      throw firstError instanceof Error
-        ? firstError
-        : new Error("Transient Web Push delivery failure.");
+      throw new Error("Transient Web Push delivery failure.");
     }
 
     return {
       channel: this.name,
       delivered: successCount > 0,
-      removedEndpoints,
-      detail: `delivered=${successCount}/${subscriptions.length},pruned=${removedEndpoints.length}`,
+      removedDeviceIds,
+      detail: [
+        `Push service accepted ${successCount} of ${subscriptions.length} devices.`,
+        removedDeviceIds.length
+          ? "Expired devices were removed. Enable push again on those devices."
+          : "",
+        rejectedStatuses.size
+          ? `Push service returned HTTP ${[...rejectedStatuses].join(", ")}. Check the deployed VAPID credentials and re-enable this device.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
     };
   }
 }

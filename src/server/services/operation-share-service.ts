@@ -1,3 +1,4 @@
+import { enqueueNotification, dispatchQueuedNotification } from "./notification-outbox";
 import { createHash, randomBytes } from "node:crypto";
 import {
   ConflictError,
@@ -12,18 +13,18 @@ import {
   resolveOperationAccess,
 } from "@/server/dal/operation-auth";
 import {
-  operationsSocialRepository,
+  DrizzleOperationsSocialRepository,
   type OperationInvitationWithMeta,
   type OperationMemberWithUser,
   type OperationsSocialRepository,
   type QuickPickShareContact,
 } from "@/server/dal/operations-social";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase } from "@/server/db";
@@ -129,9 +130,9 @@ export class OperationShareService {
 
   constructor(deps: OperationShareServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.social = deps.social ?? operationsSocialRepository;
-    this.users = deps.users ?? userRepository;
-    this.projects = deps.projects ?? projectRepository;
+    this.social = deps.social ?? new DrizzleOperationsSocialRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
     this.now = deps.now ?? (() => Date.now());
@@ -304,18 +305,14 @@ export class OperationShareService {
           },
         };
 
-        return { invitation: created, postCommitEvent: event };
+        return {
+          invitation: created,
+          postCommitEvent: await enqueueNotification(tx, ownerId, nowMs, event),
+        };
       })
     );
 
-    try {
-      await this.eventBus.emit(postCommitEvent);
-    } catch (error) {
-      console.warn(
-        "Operation in-app invite event emit failed:",
-        error instanceof Error ? error.message : "Unknown error"
-      );
-    }
+    await dispatchQueuedNotification(this.database, this.eventBus, postCommitEvent);
 
     return {
       message: "Invitation sent.",
@@ -385,7 +382,7 @@ export class OperationShareService {
           // Uniform anti-enumeration response — do not reveal whether pending is in-app vs external
           return {
             invitationId: existingPending.id,
-            event: null as AppDomainEvent | null,
+            event: null,
           };
         }
 
@@ -411,7 +408,7 @@ export class OperationShareService {
 
           return {
             invitationId: created.id,
-            event: {
+            event: await enqueueNotification(tx, ownerId, nowMs, {
               id: `op-inv-inapp-${created.id}`,
               name: "app/operation.invited_in_app" as const,
               data: {
@@ -422,7 +419,7 @@ export class OperationShareService {
                 targetUserId: existingUser.id,
                 role: input.role,
               },
-            },
+            }),
           };
         }
 
@@ -444,7 +441,7 @@ export class OperationShareService {
 
         return {
           invitationId: created.id,
-          event: {
+          event: await enqueueNotification(tx, ownerId, nowMs, {
             id: `op-inv-email-${created.id}`,
             name: "app/operation.invited_email" as const,
             data: {
@@ -456,21 +453,13 @@ export class OperationShareService {
               role: input.role,
               inviteUrl,
             },
-          },
+          }),
         };
       })
     );
 
-    if (txResult.event) {
-      try {
-        await this.eventBus.emit(txResult.event);
-      } catch (error) {
-        console.warn(
-          "Operation invite event emit failed:",
-          error instanceof Error ? error.message : "Unknown error"
-        );
-      }
-    }
+    if (txResult.event)
+      await dispatchQueuedNotification(this.database, this.eventBus, txResult.event);
 
     // Strict anti-enumeration: uniform payload regardless of existing user vs non-user
     return {

@@ -2,9 +2,8 @@ import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 import { handleRateLimitedAuthPost } from "@/server/http/auth-rate-limit-handler";
 import { InMemoryRateLimiter } from "@/server/providers/redis/rate-limiter";
-import { InMemoryUnreadCounterCache } from "@/server/providers/redis/unread-counter-cache";
 
-describe("Redis Providers — RateLimiter (429 + no-store) & UnreadCounterCache", () => {
+describe("Redis Providers — RateLimiter (429 + no-store)", () => {
   it("enforces sliding-window threshold and returns structured HTTP 429 with Retry-After and Cache-Control: private, no-store", async () => {
     let clock = 1_700_000_000_000;
     const limiter = new InMemoryRateLimiter({
@@ -74,23 +73,5 @@ describe("Redis Providers — RateLimiter (429 + no-store) & UnreadCounterCache"
       okDelegate
     );
     expect(recovered.status).toBe(200);
-  });
-
-  it("tracks unread notification counters accurately across increment, decrement, and reset", async () => {
-    const cache = new InMemoryUnreadCounterCache();
-
-    await cache.set("u1", 2);
-    await cache.increment("u1", 1);
-    expect(await cache.get("u1")).toBe(3);
-
-    await cache.decrement("u1", 1);
-    expect(await cache.get("u1")).toBe(2);
-
-    await cache.reset("u1");
-    expect(await cache.get("u1")).toBe(0);
-
-    // Never drops below zero
-    await cache.decrement("u1", 5);
-    expect(await cache.get("u1")).toBe(0);
   });
 });

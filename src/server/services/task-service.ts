@@ -14,25 +14,25 @@ import {
   ValidationError,
 } from "@/server/dal/errors";
 import {
-  habitRepository,
+  DrizzleHabitRepository,
   type HabitRepository,
 } from "@/server/dal/habits";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import {
-  taskRepository,
+  DrizzleTaskRepository,
   type TaskAuthMetadata,
   type TaskRepository,
   type TaskScope,
 } from "@/server/dal/task-repository";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
@@ -104,11 +104,11 @@ export class TaskService {
 
   constructor(deps: TaskServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.tasks = deps.tasks ?? taskRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
-    this.projects = deps.projects ?? projectRepository;
-    this.habits = deps.habits ?? habitRepository;
-    this.users = deps.users ?? userRepository;
+    this.tasks = deps.tasks ?? new DrizzleTaskRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     this.eventBus = deps.eventBus ?? defaultEventBus;
@@ -278,18 +278,19 @@ export class TaskService {
       throw new ValidationError("Task title cannot be empty.");
     }
 
-    if (input.projectId) {
-      await assertProjectRole(
-        input.projectId,
-        userId,
-        ["owner", "editor"],
-        this.membershipLookup
-      );
-    }
-    await this.validateAssignee(input.projectId, input.assigneeId);
-
     const { task, reminder, shouldDispatch } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        if (input.projectId) {
+          await assertProjectRole(
+            input.projectId,
+            userId,
+            ["owner", "editor"],
+            this.membershipLookup,
+            tx
+          );
+        }
+        await this.validateAssignee(input.projectId, input.assigneeId, tx);
+
         const scope = this.taskScope(userId, input.projectId);
         const lastPos = await this.tasks.getLastPositionForScope(scope, tx);
         let position = generatePositionBetween(lastPos, null);
@@ -372,14 +373,14 @@ export class TaskService {
   ): Promise<{ task: TaskRecord; cancelledReminderCount: number }> {
     const cancelPendingReminders = options.cancelPendingReminders ?? true;
 
-    const existing = await this.tasks.getAuthMetadata(taskId);
-    if (!existing) {
-      throw new NotFoundError("Task not found.");
-    }
-    await this.assertCanMutateTask(existing, userId);
-
     const { updatedTask, cancelledEvents } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.tasks.getAuthMetadata(taskId, tx);
+        if (!existing) {
+          throw new NotFoundError("Task not found.");
+        }
+        await this.assertCanMutateTask(existing, userId, tx);
+
         const nowMs = Date.now();
         const completedAt = nextStatus === "done" ? nowMs : null;
         const updated = existing.projectId
@@ -473,28 +474,29 @@ export class TaskService {
       throw new ValidationError("Task title cannot be empty.");
     }
 
-    const existing = await this.tasks.getAuthMetadata(taskId);
-    if (!existing) {
-      throw new NotFoundError("Task not found.");
-    }
-    await this.assertCanMutateTask(existing, userId);
-
-    const targetProjectId =
-      input.projectId !== undefined ? input.projectId : existing.projectId;
-    if (input.projectId && input.projectId !== existing.projectId) {
-      await assertProjectRole(
-        input.projectId,
-        userId,
-        ["owner", "editor"],
-        this.membershipLookup
-      );
-    }
-    if (input.assigneeId !== undefined) {
-      await this.validateAssignee(targetProjectId, input.assigneeId);
-    }
-
     const { updatedTask, cancelledEvents } = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.tasks.getAuthMetadata(taskId, tx);
+        if (!existing) {
+          throw new NotFoundError("Task not found.");
+        }
+        await this.assertCanMutateTask(existing, userId, tx);
+
+        const targetProjectId =
+          input.projectId !== undefined ? input.projectId : existing.projectId;
+        if (input.projectId && input.projectId !== existing.projectId) {
+          await assertProjectRole(
+            input.projectId,
+            userId,
+            ["owner", "editor"],
+            this.membershipLookup,
+            tx
+          );
+        }
+        if (input.assigneeId !== undefined) {
+          await this.validateAssignee(targetProjectId, input.assigneeId, tx);
+        }
+
         const nowMs = Date.now();
         const completedAt =
           input.status !== undefined
@@ -512,12 +514,13 @@ export class TaskService {
           ...(completedAt !== undefined ? { completedAt } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
-          ...(input.projectId !== undefined
-            ? { projectId: input.projectId }
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          ...(input.projectId !== undefined &&
+          targetProjectId !== existing.projectId &&
+          input.assigneeId === undefined
+            ? { assigneeId: null }
             : {}),
-          ...(input.assigneeId !== undefined
-            ? { assigneeId: input.assigneeId }
-            : {}),
+          ...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId } : {}),
         };
 
         const updated = existing.projectId
@@ -596,14 +599,14 @@ export class TaskService {
     taskId: string,
     bounds: { prevPosition?: string | null; nextPosition?: string | null }
   ): Promise<TaskRecord> {
-    const existing = await this.tasks.getAuthMetadata(taskId);
-    if (!existing) {
-      throw new NotFoundError("Task not found.");
-    }
-    await this.assertCanMutateTask(existing, userId);
-
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.tasks.getAuthMetadata(taskId, tx);
+        if (!existing) {
+          throw new NotFoundError("Task not found.");
+        }
+        await this.assertCanMutateTask(existing, userId, tx);
+
         const nextPosition = generatePositionBetween(
           bounds.prevPosition ?? null,
           bounds.nextPosition ?? null
@@ -651,14 +654,14 @@ export class TaskService {
   }
 
   async deleteTask(userId: string, taskId: string): Promise<void> {
-    const existing = await this.tasks.getAuthMetadata(taskId);
-    if (!existing) {
-      throw new NotFoundError("Task not found.");
-    }
-    await this.assertCanMutateTask(existing, userId);
-
     const cancelledEvents = await withDbRetry(() =>
       this.database.transaction(async (tx) => {
+        const existing = await this.tasks.getAuthMetadata(taskId, tx);
+        if (!existing) {
+          throw new NotFoundError("Task not found.");
+        }
+        await this.assertCanMutateTask(existing, userId, tx);
+
         // Collect ALL active scheduled reminders across all users BEFORE cascade delete
         const activeScheduled =
           await this.reminders.findActiveScheduledForTask(taskId, tx);

@@ -9,7 +9,6 @@ import type { PushSubscriptionRecord } from "@/server/db/schema";
 import type { NotificationDispatchResult } from "@/server/providers/notification-channel";
 import {
   defaultRateLimiter,
-  defaultUnreadCounterCache,
 } from "@/server/providers/redis";
 import { notificationService } from "@/server/services/notification-service";
 import {
@@ -44,7 +43,11 @@ const markNotificationReadSchema = z.object({
 
 export async function savePushSubscriptionAction(
   input: z.input<typeof savePushSubscriptionSchema>
-): Promise<ActionResult<PushSubscriptionRecord>> {
+): Promise<
+  ActionResult<
+    Pick<PushSubscriptionRecord, "id" | "endpoint" | "userAgent" | "createdAt">
+  >
+> {
   const parsed = savePushSubscriptionSchema.safeParse(input);
   if (!parsed.success) {
     return actionErr("VALIDATION_ERROR", "Invalid push subscription payload.");
@@ -59,7 +62,8 @@ export async function savePushSubscriptionAction(
       auth: parsed.data.auth,
       userAgent: parsed.data.userAgent ?? null,
     });
-    return actionOk(saved);
+    const { id, endpoint, userAgent, createdAt } = saved;
+    return actionOk({ id, endpoint, userAgent, createdAt });
   } catch (error) {
     return mapErrorToActionResult(error);
   }
@@ -125,9 +129,6 @@ export async function markNotificationReadAction(
       user.id,
       parsed.data.notificationId
     );
-    if (marked) {
-      await defaultUnreadCounterCache.decrement(user.id, 1);
-    }
     return actionOk({ marked });
   } catch (error) {
     return mapErrorToActionResult(error);
@@ -140,7 +141,6 @@ export async function markAllNotificationsReadAction(): Promise<
   try {
     const { user } = await requireSession();
     const count = await notificationRepository.markAllRead(user.id);
-    await defaultUnreadCounterCache.reset(user.id);
     return actionOk({ count });
   } catch (error) {
     return mapErrorToActionResult(error);

@@ -41,7 +41,8 @@ async function InvitePageContent({ params }: InvitePageProps) {
   const session = rawSession && !rawSession.user.isSuspended ? rawSession : null;
   const preview = await projectInviteService.previewInvitationByToken(
     token,
-    session?.user.email ?? null
+    session?.user.email ?? null,
+    session?.user.emailVerified ?? false
   );
 
   return (

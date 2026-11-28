@@ -7,7 +7,10 @@ if (existsSync(".env.local")) {
   process.loadEnvFile(".env");
 }
 
-const url = process.env.TURSO_DATABASE_URL || "file:local.db";
+const configuredUrl = process.env.TURSO_DATABASE_URL || "file:local.db";
+const url = configuredUrl.startsWith("file:")
+  ? process.env.TURSO_SYNC_URL?.trim() || configuredUrl
+  : configuredUrl;
 const authToken = process.env.TURSO_AUTH_TOKEN || undefined;
 
 export default defineConfig({

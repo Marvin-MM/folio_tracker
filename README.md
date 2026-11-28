@@ -17,11 +17,11 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 - **Real-Calendar Habit Tracking, Metadata, Saved Views, Day Ledger & Timeout-Proof History Import:** Full 28–31 day monthly calendar matrix with optimistic cell cycling (`done` / `skipped` / `missed`), optional miss-reason quick-tagging (`tired`, `work`, `travel`, `forgot`, `sick`, `low_motivation`, `other`), habit metadata (`energyNeed`, `place`, `tags`) with 6 built-in + custom Saved Views (incl. `Low-energy day` toggle on Today), dedicated `/app/day/[date]` Day Ledger with lazy-written daily entries (`habit_day_entries`: energy, sleep hours, day note, rotating journal prompt), range-based excusing (`habit_excuse_ranges`), computed day/month/weekly rollups & highlights, elapsed-to-date scoring, mid-month `startDate` support, weekly-target habits, rest passes that protect streaks, per-month curated habit rosters (`habit_month_rosters`) with 1-click previous-month carry-over & editing, strict future-month lock (months unlock when they begin), deterministic month locking (`habit_month_locks`) with configurable grace window (default 3 days, manual lock on month-end or during grace, automatic view-only lock after grace, optional scrypt-hashed 4–6 digit Accountability PIN with 5-attempt lockout & 30-minute timed temporary unlock), 2-phase chunked multi-year history import (`POST /api/workspace/habits/import-history`, `.xlsx`/`.csv`/`.txt` up to 50,000 marks streamed in 1,500-mark Turso `db.batch()` chunks with live progress & idempotent retry), monochrome Recharts trend visualizations, bidirectional ACID Task ↔ Habit sync, and 15-minute timezone-aware habit nudges.
 - **Accountability Circle & Dynamic Review Windows:** Invite accountability monitors via Quick-Pick collaborators or anti-enumeration email/token links (`/invite/habit/[token]`), share all or strictly selected habits (zero-leak DAL projection), enforce global or per-monitor commenting cadences (`weekly_window`, `interval_days`, or `anytime`) evaluated in the owner's IANA timezone, exchange threaded cycle reviews and monochrome reactions (`ack`, `solid`, `push`), and send automated hourly review-open digests.
 - **Universal Operations Blueprints, Collaboration, Public Explore & Guided Runner (`/app/operations`, `/explore`, `/ops/[slug]`, `/u/[handle]` — Phases 1 & 2):** Domain-adaptive playbooks supporting `general`, `tech`, `cooking`, `fitness`, `diy`, `business`, and `study` with immutable version snapshots (`operation_versions`), atomic optimistic concurrency locking (`editVersion`), audit-preserving rollback, pre-publish secret scanning (`secret-scanner.ts` hard-blocking PEM keys, DB credentials, API tokens, and literal passwords + explicit warning-ack gate for advisories), 3-state visibility (`private` / `unlisted` with timing-safe SHA-256 `?token=` + rotation / `public`), **Next.js 16 native `'use cache'`** (`cacheComponents: true` + `cacheTag`/`updateTag`) powering the Public Explore Directory (`/explore`), Creator Profiles with Follows (`/u/[handle]`, editable `@handle` & `bio` in Settings), and logged-out **Guest Browser Runner** (`/ops/[slug]`), strict direct-Turso Private RBAC (`owner` / `collaborator` / `viewer` + opt-in `share_with_project` Project Team inheritance + `404` private isolation), 3-tab Share Modal with anti-enumeration Smart Dual Invites (`/invite/operation/[token]`), attributed Forking (`forkedFromId` with `ON DELETE SET NULL` + atomic `forkCount`), live Step Flagging & Resolution, daily Inngest Staleness Review Audits, single-pass non-recursive `{{variable}}` interpolation, RAM-only `secret` variables, XSS-safe GFM Markdown (`SafeMarkdown`), interactive countdown step timers (`StepTimer`), offline-resilient execution cache + automatic reconnect sync, Task/Reminder scheduling, and atomic run completion → linked Habit auto-logging.
-- **Shared Projects, RBAC & Unified Activity Timelines:** Direct-Turso `owner` / `editor` / `viewer` authorization (viewers remain read-only on shared items while still attaching private personal reminders), SHA-256 single-use 7-day email invitations (`/invite/[token]`), and a unified Warm Paper / Carbon Ink day-grouped chronological `<ActivityTimeline />` across Project Activity (with category filters and click-to-inspect Detail Sheet links), Reminders (`Recently triggered`), Accountability Circle cycle reviews, and the Notification Bell popover.
-- **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`src/instrumentation.ts`), on sign-up/update, and at runtime — and automatically demote removed admins with zero delay (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
-- **Instant Cached Navigation & State Management:** Hybrid TanStack React Query v5 (user-scoped server cache with client-clock hydration, `keepPreviousData`, disambiguated habit roots, split stable/volatile shell contexts, and aligned 60s hover/focus prefetching across 13 authenticated `/api/workspace/*` read routes + Next.js 16 `cacheComponents: true` / `partialPrefetching: true` `<Suspense>` streaming shells & `staleTimes`) and Zustand v5 (strictly non-PII UI layout preferences with cookie-backed zero-CLS rail width), with 0ms client-side Habits scoring toggles, single hoisted Popover `HabitsMatrix`, per-route code splits, `chrono-node/en`, lazy-loaded `DetailSheet` / `⌘K` Quick Capture / Recharts chunks, Service Worker `BroadcastChannel` sync, and full cache/offline-run/secret/session wipe on sign-out and account switch.
+- **Shared Projects, RBAC & Unified Activity Timelines:** Direct-Turso `owner` / `editor` / `viewer` authorization (viewers remain read-only on shared items while still attaching private personal reminders), single-use 7-day invitation links stored as SHA-256 hashes, with email delivery and an in-app notification plus eligible Web Push for verified existing recipients, and a unified Warm Paper / Carbon Ink day-grouped chronological `<ActivityTimeline />` across Project Activity (with category filters and click-to-inspect Detail Sheet links), Reminders (`Recently triggered`), Accountability Circle cycle reviews, and the Notification Bell popover.
+- **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`src/instrumentation.ts`), on sign-up/update, and at runtime — and reconcile removed administrators at startup and on admin access (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
+- **Instant Cached Navigation & State Management:** Hybrid TanStack React Query v5 (user-scoped server cache with client-clock hydration, `keepPreviousData`, disambiguated habit roots, split stable/volatile shell contexts, and aligned 60s hover/focus prefetching across 13 authenticated `/api/workspace/*` read routes + Next.js 16 `cacheComponents: true` / `partialPrefetching: true` `<Suspense>` streaming shells & `staleTimes`) and Zustand v5 (strictly non-PII UI layout preferences with cookie-backed zero-CLS rail width), with client-side Habits scoring toggles, single hoisted Popover `HabitsMatrix`, per-route code splits, `chrono-node/en`, lazy-loaded `DetailSheet` / `⌘K` Quick Capture / Recharts chunks, Service Worker `BroadcastChannel` sync, and full cache/offline-run/secret/session wipe on sign-out and account switch.
 - **SEO, Procedural 3D Editorial Landing & Installable PWA Experience:** Full-viewport Warm Paper / Carbon Ink editorial landing page at `/` featuring a zero-dependency procedural 3D dot-matrix `<canvas>` hero morphing across 3 Folio sculptures (`Stacked Ledger Sheets`, `Curved 31-Day Matrix`, `Accountability Orbit`), an anchored bottom pillar sheet, a 3D perspective interactive workspace stage, `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, 12 Light/Dark iOS launch splash images + standalone launch curtain, dedicated `/offline` fallback (never caching private data), and automatic standalone PWA bypass straight to `/login` or `/app/inbox`.
-- **Production Hardening:** Live-DB 0-second session revocation & suspension (`cookieCache` disabled), sliding-window per-IP + per-email rate limiting (`429` + `Retry-After` + `X-RateLimit-*`), strict anti-SSRF Web Push endpoint allowlist, strict anti-enumeration Smart Dual Invites, delivery-time zero-leak authorization re-checks, shared-device push & client-cache cleanup on sign-out, safe co-owned project reassignment on account offboarding, Migration `0010` FK & composite indexes, global error boundary, strict CSP/security headers, and `/api/health`.
+- **Production Hardening:** Live session revocation and suspension checks on subsequent requests (`cookieCache` disabled), sliding-window per-IP + per-email rate limiting (`429` + `Retry-After` + `X-RateLimit-*`), strict anti-SSRF Web Push endpoint allowlist, strict anti-enumeration Smart Dual Invites, delivery-time zero-leak authorization re-checks, shared-device push & client-cache cleanup on sign-out, safe co-owned project reassignment on account offboarding, Migration `0010` FK & composite indexes, global error boundary, strict CSP/security headers, and `/api/health`.
 
 ---
 
@@ -35,7 +35,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 | **Database & ORM** | Turso / libSQL (SQLite locally), Drizzle ORM |
 | **Authentication** | Better Auth (Google OAuth in production; Email/Password + Google OAuth in local dev) |
 | **Durable Workflows** | Inngest v4 (reminders, outbox reconciliation, habit nudges, review digests, async emails) |
-| **Rate Limiting & Counter Cache** | Upstash Redis (production), Local Redis or In-Memory (dev/test) |
+| **Rate Limiting** | Upstash Redis (production), Local Redis or In-Memory (dev/test) |
 | **Notification Delivery** | Web Push (VAPID) + PWA Service Worker, Resend |
 
 ---
@@ -46,23 +46,23 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 flowchart LR
   Browser["Browser / PWA\n(Warm Paper · Carbon Ink)"] --> Edge["Next.js 16 Edge & Proxy\nCSP · cacheComponents ('use cache') · private, no-store on /app, /api, /invite & ?token="]
   Edge --> Core["Server Actions · RSC · API\nZod -> requireSession -> Pure Domain & Services"]
-  Core --> Turso[("Turso / libSQL (39 Tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
-  Core --> Redis[("Upstash / Local Redis\nRateLimiter & UnreadCounter ONLY")]
+  Core --> Turso[("Turso / libSQL (40 Tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
+  Core --> Redis[("Upstash / Local Redis\nRateLimiter")]
   Core -->|"Post-commit deterministic events"| Inngest["Inngest v4 (17 Functions)\nReminders · Nudges · Review Digests · Ops Staleness & Invites\nconcurrency: 5 (env-configurable) · LIMIT 200"]
   Inngest --> Channels["In-App · Web Push · Resend"]
 ```
 
-For full visual flowcharts, the 39-table ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+For full visual flowcharts, the 40-table ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
 ## Getting Started (Local Development)
 
-Folio boots locally with **zero external cloud accounts required**—local SQLite (`file:local.db`), in-memory rate-limiting/cache fallback, and redacted console email dispatch work out of the box.
+Folio boots locally with **zero external cloud accounts required**—local SQLite (`file:local.db`), in-memory rate limiting, and redacted auth/invitation email logs work out of the box. Reminder emails require a configured provider.
 
 ### Prerequisites
 
-- **Node.js 20+**
+- **Node.js 22.16 or newer on 22.x, Node 24.x, or Node 26+**
 - **pnpm 10+** (`corepack enable`)
 
 ### 1. Clone & Install
@@ -94,7 +94,7 @@ BETTER_AUTH_URL="http://localhost:3000"
 INNGEST_DEV="1"
 ```
 
-*(Optional)* To test PWA Web Push notifications locally with no cloud service, generate a local VAPID keypair and add it to `.env.local`:
+*(Optional)* To test PWA Web Push notifications locally, generate a local VAPID keypair and add it to `.env.local`:
 
 ```bash
 pnpm dlx web-push generate-vapid-keys
@@ -127,22 +127,26 @@ All variables are documented in [`.env.example`](.env.example).
 | Variable | Scope | Purpose |
 | :--- | :--- | :--- |
 | `TURSO_DATABASE_URL` | Required | `file:local.db` locally, or `libsql://<db>-<org>.turso.io` in production |
+| `FOLIO_SQLITE_SYNCHRONOUS` | Local SQLite | WAL uses `NORMAL` by default. An OS crash or power loss can lose recent acknowledged commits. Choose `FULL` to sync the WAL on each commit. |
 | `TURSO_AUTH_TOKEN` | Production | Turso database auth token |
-| `TURSO_SYNC_URL` / `TURSO_SYNC_INTERVAL` | Optional (VPS) | Optional Turso Embedded Replica remote sync URL & interval (seconds) when running local SQLite on a VPS |
+| `TURSO_SYNC_URL` | Legacy file-plus-sync configuration | App and migration connections now use this remote primary directly so revocations are visible on the next request. Prefer setting `TURSO_DATABASE_URL` to the primary URL. A standalone SQLite VPS uses only the file URL. |
+| `NOTIFICATION_OUTBOX_SECRET` | Optional | Stable secret shared by the app and its workers for encrypted pending invitation and activity events. Defaults to `BETTER_AUTH_SECRET`. Drain the queue before rotating the active key. |
 | `BETTER_AUTH_SECRET` | Required | Session signing secret (`openssl rand -base64 32`) |
 | `BETTER_AUTH_URL` | Required | Canonical app URL (`http://localhost:3000` or `https://<domain>`) |
 | `NEXT_PUBLIC_SITE_URL` | Optional | Public canonical origin override for SEO metadata, sitemap, and Open Graph URLs (falls back to `BETTER_AUTH_URL` or `https://folio.renult.xyz`) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Production (optional locally) | Powers Google OAuth sign-in (sole sign-in method in production; local dev supports both Google and Email/Password) |
 | `ADMIN_EMAILS` | Optional | Comma-separated allowlist of verified user emails automatically promoted to `admin` at boot/runtime and automatically demoted when removed (fail-closed when unset) |
-| `RESEND_API_KEY` / `EMAIL_FROM` | Optional | Transactional emails (falls back to redacted console logs when unset) |
+| `RESEND_API_KEY` / `EMAIL_FROM` | Optional | Auth and invitation emails use redacted local logs when unset. Reminder, nudge and digest emails report skipped delivery. |
 | `INNGEST_DEV` | Local Dev | Set `"1"` locally; omit in production |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | Production | Inngest Cloud authentication |
 | `INNGEST_CONCURRENCY_LIMIT` | Optional | Per-function worker concurrency cap (defaults to `5` for Inngest Free Plan) |
 | `REDIS_URL` | Local Dev | Optional local Redis (e.g. `redis://127.0.0.1:6379`); falls back to memory |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Production | Serverless Upstash Redis for `RateLimiter` and `UnreadCounterCache` |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Production | Serverless Upstash Redis for rate limiting |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Optional | Web Push VAPID keys (`VAPID_PRIVATE_KEY` is server-only) |
 
 ---
+
+Local backups use the SQLite online backup API. Node 22 prints an experimental API notice. Back up the live database from a directory where SQLite can maintain its WAL sidecars. Keep an off-host copy and rehearse restoration. For recovery from an offline WAL set, stop writers and keep the main file and its matching `-wal` together. Restore can rebuild a missing `-shm` in a private temporary directory. It verifies the Folio migration history marker, SQLite integrity and foreign keys before replacing the destination.
 
 ## Scripts & Testing
 
@@ -152,11 +156,11 @@ pnpm build        # Create optimized production build
 pnpm start        # Serve production build
 pnpm typecheck    # Run TypeScript strict typecheck (tsc --noEmit)
 pnpm lint         # Run ESLint
-pnpm test         # Run all 45 Vitest suites (214 tests, ephemeral SQLite DBs)
+pnpm test         # Run the unit and integration suites with disposable SQLite databases
 pnpm db:generate  # Generate Drizzle SQL migrations after schema changes
 pnpm db:migrate   # Apply Drizzle migrations to TURSO_DATABASE_URL
-pnpm db:backup    # Create a local SQLite backup under backups/ (file: URLs)
-pnpm db:restore   # Verify & restore a local SQLite backup safely
+pnpm db:backup    # Take a consistent online SQLite snapshot under .backups/
+pnpm db:restore <backup-file>  # Restore after stopping application writes
 pnpm db:studio    # Launch Drizzle Studio
 ```
 
@@ -204,7 +208,7 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
     └── server/
         ├── auth.ts           # Better Auth config, anti-mass-assignment fields & unverified-link policy
         ├── admin-policy.ts   # Fail-closed ADMIN_EMAILS parser & fingerprint helpers
-        ├── db/               # 39 Drizzle tables (incl. operations*, operations-social*, admin_audit_logs, habit_month_*, habit_extensions*)
+        ├── db/               # 40 Drizzle tables (incl. operations*, operations-social*, admin_audit_logs, habit_month_*, habit_extensions*)
         ├── domain/           # Pure zero-I/O engines (operations interpolator/scanner/DTOs/handles, habit analytics, month locks)
         ├── dal/              # Tenant-scoped repos, direct-Turso RBAC/operation-auth, 'use cache' public readers, HabitMonitorReadDal
         ├── services/         # 17 ACID domain services + Vitest integration & security suites
@@ -227,12 +231,13 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
    TURSO_AUTH_TOKEN="<token>" \
    pnpm db:migrate
    ```
-2. **Google OAuth (optional):** Create a Web OAuth 2.0 Client in Google Cloud Console with callback `https://<your-domain>/api/auth/callback/google`.
+2. **Google OAuth (required for production sign-in):** Create a Web OAuth 2.0 Client in Google Cloud Console with callback `https://<your-domain>/api/auth/callback/google`.
 3. **Web Push VAPID Keys:** Run `pnpm dlx web-push generate-vapid-keys` and configure `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT="mailto:notifications@<your-domain>"`.
 4. **Resend Email:** Verify your sending domain in Resend and set `RESEND_API_KEY` + `EMAIL_FROM="Folio <notifications@your-domain>"`.
-5. **Upstash Redis:** Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (`RateLimiter` and `UnreadCounterCache` auto-select Upstash REST).
+5. **Upstash Redis:** Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` for distributed rate limiting.
 6. **Deploy on Vercel & Sync Inngest Cloud:**
    - Import the repository into Vercel, add all production environment variables (omit `INNGEST_DEV`, set `BETTER_AUTH_URL="https://<your-domain>"`), and deploy.
+   - The repository sets Vercel Functions to Mumbai (`bom1`) for the reported `aws-ap-south-1` primary. Confirm the primary location with `turso db show <db-name>` and verify the serving function region after deployment.
    - Connect the Inngest Vercel integration (or sync `https://<your-domain>/api/inngest` with `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`).
 7. **Post-Deploy Verification:**
    - `GET https://<your-domain>/api/health` → `200 { "status": "ok", "database": "connected" }` with `Cache-Control: private, no-store`.

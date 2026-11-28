@@ -19,7 +19,7 @@ import {
   SecretScanWarningAckRequiredError,
   ValidationError,
 } from "@/server/dal/errors";
-import { habitRepository, type HabitRepository } from "@/server/dal/habits";
+import { DrizzleHabitRepository, type HabitRepository } from "@/server/dal/habits";
 import {
   assertOperationCapability,
   hashUnlistedOperationToken,
@@ -28,14 +28,14 @@ import {
   type OperationEffectiveRole,
 } from "@/server/dal/operation-auth";
 import {
-  operationRepository,
+  DrizzleOperationRepository,
   type OperationListRow,
   type OperationReferenceNoteSummary,
   type OperationRepository,
   type OperationRunListRow,
 } from "@/server/dal/operations";
 import {
-  operationsSocialRepository,
+  DrizzleOperationsSocialRepository,
   type OperationInvitationWithMeta,
   type OperationStepFlagWithReporter,
   type OperationsSocialRepository,
@@ -43,24 +43,24 @@ import {
 } from "@/server/dal/operations-social";
 import { getCachedPublicExploreOperations } from "@/server/dal/public-operations-cache";
 import {
-  projectRepository,
+  DrizzleProjectRepository,
   type ProjectRepository,
 } from "@/server/dal/project-repository";
 import {
-  reminderRepository,
+  DrizzleReminderRepository,
   type ReminderRepository,
 } from "@/server/dal/reminder-repository";
 import {
-  taskRepository,
+  DrizzleTaskRepository,
   type TaskRepository,
   type TaskScope,
 } from "@/server/dal/task-repository";
 import {
-  userRepository,
+  DrizzleUserRepository,
   type UserRepository,
 } from "@/server/dal/user-repository";
 import {
-  workspaceRepository,
+  DrizzleWorkspaceRepository,
   type WorkspaceRepository,
 } from "@/server/dal/workspace-repository";
 import { db, withDbRetry, type AppDatabase, type DbExecutor } from "@/server/db";
@@ -318,14 +318,14 @@ export class OperationService {
 
   constructor(deps: OperationServiceDeps = {}) {
     this.database = deps.database ?? db;
-    this.operations = deps.operations ?? operationRepository;
-    this.social = deps.social ?? operationsSocialRepository;
-    this.habits = deps.habits ?? habitRepository;
-    this.tasks = deps.tasks ?? taskRepository;
-    this.projects = deps.projects ?? projectRepository;
-    this.reminders = deps.reminders ?? reminderRepository;
-    this.users = deps.users ?? userRepository;
-    this.workspace = deps.workspace ?? workspaceRepository;
+    this.operations = deps.operations ?? new DrizzleOperationRepository(this.database);
+    this.social = deps.social ?? new DrizzleOperationsSocialRepository(this.database);
+    this.habits = deps.habits ?? new DrizzleHabitRepository(this.database);
+    this.tasks = deps.tasks ?? new DrizzleTaskRepository(this.database);
+    this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
+    this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
+    this.users = deps.users ?? new DrizzleUserRepository(this.database);
+    this.workspace = deps.workspace ?? new DrizzleWorkspaceRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
     const eventBus: EventBus = deps.eventBus ?? defaultEventBus;

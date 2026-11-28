@@ -1,3 +1,4 @@
+import { exhaustedPushResult } from "@/server/inngest/functions/push-fallback";
 import {
   INNGEST_CONCURRENCY_LIMIT,
   inngest,
@@ -15,6 +16,7 @@ const emailChannel = new EmailNotificationChannel();
 export const sendTestReminderFn = inngest.createFunction(
   {
     id: "send-test-reminder",
+    retries: 4,
     concurrency: { limit: INNGEST_CONCURRENCY_LIMIT },
     triggers: [testReminderEvent],
   },
@@ -24,21 +26,20 @@ export const sendTestReminderFn = inngest.createFunction(
       type: "reminder.test",
       title: "Test reminder from Folio",
       body: "Durable multi-channel reminder delivery is active.",
-      entityType: "task",
+      entityType: "test",
       entityId: "test-reminder",
+      deliveryKey: event.id,
       deepLink: "/app/settings/notifications",
       remindAt: Date.now(),
       timezone: event.data.timezone,
     };
 
-    const inApp = await step.run("test-in-app", () =>
-      inAppChannel.send(payload)
-    );
-    const push = await step.run("test-web-push", () =>
-      webPushChannel.send(payload)
-    );
+    const inApp = await step.run("test-in-app", () => inAppChannel.send(payload));
+    const push = await step
+      .run("test-web-push", () => webPushChannel.send(payload))
+      .catch(exhaustedPushResult);
     const email = await step.run("test-email", () =>
-      emailChannel.send(payload)
+      emailChannel.send({ ...payload, pushDelivered: push.delivered })
     );
 
     return { channels: [inApp, push, email] };

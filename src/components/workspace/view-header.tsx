@@ -22,7 +22,7 @@ export function ViewHeader({
   metaHref,
   actions,
 }: ViewHeaderProps) {
-  const { openQuickCapture, notifications, timezone } = useWorkspaceChrome();
+  const { openQuickCapture, notifications, unreadCount, timezone } = useWorkspaceChrome();
 
   return (
     <div className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6">
@@ -69,6 +69,7 @@ export function ViewHeader({
         <div className="hidden md:block">
           <NotificationBell
             initialNotifications={notifications}
+            totalUnread={unreadCount}
             timezone={timezone}
           />
         </div>

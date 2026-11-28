@@ -23,6 +23,15 @@ const contentSecurityPolicy = cspDirectives.join("; ");
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
+  logging: {
+    serverFunctions: false,
+    incomingRequests: {
+      ignore: [
+        /\/(?:api\/auth|invite|verify-email|reset-password|forgot-password|login|register)(?:[/?]|$)/,
+        /[?&](?:token|callbackURL)=/i,
+      ],
+    },
+  },
   partialPrefetching: true,
   serverExternalPackages: ["@libsql/client", "web-push", "ioredis"],
   images: {

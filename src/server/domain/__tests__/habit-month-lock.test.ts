@@ -198,20 +198,20 @@ describe("habit-month-lock domain policy & scrypt PIN crypto", () => {
     expect(openPast.canLockNow).toBe(true);
   });
 
-  it("hashes and verifies 4-6 digit PINs safely and strips secret fields from client settings", () => {
+  it("hashes and verifies 4-6 digit PINs safely and strips secret fields from client settings", async () => {
     expect(isValidMonthLockPin("1234")).toBe(true);
     expect(isValidMonthLockPin("987654")).toBe(true);
     expect(isValidMonthLockPin("123")).toBe(false);
     expect(isValidMonthLockPin("1234567")).toBe(false);
     expect(isValidMonthLockPin("12ab")).toBe(false);
 
-    const first = hashMonthLockPin("4829");
-    const second = hashMonthLockPin("4829");
+    const first = await hashMonthLockPin("4829");
+    const second = await hashMonthLockPin("4829");
     expect(first.salt).not.toBe(second.salt);
     expect(first.hash).not.toBe(second.hash);
-    expect(verifyMonthLockPin("4829", first.hash, first.salt)).toBe(true);
-    expect(verifyMonthLockPin("0000", first.hash, first.salt)).toBe(false);
-    expect(verifyMonthLockPin("4829", "short", first.salt)).toBe(false);
+    expect(await verifyMonthLockPin("4829", first.hash, first.salt)).toBe(true);
+    expect(await verifyMonthLockPin("0000", first.hash, first.salt)).toBe(false);
+    expect(await verifyMonthLockPin("4829", "short", first.salt)).toBe(false);
 
     const sanitized = sanitizeHabitTrackerSettings(
       makeSettings({

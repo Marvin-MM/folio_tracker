@@ -40,7 +40,6 @@ import type {
   NotificationPayload,
 } from "@/server/providers/notification-channel";
 import { InMemoryRateLimiter } from "@/server/providers/redis/rate-limiter";
-import { InMemoryUnreadCounterCache } from "@/server/providers/redis/unread-counter-cache";
 import {
   HabitCommentService,
   HabitReactionService,
@@ -555,10 +554,7 @@ describe("Habits Phase B — Accountability Circle, Policy Enforcement, Isolatio
       throw new Error("Expected bob digest event");
     }
 
-    const inApp = new InAppNotificationChannel(
-      notifRepo,
-      new InMemoryUnreadCounterCache()
-    );
+    const inApp = new InAppNotificationChannel(notifRepo);
     const pushSpy = new SpyChannel("web_push");
     const emailSpy = new SpyChannel("email");
 

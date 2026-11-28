@@ -44,6 +44,13 @@ export function FriendHabitsClient({
     isInitialKey ? initialFetchedAtMs : undefined
   );
 
+  if (query.isError) {
+    return (
+      <p role="alert" className="p-4 text-sm">
+        {query.error.message}
+      </p>
+    );
+  }
   const activeData = query.data ?? initialData;
   const workspace = activeData.workspace;
 

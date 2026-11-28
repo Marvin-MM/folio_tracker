@@ -13,6 +13,7 @@ import {
   habitMonitorRequests,
   habits,
   notes,
+  notificationOutbox,
   projectInvitations,
   projectMembers,
   projects,
@@ -22,6 +23,9 @@ import {
   users,
   verifications,
 } from "@/server/db/schema";
+import { webPushTransport } from "@/server/providers/channels/web-push-notification-channel";
+import { InMemoryEventBus } from "@/server/providers/event-bus";
+import { enqueueNotification } from "@/server/services/notification-outbox";
 import { AdminService } from "@/server/services/admin-service";
 
 describe("AdminService KPIs, diagnostics, user controls & audited actions", () => {
@@ -249,10 +253,12 @@ describe("AdminService KPIs, diagnostics, user controls & audited actions", () =
     expect(latestPoint?.tasksCompleted).toBe(1);
     expect(latestPoint?.habitLogs).toBe(1);
 
-    // Verify health schema count reflects all 35 tables
+    // Report the persistence configuration alongside the live DB probe.
     const dbSub = overview.health.subsystems.find((s) => s.key === "database");
     expect(
-      dbSub?.details.some((d) => d.label === "Schema" && d.value.includes("35 tables"))
+      dbSub?.details.some(
+        (d) => d.label === "Schema" && d.value.includes("Drizzle migrations")
+      )
     ).toBe(true);
 
     // Verify section-scoped endpoints return accurate independent payloads
@@ -271,6 +277,25 @@ describe("AdminService KPIs, diagnostics, user controls & audited actions", () =
     const filtered = await service.getOverview({ query: "jordan" });
     expect(filtered.usersPage.total).toBe(1);
     expect(filtered.usersPage.items[0]?.email).toBe("jordan@folio.test");
+  });
+
+  it.each([
+    ["invalid", "", "degraded"],
+    ["invalid", "configured-test", "degraded"],
+    ["missing", "configured-test", "fallback"],
+    ["ready", "", "fallback"],
+    ["ready", "configured-test", "healthy"],
+  ] as const)("reports %s VAPID and email configuration %s as %s", async (vapid, email, status) => {
+    const config = vi.spyOn(webPushTransport, "configuration").mockReturnValue(vapid);
+    vi.stubEnv("RESEND_API_KEY", email);
+    try {
+      const report = await service.runHealthDiagnostics(0, 0);
+      expect(report.subsystems.find(item => item.key === "channels")?.status).toBe(status);
+      if (vapid === "invalid") expect(report.overallStatus).toBe("degraded");
+    } finally {
+      config.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("runs audited operational actions (outbox reconcile & expired sweep) and persists immutable audit logs", async () => {
@@ -294,6 +319,59 @@ describe("AdminService KPIs, diagnostics, user controls & audited actions", () =
     const actions = auditRows.map((a) => a.action);
     expect(actions).toContain("admin.outbox_reconciled");
     expect(actions).toContain("admin.expired_swept");
+  });
+
+  it("quarantines once, recovers with the restored key and only purges aged quarantine with an audit", async () => {
+    const day = 86_400_000;
+    let now = Date.now();
+    const bus = new InMemoryEventBus();
+    const operator = new AdminService(repo, conn.db, { reconcileUndispatchedBatch: async () => 0 }, bus, () => now);
+    const event = await enqueueNotification(conn.db, "u-admin", now - day, {
+      id: "recover-after-key-change",
+      name: "app/operation.step_flagged",
+      data: { flagId: "flag", operationId: "op", operationTitle: "Fixture", ownerId: "u-member",
+        reporterName: "Admin", stepKey: "step", messagePreview: "fixture" },
+    });
+    await conn.db.insert(notificationOutbox).values({
+      id: "damaged", actorId: "u-admin", createdAt: now - day, envelope: "unreadable",
+    });
+    vi.stubEnv("NOTIFICATION_OUTBOX_SECRET", "temporary-incorrect-test-key");
+    try {
+      await operator.reconcileOutboxNow("u-admin");
+      const rows = await conn.db.select().from(notificationOutbox);
+      expect(rows.map(row => row.quarantinedAt)).toEqual([now, now]);
+      expect((await repo.getPlatformKpis(now)).delivery).toMatchObject({
+        undispatchedOutboxBacklog: 1, quarantinedNotifications: 2,
+      });
+      ++now;
+      await operator.reconcileOutboxNow("u-admin");
+      expect(await operator.retryQuarantinedNotifications("u-admin")).toMatchObject({ delivered: 0, unreadable: 2 });
+      expect((await conn.db.select().from(notificationOutbox)).map(row => row.quarantinedAt)).toEqual([now - 1, now - 1]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await operator.retryQuarantinedNotifications("u-admin")).toMatchObject({ delivered: 1, unreadable: 1 });
+    expect(bus.events).toEqual([event]);
+    expect(await operator.purgeQuarantinedNotifications("u-admin")).toEqual({ purged: 0 });
+    now += 14 * day;
+    await conn.db.insert(notificationOutbox).values({
+      id: "fresh", actorId: "u-admin", createdAt: now - 30 * day, quarantinedAt: now, envelope: "recent quarantine",
+    });
+    expect(await operator.purgeQuarantinedNotifications("u-admin")).toEqual({ purged: 1 });
+    expect((await conn.db.select().from(notificationOutbox)).map(row => row.id)).toEqual(["fresh"]);
+    const log = await conn.db.select().from(adminAuditLogs).where(eq(adminAuditLogs.action, "admin.notification_quarantine_purged"));
+    expect(log.map(row => JSON.parse(row.metadataJson))).toContainEqual({ purged: 1 });
+    const timeline = await repo.listPlatformTimeline("audit", 20);
+    expect(timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        action: "admin.notification_quarantine_retried", title: "Platform Admin retried quarantined notifications",
+        detail: "1 recovered · 1 still unreadable", tone: "reminder",
+      }),
+      expect.objectContaining({
+        action: "admin.notification_quarantine_purged", title: "Platform Admin purged quarantined notifications",
+        detail: "1 event permanently deleted", tone: "done",
+      }),
+    ]));
   });
 
   it("enforces self/admin suspension guardrails, revokes sessions on suspend, and restores cleanly", async () => {

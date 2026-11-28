@@ -18,7 +18,7 @@ describe("Drizzle migrations integrity", () => {
     const journalPath = path.resolve(process.cwd(), "drizzle/meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as DrizzleJournal;
 
-    expect(journal.entries.length).toBeGreaterThanOrEqual(13);
+    expect(journal.entries.length).toBeGreaterThanOrEqual(14);
 
     for (let i = 1; i < journal.entries.length; i += 1) {
       const prev = journal.entries[i - 1]!;
@@ -80,7 +80,8 @@ describe("Drizzle migrations integrity", () => {
       expect(tableNames).toContain("habit_day_entries");
       expect(tableNames).toContain("undo_snapshots");
       expect(tableNames).toContain("habit_saved_views");
-      expect(tableNames).toHaveLength(39);
+      expect(tableNames).toContain("notification_outbox");
+      expect(tableNames).toHaveLength(40);
 
       const habitColumnsRes = await client.execute(
         "PRAGMA table_info('habits')",

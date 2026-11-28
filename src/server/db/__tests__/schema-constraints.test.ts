@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
@@ -28,6 +28,7 @@ describe("Drizzle SQLite schema constraints & ACID transactions", () => {
     tempDir = mkdtempSync(path.join(tmpdir(), "folio-db-test-"));
     const dbPath = path.join(tempDir, "test.db");
     conn = createDbConnection({ url: `file:${dbPath}` });
+    await conn.pragmasReady;
     await migrate(conn.db, {
       migrationsFolder: path.resolve(process.cwd(), "drizzle"),
     });
@@ -37,6 +38,36 @@ describe("Drizzle SQLite schema constraints & ACID transactions", () => {
   afterAll(() => {
     conn.client.close();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("routes a legacy replica configuration to the primary without opening a local replica", () => {
+    const replica = path.join(tempDir, "replica.db");
+    const connection = createDbConnection({
+      url: `file:${replica}`, syncUrl: "libsql://primary.example.invalid",
+    });
+    try {
+      expect(connection.client.protocol).toBe("http");
+      expect(existsSync(replica)).toBe(false);
+    } finally {
+      connection.client.close();
+    }
+  });
+
+  it("lets a WAL reader see committed data while a write transaction holds its handle", async () => {
+    const tx = await conn.client.transaction("write");
+    try {
+      await tx.execute(
+        "INSERT INTO users (id, name, email, created_at, updated_at) VALUES ('pending-write', 'Reader', 'reader@example.invalid', 1, 1)"
+      );
+      const read = await conn.client.execute(
+        "SELECT id FROM users WHERE id = 'pending-write'"
+      );
+      expect(read.rows).toHaveLength(0);
+      const fk = await conn.client.execute("PRAGMA foreign_keys");
+      expect(fk.rows[0]?.foreign_keys).toBe(1);
+    } finally {
+      await tx.rollback();
+    }
   });
 
   it("enforces foreign key constraints on tasks and project_members", async () => {

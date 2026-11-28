@@ -31,12 +31,12 @@ flowchart TB
     DOM["Pure Domain Engines (src/server/domain/) — Operations (Interpolator, Secret Scanner, Public DTOs, Handles), Habit Analytics, Month-Lock Policy, Import & Comment Windows"]
     SVC["17 Domain Services — Task, Note, Reminder, Project, Invite, Habit, Monitor, Comment, Operation, OperationRun, OperationShare, OperationFlag, OperationSocial, Account, Notification, Preferences, Admin"]
     DAL["Scoped DAL & Direct-Turso Guards (React.cache requireSession/requireAdmin, resolveOperationAccess, public-operations-cache 'use cache', assertProjectRole, HabitMonitorReadDal, withDbRetry)"]
-    PRV["Provider Ports (EventBus, NotificationChannel x3, RateLimiter x9, UnreadCounterCache, AuthEmailDispatcher)"]
+    PRV["Provider Ports (EventBus, NotificationChannel x3, RateLimiter x9, AuthEmailDispatcher)"]
   end
 
   subgraph Infra["Persistence & External Services"]
-    DB[("Turso / libSQL (SQLite WAL) — 39 Tables, ULID PKs, Cascading FKs, CHECK & Partial Unique Indexes")]
-    RDS[("Redis 3-Tier (Upstash -> ioredis -> Memory) — RateLimiter & UnreadCounter ONLY")]
+    DB[("Turso / libSQL (SQLite WAL) — 40 tables, primary and composite keys, FKs, CHECK & Partial Unique Indexes")]
+    RDS[("Redis 3-Tier (Upstash -> ioredis -> Memory) — RateLimiter")]
     ING["Inngest v4 Durable Engine — 17 Functions, Plan-Safe Concurrency (default 5, crons 1) & LIMIT 200 Crons"]
     EXT["External Delivery & Identity (Resend, VAPID Web Push, Google OAuth)"]
   end
@@ -70,7 +70,7 @@ flowchart TB
 
 ## 2. SOLID Clean Layering & Dependency Direction
 
-Dependencies point strictly inward toward `src/server/db/` and `src/server/domain/`. Pure domain calculations (`operations/*`, `habit-analytics.ts`, `habit-month-lock.ts`, `habit-metadata.ts`, `habit-views.ts`, `effectiveStatus.ts`, `phase-c-day.ts`, `rollups.ts`, `journal-prompts.ts`, `comment-window-policy.ts`, `habit-import.ts`, `habit-evolution.ts`) have zero DB or network imports, while every service accepts repositories and providers via constructor injection (DIP) so all 45 Vitest suites (214 tests) execute offline against ephemeral SQLite databases.
+Dependencies point strictly inward toward `src/server/db/` and `src/server/domain/`. Pure domain calculations (`operations/*`, `habit-analytics.ts`, `habit-month-lock.ts`, `habit-metadata.ts`, `habit-views.ts`, `effectiveStatus.ts`, `phase-c-day.ts`, `rollups.ts`, `journal-prompts.ts`, `comment-window-policy.ts`, `habit-import.ts`, `habit-evolution.ts`) have zero DB or network imports, while business services commonly accept injected repositories and providers. Integration tests use disposable SQLite databases and controlled provider transports.
 
 ```mermaid
 flowchart LR
@@ -91,11 +91,11 @@ flowchart LR
 
   subgraph DataAndPorts["Data Access & Provider Ports"]
     DALS["src/server/dal/ (Scoped Repos, Auth/Admin/Operation Guards, Zero-Leak HabitMonitorReadDal)"]
-    PORTS["src/server/providers/ (EventBus, NotificationChannel, RateLimiter, UnreadCounterCache, AuthEmail)"]
+    PORTS["src/server/providers/ (EventBus, NotificationChannel, RateLimiter, AuthEmail)"]
   end
 
   subgraph Foundations["Schema & Concrete Adapters"]
-    SCHEMA["src/server/db/ (39 Drizzle Tables, Migrations 0000-0012, WAL + Embedded Replica Client, withDbRetry)"]
+    SCHEMA["src/server/db/ (40 Drizzle tables, migrations 0000-0014, authoritative Turso or SQLite WAL, withDbRetry)"]
     ADAPT["External Adapters (Inngest v4, Resend, web-push, Upstash / ioredis / InMemory)"]
   end
 
@@ -118,16 +118,15 @@ flowchart LR
 | `EventBus` | `InngestEventBus`, `InMemoryEventBus` | Post-commit durable event emission with deterministic deduplication `id` |
 | `NotificationChannel` (OCP) | `InAppNotificationChannel`, `WebPushNotificationChannel`, `EmailNotificationChannel` | Isolated per-channel delivery (`Promise.allSettled`, `404`/`410` auto-prune, email fallback) |
 | `RateLimiter` (ISP) | `UpstashRateLimiter`, `IoRedisRateLimiter` (Lua), `InMemoryRateLimiter` | Sliding-window protection (`auth` 10/10m, `project_invite` 20/1h, `habit_monitor_invite` 20/1h, `habit_history_import` 150/10m, `habit_month_pin` 10/15m, `test_push` 5/5m, `operation_invite` 20/1h, `operation_fork` 30/1h, `operation_flag` 30/1h) |
-| `UnreadCounterCache` (ISP) | `UpstashUnreadCounterCache`, `IoRedisUnreadCounterCache`, `InMemoryUnreadCounterCache` | `300s` TTL unread badge cache only (**never** used for security, RBAC, or monitor access) |
 | `AuthEmailDispatcher` | `InngestAuthEmailDispatcher`, `ResendAuthEmailDispatcher`, `ConsoleAuthEmailDispatcher` | Verification & password-reset emails without logging raw tokens |
 
 ---
 
-## 3. Unified Entity-Relationship Model (39 Tables)
+## 3. Unified Entity-Relationship Model (40 Tables)
 
-All primary keys are sortable ULIDs (`ulidx`), all timestamps are UTC Unix epoch milliseconds (`integer`) paired with explicit IANA timezone strings and calendar date keys (`YYYY-MM-DD`), and referential integrity is enforced by SQLite/Turso (`PRAGMA foreign_keys = ON`, `CHECK` constraints, partial unique indexes, and cascading deletes).
+Entity IDs generally use ULIDs. Memberships use composite keys and outbox rows use deterministic event IDs. Timestamps use Unix milliseconds. Recurring events also retain IANA timezones and local calendar keys. Foreign keys specify cascading deletion or nulling according to ownership.
 
-### 3A. Auth, Admin Audits, Projects, Tasks, Notes & Reminders (14 Tables)
+### 3A. Auth, Admin Audits, Projects, Tasks, Notes & Reminders (15 Tables)
 
 ```mermaid
 erDiagram
@@ -244,7 +243,17 @@ erDiagram
     text entity_type
     text entity_id
     boolean is_read
+    text deep_link
+    text delivery_key
   }
+  notification_outbox {
+    text id PK "Domain event ID"
+    text actor_id FK "CASCADE"
+    text envelope "Authenticated ciphertext"
+    integer created_at
+    integer quarantined_at "Nullable"
+  }
+  users ||--o{ notification_outbox : "queues"
 
   users ||--o{ sessions : "holds"
   users ||--o{ accounts : "links"
@@ -549,7 +558,7 @@ sequenceDiagram
   Proxy->>Action: Forward to cacheComponents RSC (<Suspense> shell) / Action / Route
 
   Action->>Action: Zod schema validation
-  Action->>Guard: requireSession() via Better Auth (cookieCache disabled -> 0s revocation)
+  Action->>Guard: requireSession() via Better Auth (cookie cache disabled)
   Guard->>Turso: Validate live session & non-suspended user (React.cache per-request)
   alt Unauthenticated or Suspended
     Guard-->>User: 401/403 or Redirect /login (or /login?error=suspended)
@@ -562,17 +571,17 @@ sequenceDiagram
     Guard-->>User: 403 ForbiddenError / 404 NotFoundError (private op isolation)
   end
 
-  Note over Service,Turso: Zero external network I/O and zero Promise.all inside db.transaction()
+  Note over Service,Turso: Perform dependent DB mutations on the transaction handle
   Service->>Turso: withDbRetry() -> BEGIN ACID transaction
   Service->>Turso: Tenant-scoped or selective-scope query/mutation (HabitMonitorReadDal strips unshared habits)
   Turso-->>Service: COMMIT
 
-  Service->>Ext: Post-commit side-effects (EventBus / atomic Lua UnreadCounterCache)
+  Service->>Ext: Dispatch queued domain events after commit
   Action-->>User: ActionResult + targeted updateTag() (public 'use cache' only) + client query invalidation
 ```
 
 **Authentication & Tenant Security Controls:**
-- **Zero-Delay Live Revocation & Suspension:** Better Auth `session.cookieCache` is explicitly disabled (`enabled: false`), and `requireSession()` / `getOptionalSession()` / `resolveLiveUserShellStatus()` are wrapped in per-request `React.cache()` so revoked sessions and suspended accounts take effect in **0 seconds** across every Server Action, Route Handler, and RSC (routing suspended users cleanly to `/login?error=suspended` with zero redirect loop).
+- **Live revocation and suspension.** Better Auth joins the session to the current user with cookie caching disabled. React memoizes the read within the request. The next protected request checks fresh state. Sensitive admin operations additionally enforce verified email, suspension and the current allowlist.
 - **Environment-Gated Providers (Google-Only in Production):** Better Auth runs **Google OAuth exclusively in production** (`NODE_ENV === "production"`, hiding email/password UI, redirecting `/register`, `/forgot-password`, `/reset-password`, and `/verify-email` to `/login`, disabling `emailAndPassword`, and returning `403 AUTH_METHOD_DISABLED` on credential API endpoints) while keeping **both Email/Password and Google OAuth** active in local development. Better Auth enforces lowercase email normalization, `requireEmailVerification: true`, `revokeSessionsOnPasswordReset: true`, `HttpOnly` / `SameSite=Lax` / `Secure` (prod) cookies, per-IP + per-email auth rate limiting (`Retry-After` + `X-RateLimit-*` headers on `429`), and open-redirect sanitization (`sanitizeCallbackUrl`).
 - **Env-Driven Admin Role Sync & Zero-Discovery Portal (`/app/admin`):** `ADMIN_EMAILS` (comma-separated allowlist, fail-closed when unset/empty) is reconciled automatically across 3 layers: Next.js Node boot (`src/instrumentation.ts`), Better Auth `databaseHooks.user.create/update` (paired with `input: false` on `role` and `isSuspended` to block mass-assignment), and `requireAdmin()`. Matching **verified** users are promoted to `role = "admin"` and any admin removed from `ADMIN_EMAILS` is immediately demoted back to `role = "user"` without re-login. Non-admins never see the sidebar link, receive HTTP `404` on `/app/admin`, and receive HTTP `403` (`private, no-store`) on `/api/admin/overview` and admin Server Actions. Suspended users (`isSuspended = true`) have all sessions revoked, public `'use cache'` entries immediately invalidated, and are blocked in `requireSession()`. Every operational admin action appends an immutable record to `admin_audit_logs` (`target_type`: `system | user | reminder | session`) while enforcing a privacy boundary (aggregated KPIs, 14-day Recharts trends, live subsystem probes, and user metadata only — never exposing private task/note/habit bodies).
 - **Account Takeover, IDOR & Anti-SSRF Prevention:** `databaseHooks.account.create.before` ([auth-policy.ts](../src/server/auth-policy.ts)) rejects OAuth auto-linking into any pre-existing unverified credential account (`emailVerified === false`); `updateMemberRole` strictly updates existing members only; Quick-Pick invites validate `targetUserId` against an authoritative server-side allowlist (followers, circle, or shared project co-members); Smart Dual Invites return uniform anti-enumeration responses (never exposing `inviteUrl`, `tokenHash`, or `targetUserId`); unauthenticated invite previews never serialize plaintext invitee emails; Web Push endpoints enforce strict `https://` + trusted push-service hostname allowlist (anti-SSRF); and `OperationRunService` gates `referenceNotes` strictly to owners while re-checking live operation access on every run read/mutation.
@@ -583,6 +592,8 @@ sequenceDiagram
 ## 5. Durable Automation Engine: Reminders, Habit Nudges & Review Digests
 
 All asynchronous scheduling and background sweeps run on **Inngest v4** (`17` registered functions in [registry.ts](../src/server/inngest/registry.ts), served via [route.ts](../src/app/api/inngest/route.ts)) with deterministic deduplication IDs, bounded `LIMIT 200` pagination inside `step.run()`, singleton cron concurrency (`1`), configurable worker concurrency (`INNGEST_CONCURRENCY_LIMIT`, default `5` for Inngest Free Plan), and `retries: 4`. Operations Phase 2 adds `operationStalenessAuditCronFn` (`0 7 * * *`, singleton `1`, `LIMIT 200` pagination) → `deliverOperationStalenessNudgeFn` (`op-stale-${id}-${bucket}` dedup), `sendOperationInviteInAppFn` (in-app invites + step-flagged alerts), and `sendOperationInviteEmailFn` (7-day external invite emails via Resend).
+
+Invitations, comments and operation flags enqueue their event inside the domain transaction. The worker acknowledges acceptance before the producer deletes the encrypted row. The cron retries outstanding events with the same ID. Configured provider deduplication windows are finite. A recorded reminder `sent` timestamp denotes the database claim. Per-channel results distinguish bell insertion, push-service acceptance, email submission and a skipped channel.
 
 ### 5A. Hybrid Reminder State Machine & Outbox Reconciliation
 
@@ -599,6 +610,7 @@ stateDiagram-v2
   scheduled --> sent : Atomic claimForDelivery (status = scheduled, version = N)
   scheduled --> cancelled : Cancelled, task done, deleted, or access revoked
 
+  sent --> cancelled : All channels lost access before dispatch, same claim
   sent --> scheduled : Snooze from Notification Bell or Service Worker (version + 1)
 ```
 
@@ -682,14 +694,15 @@ sequenceDiagram
   participant RL as RateLimiter (project_invite 20/hr)
   participant InvSvc as ProjectInviteService
   participant Turso as Turso / libSQL
-  participant Mail as sendProjectInviteFn -> Resend
+  participant Mail as sendProjectInviteFn
 
   Owner->>InvSvc: Invite email as editor or viewer
   InvSvc->>Turso: assertProjectRole(projectId, ownerId, owner)
   InvSvc->>RL: limit(project_invite, ownerId)
   InvSvc->>InvSvc: CSPRNG 32B base64url token -> SHA-256 token_hash
-  InvSvc->>Turso: ACID tx: reject duplicates -> INSERT token_hash (7d TTL) + activity
+  InvSvc->>Turso: ACID tx: reject duplicates -> INSERT token_hash (7d TTL) + activity + encrypted outbox event
   InvSvc->>Mail: Post-commit app/project.invited
+  Mail-->>Invitee: Email when configured, bell and eligible push devices for verified matching accounts
   InvSvc-->>Owner: Return one-time copyable /invite/[rawToken]
 
   Invitee->>InvSvc: GET /invite/[rawToken] (private, no-store)
@@ -748,16 +761,16 @@ flowchart TB
 
 **Honest Analytics, Per-Month Rosters & History Import Invariants (`habit-analytics.ts`, `habit-import.ts`, `habit-evolution.ts`):**
 - Real calendar lengths (28–31 days with leap-year Feb 29), **elapsed-to-date denominators** (future days excluded), mid-month `startDate` clamping, `'skipped'` rest passes excluded from denominators without breaking streaks, and `'weekly_target'` habits capped at `weeklyTargetCount` per calendar week.
-- **Per-Month Curated Rosters (`habit_month_rosters`), Dynamic Month Locking (`habit_month_locks`), Habit Metadata, Saved Views & `/app/day/[date]` Day Ledger:** Each month (`YYYY-MM`) maintains its own enrolled habit roster so switching between months displays and scores ONLY that month's habits; entering a new month offers 1-click carry-over or customization from the previous month without altering prior months' history; and future months (`> currentMonth`) are strictly clamped/rejected across UI, API, and Service layers until they begin. Habits carry optional metadata (`energy_need`, `place`, `tags_json`) powering 6 read-only built-in + lazily-materialized custom Saved Views (`habit_saved_views`, plus the `Low-energy day` quick filter on `/app/today`), single-tap miss reasons (`habit_logs.miss_reason`), range-based excusing (`habit_excuse_ranges`), and a dedicated `/app/day/[date]` Day Ledger (`habit_day_entries` created lazily only on actual field changes, with energy, sleep hours, day notes, rotating reflection prompts, computed day/month/week rollups, and month-lock enforcement). Completed months can be locked manually on their final day (`closing_today`) or during the configurable grace window (`month_lock_grace_days`, default `3` days, `0–14`), and deterministically auto-lock once the grace window expires (`evaluateMonthLockState`, zero cron drift). Optional 4–6 digit Accountability PINs are hashed server-side with Node `crypto.scryptSync` + per-user CSPRNG salt + 5-attempt / 15-minute lockout (`sanitizeHabitTrackerSettings` never serializes hashes/salts to clients) and gate a timed 30-minute temporary unlock window (`unlocked_temp`) with integrity counters surfaced in Accountability Circle views.
+- **Per-Month Curated Rosters (`habit_month_rosters`), Dynamic Month Locking (`habit_month_locks`), Habit Metadata, Saved Views & `/app/day/[date]` Day Ledger:** Each month (`YYYY-MM`) maintains its own enrolled habit roster so switching between months displays and scores ONLY that month's habits; entering a new month offers 1-click carry-over or customization from the previous month without altering prior months' history; and future months (`> currentMonth`) are strictly clamped/rejected across UI, API, and Service layers until they begin. Habits carry optional metadata (`energy_need`, `place`, `tags_json`) powering 6 read-only built-in + lazily-materialized custom Saved Views (`habit_saved_views`, plus the `Low-energy day` quick filter on `/app/today`), single-tap miss reasons (`habit_logs.miss_reason`), range-based excusing (`habit_excuse_ranges`), and a dedicated `/app/day/[date]` Day Ledger (`habit_day_entries` created lazily only on actual field changes, with energy, sleep hours, day notes, rotating reflection prompts, computed day/month/week rollups, and month-lock enforcement). Completed months can be locked manually on their final day (`closing_today`) or during the configurable grace window (`month_lock_grace_days`, default `3` days, `0–14`), and deterministically auto-lock once the grace window expires (`evaluateMonthLockState`, zero cron drift). Optional 4–6 digit Accountability PINs are hashed server-side with asynchronous Node `crypto.scrypt` + per-user CSPRNG salt + 5-attempt / 15-minute lockout (`sanitizeHabitTrackerSettings` never serializes hashes/salts to clients) and gate a timed 30-minute temporary unlock window (`unlocked_temp`) with integrity counters surfaced in Accountability Circle views.
 - **Timeout-Proof Chunked Excel/CSV History Migration (`POST /api/workspace/habits/import-history`, `habit_import_aliases`):** Strictly restricted to validated `.xlsx` (OOXML ZIP magic-byte checked, lazy-loaded `read-excel-file/browser`, CSP `worker-src 'self' blob:`), `.csv`, and `.txt` files (max 10 MB), supporting 1-sheet or multi-year workbooks up to 50,000 marks via a 2-phase pipeline (`phase: "prepare"` reconciles habits, `startDate` backfill, archival & aliases + verifies month locks; `phase: "chunk"` streams ≤ 1,500 compact `[habitId, dateKey, status]` tuples per sub-second Turso `db.batch()` request with non-null micro-note preservation, 1-query linked-task short-circuit, live progress bar, and idempotent resume on failure). Manually locked months always block imports; calendar-age auto-locked months support initial backfill with explicit user confirmation.
 
 ---
 
 ## 7. Client State Architecture, SEO, PWA Lifecycle & Shared-Device Hygiene
 
-Folio enforces a strict client-state split so navigating across Inbox, Today, Upcoming, Notes, Reminders, Projects, Habits, and Circle feels instantaneous (`0` redundant refetches inside the 60s stale window) without leaking tenant data across sessions:
+Workspace query data is scoped to the signed-in user. Local UI preferences and ephemeral selections live in Zustand.
 
-- **Server State (TanStack React Query v5 — `src/hooks/use-workspace-queries.ts`):** Every workspace view hydrates on initial SSR with client-clock `initialDataUpdatedAt` (immune to server/client clock skew), `placeholderData: keepPreviousData` on parameterized tabs/months, and reads through 13 authenticated `GET /api/workspace/*` routes (`bootstrap`, `tasks`, `notes`, `reminders`, `projects/[projectId]`, `habits`, `habits/circle`, `habits/circle/[ownerId]`, `operations`, `operations/[id]`, `operations/[id]/share`, `operations/runs/[runId]`, plus `POST /api/workspace/habits/import-history`), while `/app/admin` SSR-hydrates overview KPIs + 14-day series directly and lazy-fetches Users/Timeline tabs via `GET /api/admin/overview?section=users|timeline`. Keys are strictly user-scoped (`["workspace", userId, ...]`) with disambiguated roots (`habits-board` vs `habits-circle` vs `habits-friend`), hover/focus prefetching aligns `staleTime` to `60_000`, `WorkspaceChromeContext` is split into stable actions (`userId`, `openQuickCapture`) vs volatile data (`notifications`, `projects`, `timezone`) to eliminate shell-wide re-renders, and mutations call targeted `invalidateWorkspaceDomains()` without `/app/*` `revalidatePath()` calls. Service Worker quick-actions broadcast over `BroadcastChannel("folio-sw-sync")` to keep open tabs fresh, and `OperationRunnerView` tags offline queue entries with per-mutation IDs + `queuedAtMs` LWW ordering + concurrency mutex so mid-flight edits are never wiped.
+- **Server state.** TanStack Query uses keys rooted at `["workspace", userId, ...]`. Workspace pages seed queries from their server render and prefetch on hover or focus. Previous month data for a monitored user stays within the same owner and clears on an access error. The shell remounts on account change. Mutations and Service Worker events invalidate related queries. The bell shows the full SQL unread count alongside the most recent 20 rows.
 - **Unified Chronological Activity Timelines (`src/components/workspace/activity-timeline.tsx`):** A shared Warm Paper / Carbon Ink vertical day-grouped timeline component (`Today` / `Yesterday` / date headers, semantic tone nodes, actor initials, tabular/relative timestamps, category filter pills, and optional deep-link `Inspect` buttons) powers Project Detail (`Activity` tab with click-to-open `440px` Detail Sheet), the Admin Portal (`Activity Timeline` tab aggregating audits, signups, project milestones, and reminder deliveries), Reminders (`Recently triggered` newest-first day-grouped timeline), Accountability Circle (`Cycle Review` threaded spine), and the Notification Bell popover rail.
 - **Client UI State, Performance & Streaming (`src/stores/workspace-ui-store.ts`, `src/app/app/layout.tsx`):** Zustand persists **only** harmless, non-PII layout preferences (`railCollapsed` mirrored to cookie `folio-rail-collapsed` for 0 CLS, `habitsScoringMode`, `habitsShowArchived`) under `folio-ui-prefs` with `skipHydration: true`. Ephemeral session state (`activeDetail`, `projectActiveTabs`, `quickCaptureOpen`, `mobileMenuOpen`, `isOnline`) resets on sign-out, login, and `userId` transitions. Heavy surfaces are code-split per route (zero multi-route query barrels, `chrono-node/en`, lazy `next/dynamic` `DetailSheet`, `QuickCaptureDialog`, `SafeMarkdown`, Habit dialogs, and Recharts), `HabitsMatrix` uses a single hoisted `<Popover>` + `React.memo` rows/cells, and Next.js 16 `cacheComponents: true` routes wrap dynamic/session/URL reads inside explicit `<Suspense>` streaming shells with zero root `<Suspense fallback={null}>`.
 - **SEO, Procedural 3D Editorial Landing & Installed-PWA Isolation:** Public `/` serves a full-viewport Warm Paper / Carbon Ink editorial landing page backed by a zero-dependency procedural 3D dot-matrix `<canvas>` engine (`src/components/landing/dot-matrix-3d-engine.ts`, lazy-loaded via `next/dynamic` with `IntersectionObserver` + `visibilitychange` + `prefers-reduced-motion` guards and an elliptical copy quiet zone), a flush anchored bottom editorial sheet whose 3 interactive pillars morph the 3D sculpture (`Stacked Ledger Sheets`, `Curved 31-Day Matrix`, `Accountability Orbit`), a GPU-composited 3D perspective workspace stage (`PerspectiveStageCard`), `WebApplication` JSON-LD, dynamic `opengraph-image` / `twitter-image`, `robots.ts`, `sitemap.ts`, and canonical URL resolution (`NEXT_PUBLIC_SITE_URL ?? BETTER_AUTH_URL ?? "https://folio.renult.xyz"`). Private `/app/*` and `/invite/*` routes emit `noindex, nofollow, nocache`. When launched as an installed PWA (`display-mode: standalone` or iOS `navigator.standalone`), `manifest.ts` launches at `/app/inbox` (redirecting signed-out users directly to `/login`), CSS hides `[data-folio-landing="true"]`, `StandaloneRootGuard` immediately redirects `/` → `/login`, and `PwaLaunchSplash` displays a calm once-per-session launch curtain paired with 12 Light/Dark iOS startup images (`public/splash/`).
@@ -783,7 +796,7 @@ flowchart TB
   subgraph Offboard["Safe Account Offboarding"]
     DelAcc["AccountService.deleteAccount(userId)"] --> Sole{"Sole owner of shared project with members?"}
     Sole -->|Yes| Block["400 ValidationError (transfer or delete shared project first)"]
-    Sole -->|No| Sweep["ACID tx: reassign co-owned projects -> collect scheduled reminders & public slugs -> DELETE user (cascades all 39 tables) -> reset UnreadCounterCache -> bust public 'use cache' -> emit cancellations"]
+    Sole -->|No| Sweep["ACID tx: reassign co-owned projects -> collect scheduled reminders & public slugs -> DELETE user (applies per-table FK actions) -> bust public 'use cache' -> emit cancellations"]
   end
 ```
 
@@ -793,11 +806,11 @@ flowchart TB
 
 | Domain | Enforced Invariant |
 | :--- | :--- |
-| **ACID, Indexing & SQLite Tuning** | Multi-table mutations run sequentially inside `db.transaction()` (zero external network I/O and zero `Promise.all` inside `tx`); `withDbRetry()` handles transient `SQLITE_BUSY`; awaited singleton `pragmasReady` enforces `PRAGMA foreign_keys = ON` + local WAL tuning (`synchronous=NORMAL`, `cache_size=-64000`, `temp_store=MEMORY`, `mmap_size=268435456`) with optional `TURSO_SYNC_URL` embedded replicas; Migration `0010` indexes all FKs, composite hot paths, and `notifications_dedup_system_uq`; `getOrCreateSettings` is 100% read-only. |
-| **Zero TOCTOU & Atomic Locks** | Project invites, habit/operation invites, reminder delivery claims, PIN failure lockouts (`pin_failed_attempts + 1`), and month unlocks (`unlock_count + 1`) execute single atomic conditional SQL `UPDATE/INSERT ... RETURNING *` statements; weakening month-lock settings requires current PIN verification. |
-| **Outbox, Retries & Determinism** | Scheduled reminders persist `dispatched_at = NULL`, reconcile via batched `markDispatchedBatch`, and guard `scheduleReminderFn` `cancelOn` by `version`; all background crons freeze `nowMs` inside `step.run("capture-clock")` and paginate by keyset cursor (`WHERE id > :cursor LIMIT 200`); `WebPushNotificationChannel` prunes `404`/`410` and re-throws retryable `5xx`/`429` errors so Inngest `retries: 4` fires; suspended users are skipped across all background channels. |
-| **Zero-Leak Isolation** | Better Auth `cookieCache` is disabled (`0s` revocation); `assertProjectRole()`, `canUserReadEntity()`, `resolveOperationAccess()`, and `habit_monitors` checks always hit Turso directly (zero Redis security cache); `TaskRepository` and `WorkspaceRepository` enforce active `project_members` checks on all project tasks; `DrizzleHabitMonitorReadDal` strictly projects `allowedHabitIds`; `OperationRunService` gates `referenceNotes` strictly to owners and re-checks access on every run read/mutation. |
+| **Transaction boundaries and indexing** | Dependent mutations share a Drizzle transaction and provider calls occur after commit. File-backed SQLite uses WAL. A dedicated reader serves SELECTs. Local mutations and reconnect requests queue behind an interactive transaction through commit, rollback or close. A native lock error marks the writer for recovery after the transaction releases it. Both handles initialize lazily with explicit foreign keys and local durability settings. The application and migrations use the authoritative primary when a legacy sync URL is present. Bounded retries cover transient lock errors. |
+| **Conditional writes and locks** | Project invites, habit/operation invites, reminder delivery claims, PIN failure lockouts (`pin_failed_attempts + 1`), and month unlocks (`unlock_count + 1`) execute single atomic conditional SQL `UPDATE/INSERT ... RETURNING *` statements; weakening month-lock settings requires current PIN verification. |
+| **Delivery and retries** | Scheduled reminders reconcile using their dispatch timestamp and version. Invitation, comment and flag events use encrypted outbox rows in the originating transaction. The five-minute cron retries pending pages and quarantines unreadable ciphertext once. An administrator can retry it after restoring the matching key or explicitly purge entries quarantined for at least 14 days. Both actions are audited. A unique per-user delivery key suppresses duplicate bell entries. External delivery uses provider acceptance and retry semantics. |
+| **Authorization and query scope** | Better Auth `cookieCache` is disabled; `assertProjectRole()`, `canUserReadEntity()`, `resolveOperationAccess()`, and `habit_monitors` checks always hit Turso directly (zero Redis security cache); `TaskRepository` and `WorkspaceRepository` enforce active `project_members` checks on all project tasks; `DrizzleHabitMonitorReadDal` strictly projects `allowedHabitIds`; `OperationRunService` gates `referenceNotes` strictly to owners and re-checks access on every run read/mutation. |
 | **Anti-Enumeration & Anti-SSRF** | Both Habit Monitor and Operation email invites return uniform non-enumerating responses (never returning `inviteUrl`, `tokenHash`, or `targetUserId`); unauthenticated invite previews never expose raw invitee emails; Quick-Pick invites enforce a server-side allowlist; Web Push endpoints enforce `https://` + trusted push-service hostname allowlist; all `429` responses emit `Retry-After` and `X-RateLimit-*` headers. |
-| **Vercel & VPS Scale** | `getSidebarSummary()` executes in 2 batched RTTs, `listLinkOptionsForUser` in 1 `db.batch()`, `resolveOperationAccess` in 1 `LEFT JOIN`, and `listForOwner`/`listRunsForUser` compute step counts in SQL via `json_array_length`; all periodic crons enforce singleton `concurrency: { limit: 1 }` and keyset `LIMIT 200` pages; event-driven Inngest workers enforce `concurrency: { limit: INNGEST_CONCURRENCY_LIMIT }` (default `5`) and `retries: 4`. |
+| **Read paths** | The sidebar issues one read batch. SQL filters smart-view tasks by due date, authorized reminders and membership before transferring rows. Public lists use bounded queries. Some habit board loads may materialize daily tasks through the service. |
 | **Edge & Client Cache Isolation** | Public discovery routes (`/explore`, `/ops/[slug]` public, `/u/[handle]`) leverage Next.js 16 `cacheComponents: true` + native `'use cache'` (`cacheTag` + `updateTag`/`revalidateTag(..., 'max')`) strictly over stripped public DTOs; ZERO `unstable_cache` is used. Every `/app/*`, `/invite/*`, `/api/*`, and unlisted `/ops/*?token=` response enforces `Cache-Control: private, no-store` alongside strict CSP & `X-Frame-Options: DENY`. Service Worker (`public/sw.js`) caches **only** public static shell assets and `/offline`. TanStack Query keys are user-scoped (`["workspace", userId, ...]`), Zustand persists zero PII, and `performSecureSignOut()` clears QueryClient + offline runs + ephemeral RAM secrets + Zustand + push subscription + hard-navigates to `/login`. |
 | **Design System & Scope** | `shadcn/ui` **Mira** in Warm Paper (Light) and Carbon Ink (Dark) honoring OS `prefers-color-scheme` by default, WCAG AA contrast (including dark-mode Recharts ticks), `Geist` + `Geist Mono tabular-nums`, zero glassmorphism, `>= 36px` mobile / `28px` desktop targets, Skip-to-main-content landmark focus, reduced-motion compliance, and strictly in-app sharing (zero PNG/canvas/image-card exports). |

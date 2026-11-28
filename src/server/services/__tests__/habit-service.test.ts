@@ -42,7 +42,6 @@ import type {
   NotificationDispatchResult,
   NotificationPayload,
 } from "@/server/providers/notification-channel";
-import { InMemoryUnreadCounterCache } from "@/server/providers/redis/unread-counter-cache";
 import { HabitService } from "@/server/services/habit-service";
 import { ReminderService } from "@/server/services/reminder-service";
 import { TaskService } from "@/server/services/task-service";
@@ -516,8 +515,7 @@ Stretch,Health,3x,20:00`
       throw new Error("Expected habit_preferred event");
     }
 
-    const unreadCache = new InMemoryUnreadCounterCache();
-    const inApp = new InAppNotificationChannel(notifRepo, unreadCache);
+    const inApp = new InAppNotificationChannel(notifRepo);
     const webPush = new SpyChannel("web_push");
     const email = new SpyChannel("email");
 

@@ -105,7 +105,7 @@ self.addEventListener("push", (event) => {
     badge: "/icons/icon-192.png",
     tag: payload.reminderId
       ? `folio-reminder-${payload.reminderId}`
-      : `folio-notif-${Date.now()}`,
+      : `folio-notif-${payload.deliveryKey || Date.now()}`,
     renotify: true,
     data: {
       deepLink: payload.deepLink || "/app/inbox",
@@ -116,7 +116,11 @@ self.addEventListener("push", (event) => {
     actions,
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title, options));
+  event.waitUntil(
+    self.registration.showNotification(payload.title, options).then(() => {
+      notifyOpenTabs({ type: "notification_received" });
+    })
+  );
 });
 
 function notifyOpenTabs(payload) {
@@ -135,10 +139,14 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
   const data = event.notification.data || {};
-  const deepLink =
-    typeof data.deepLink === "string" && data.deepLink.startsWith("/")
-      ? data.deepLink
-      : "/app/inbox";
+  let deepLink = "/app/inbox";
+  try {
+    const url = new URL(data.deepLink, self.location.origin);
+    if (url.origin === self.location.origin)
+      deepLink = url.pathname + url.search + url.hash;
+  } catch {
+    // Fall back to the workspace for old notifications with invalid links.
+  }
 
   if (event.action === "snooze_15m" && data.reminderId) {
     event.waitUntil(

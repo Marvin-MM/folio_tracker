@@ -19,11 +19,13 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
 import type { SnoozePreset } from "@/lib/reminder-presets";
+import { sanitizeCallbackUrl } from "@/lib/redirect";
 import { cn } from "@/lib/utils";
 import type { NotificationRecord } from "@/server/db/schema";
 
 interface NotificationBellProps {
   initialNotifications: NotificationRecord[];
+  totalUnread: number;
   timezone: string;
 }
 
@@ -40,6 +42,9 @@ function parseEntityAndReminderId(rawEntityId: string | null): {
 }
 
 function getDeepLink(notif: NotificationRecord): string {
+  if (notif.deepLink) return sanitizeCallbackUrl(notif.deepLink, "/app/reminders");
+  if (notif.entityType === "operation_invitation") return "/app/operations?tab=shared";
+  if (notif.entityType === "operation") return "/app/operations";
   const { entityId } = parseEntityAndReminderId(notif.entityId);
   if (notif.type === "reminder.test") {
     return "/app/settings/notifications";
@@ -80,25 +85,30 @@ function formatCreatedAt(ms: number, timezone: string): string {
 
 export function NotificationBell({
   initialNotifications,
+  totalUnread,
   timezone,
 }: NotificationBellProps) {
   const [open, setOpen] = useState(false);
   const invalidate = useInvalidateWorkspace();
   const [isPending, startTransition] = useTransition();
 
-  const [optimisticItems, applyOptimistic] = useOptimistic<
-    NotificationRecord[],
+  const [{ items: optimisticItems, unreadCount }, applyOptimistic] = useOptimistic<
+    { items: NotificationRecord[]; unreadCount: number },
     { type: "mark_one"; id: string } | { type: "mark_all" }
-  >(initialNotifications, (state, action) => {
-    if (action.type === "mark_all") {
-      return state.map((item) => ({ ...item, isRead: true }));
-    }
-    return state.map((item) =>
-      item.id === action.id ? { ...item, isRead: true } : item
-    );
+  >({ items: initialNotifications, unreadCount: totalUnread }, (state, action) => {
+    if (action.type === "mark_all")
+      return {
+        items: state.items.map((item) => ({ ...item, isRead: true })),
+        unreadCount: 0,
+      };
+    const wasUnread = state.items.some((item) => item.id === action.id && !item.isRead);
+    return {
+      items: state.items.map((item) =>
+        item.id === action.id ? { ...item, isRead: true } : item
+      ),
+      unreadCount: Math.max(0, state.unreadCount - Number(wasUnread)),
+    };
   });
-
-  const unreadCount = optimisticItems.filter((n) => !n.isRead).length;
 
   const handleMarkAllRead = () => {
     if (unreadCount === 0) return;
@@ -132,16 +142,15 @@ export function NotificationBell({
   ) => {
     startTransition(async () => {
       applyOptimistic({ type: "mark_one", id: notificationId });
-      const [snoozeRes] = await Promise.all([
-        snoozeReminderAction({ reminderId, preset }),
-        markNotificationReadAction({ notificationId }),
-      ]);
+      const snoozeRes = await snoozeReminderAction({ reminderId, preset });
 
       if (!snoozeRes.ok) {
         toast.error(snoozeRes.error.message);
         return;
       }
 
+      const marked = await markNotificationReadAction({ notificationId });
+      if (!marked.ok) toast.error(marked.error.message);
       await invalidate(["notifications", "reminders", "tasks", "notes", "sidebar"]);
       toast.success(
         `Snoozed until ${formatCreatedAt(snoozeRes.data.remindAt, timezone)}`
@@ -150,7 +159,13 @@ export function NotificationBell({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) void invalidate(["notifications"]);
+      }}
+    >
       <PopoverTrigger asChild>
         <Button
           type="button"

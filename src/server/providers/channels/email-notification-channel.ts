@@ -24,12 +24,6 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function maskEmail(email: string): string {
-  const [local, domain] = email.split("@");
-  if (!local || !domain) return "***";
-  return `${local.slice(0, 2)}***@${domain}`;
-}
-
 function renderReminderEmailHtml(params: {
   recipientName: string;
   title: string;
@@ -80,44 +74,44 @@ function renderReminderEmailHtml(params: {
 }
 
 export interface EmailTransport {
+  isConfigured?(): boolean;
   send(input: {
     to: string;
     subject: string;
     html: string;
     text: string;
+    deliveryKey?: string;
   }): Promise<void>;
 }
 
 class DefaultReminderEmailTransport implements EmailTransport {
+  isConfigured() {
+    return Boolean(process.env.RESEND_API_KEY?.trim());
+  }
+
   async send(input: {
     to: string;
     subject: string;
     html: string;
     text: string;
+    deliveryKey?: string;
   }): Promise<void> {
     const apiKey = process.env.RESEND_API_KEY?.trim();
-    if (!apiKey) {
-      console.info(
-        JSON.stringify({
-          event: "reminder.email.dispatched",
-          transport: "dev-console",
-          recipient: maskEmail(input.to),
-          timestamp: new Date().toISOString(),
-        })
-      );
-      return;
-    }
+    if (!apiKey) throw new Error("Email delivery is unconfigured.");
 
     const from =
       process.env.EMAIL_FROM?.trim() || `${APP_NAME} <onboarding@resend.dev>`;
     const resend = new Resend(apiKey);
-    const { error } = await resend.emails.send({
-      from,
-      to: input.to,
-      subject: input.subject,
-      html: input.html,
-      text: input.text,
-    });
+    const { error } = await resend.emails.send(
+      {
+        from,
+        to: input.to,
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+      },
+      input.deliveryKey ? { idempotencyKey: input.deliveryKey } : undefined
+    );
 
     if (error) {
       throw new Error(`Resend reminder email failed: ${error.message}`);
@@ -137,9 +131,19 @@ export class EmailNotificationChannel implements NotificationChannel {
   async send(
     payload: NotificationPayload
   ): Promise<NotificationDispatchResult> {
+    if (this.transport.isConfigured?.() === false) {
+      return {
+        channel: this.name,
+        delivered: false,
+        skipped: true,
+        detail: "Email transport is not configured.",
+      };
+    }
     const [user, pushCount] = await Promise.all([
       this.usersRepo.getById(payload.userId),
-      this.notifRepo.countPushSubscriptionsForUser(payload.userId),
+      payload.pushDelivered === undefined
+        ? this.notifRepo.countPushSubscriptionsForUser(payload.userId)
+        : Number(payload.pushDelivered),
     ]);
 
     if (!user || user.isSuspended) {
@@ -185,6 +189,7 @@ export class EmailNotificationChannel implements NotificationChannel {
 
     await this.transport.send({
       to: user.email,
+      deliveryKey: payload.deliveryKey,
       subject: `Reminder: ${payload.title}`,
       html,
       text: `${payload.title}\n${formattedTime ? `${formattedTime}\n` : ""}\n${payload.body}\n\nOpen: ${actionUrl}`,

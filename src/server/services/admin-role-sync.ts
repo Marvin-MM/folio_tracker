@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, count, eq, inArray, notInArray, or } from "drizzle-orm";
 import {
   getAdminEmailsFingerprint,
   parseAdminEmails,
@@ -33,6 +33,33 @@ export async function syncAdminRolesFromEnv(
 ): Promise<AdminRoleSyncResult> {
   const configuredEmails = parseAdminEmails(rawEnv);
 
+  const candidates = await database
+    .select({
+      role: users.role,
+      email: users.email,
+      verified: users.emailVerified,
+    })
+    .from(users)
+    .where(
+      or(
+        eq(users.role, "admin"),
+        configuredEmails.length ? inArray(users.email, configuredEmails) : undefined
+      )
+    );
+  const allowed = new Set(configuredEmails);
+  if (
+    candidates.every(
+      (row) => (row.role === "admin") === (row.verified && allowed.has(row.email))
+    )
+  ) {
+    return {
+      configuredEmails,
+      promotedEmails: [],
+      demotedEmails: [],
+      activeAdminCount: candidates.filter((row) => row.role === "admin").length,
+    };
+  }
+
   return withDbRetry(async () => {
     return database.transaction(async (tx) => {
       const now = new Date();
@@ -60,7 +87,10 @@ export async function syncAdminRolesFromEnv(
           .where(
             and(
               eq(users.role, "admin"),
-              notInArray(users.email, configuredEmails)
+              or(
+                eq(users.emailVerified, false),
+                notInArray(users.email, configuredEmails)
+              )
             )
           )
           .returning({ email: users.email });
@@ -77,8 +107,8 @@ export async function syncAdminRolesFromEnv(
         demotedEmails = demotedRows.map((row) => row.email.toLowerCase());
       }
 
-      const activeAdmins = await tx
-        .select({ id: users.id })
+      const [activeAdmins] = await tx
+        .select({ value: count() })
         .from(users)
         .where(eq(users.role, "admin"));
 
@@ -103,7 +133,7 @@ export async function syncAdminRolesFromEnv(
         configuredEmails,
         promotedEmails,
         demotedEmails,
-        activeAdminCount: activeAdmins.length,
+        activeAdminCount: activeAdmins?.value ?? 0,
       };
     });
   });

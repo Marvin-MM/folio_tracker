@@ -289,10 +289,11 @@ export function useFriendHabitsQuery(
         signal
       );
     },
-    placeholderData: keepPreviousData,
-    ...(initialData
-      ? { initialData, initialDataUpdatedAt: clientUpdatedAt }
-      : {}),
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === userId && query?.queryKey[3] === ownerId
+        ? previous
+        : undefined,
+    ...(initialData ? { initialData, initialDataUpdatedAt: clientUpdatedAt } : {}),
   });
 }
 

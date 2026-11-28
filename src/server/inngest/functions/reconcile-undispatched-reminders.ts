@@ -8,6 +8,8 @@ import {
   reminderService,
 } from "@/server/services/reminder-service";
 
+import { reconcileNotifications } from "@/server/services/notification-outbox";
+
 const MAX_BATCHES_PER_INVOCATION = 50;
 
 /**
@@ -44,7 +46,26 @@ export const reconcileUndispatchedRemindersFn = inngest.createFunction(
       }
     }
 
+    let notifications = 0;
+    let unreadable = 0;
+    let cursor: { id: string; createdAt: number } | undefined;
+    const cutoff = await step.run(
+      "notification-cutoff",
+      () => Date.now() - DEFAULT_OUTBOX_MIN_AGE_MS
+    );
+    for (let page = 0; page < MAX_BATCHES_PER_INVOCATION; page++) {
+      const result: Awaited<ReturnType<typeof reconcileNotifications>> = await step.run(
+        `notification-batch-${page}`,
+        () => reconcileNotifications(undefined, undefined, { cutoff, after: cursor })
+      );
+      notifications += result.delivered;
+      unreadable += result.unreadable;
+      if (!result.next) break;
+      cursor = result.next;
+    }
     return {
+      notifications,
+      unreadable,
       reconciled: totalReconciled,
       batches: batchNumber,
     };

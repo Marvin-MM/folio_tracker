@@ -23,7 +23,7 @@ import {
   habitReactions,
   habitWeeklySnapshots,
 } from "./habits-social";
-import { notifications, pushSubscriptions } from "./notifications";
+import { notificationOutbox, notifications, pushSubscriptions } from "./notifications";
 import {
   operationReferenceNotes,
   operationRuns,
@@ -60,6 +60,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   reminders: many(reminders),
   pushSubscriptions: many(pushSubscriptions),
   notifications: many(notifications),
+  notificationOutbox: many(notificationOutbox),
   habitTrackerSettings: one(habitTrackerSettings, {
     fields: [users.id],
     references: [habitTrackerSettings.userId],
@@ -259,6 +260,10 @@ export const pushSubscriptionsRelations = relations(
     }),
   })
 );
+
+export const notificationOutboxRelations = relations(notificationOutbox, ({ one }) => ({
+  actor: one(users, { fields: [notificationOutbox.actorId], references: [users.id] }),
+}));
 
 export const notificationsRelations = relations(notifications, ({ one }) => ({
   user: one(users, {

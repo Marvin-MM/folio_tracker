@@ -147,6 +147,16 @@ describe("Shared Projects RBAC Matrix (direct-Turso owner / editor / viewer / ou
       content: "- Run migrations\n- Verify health endpoint",
     });
 
+    // Two accepted toggles must both apply, even when their requests overlap.
+    const pins = await Promise.all([
+      noteSvc.togglePin(ownerId, editorNote.id),
+      noteSvc.togglePin(editorId, editorNote.id),
+    ]);
+    expect(pins.map((note) => note.isPinned).sort()).toEqual([false, true]);
+    await expect(noteSvc.togglePin(viewerId, editorNote.id)).rejects.toBeInstanceOf(
+      ForbiddenError
+    );
+
     // Editor can toggle owner's project task and assign tasks
     await expect(
       taskSvc.toggleTaskStatus(editorId, ownerTask.id, "done")
