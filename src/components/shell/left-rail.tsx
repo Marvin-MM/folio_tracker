@@ -339,7 +339,9 @@ export function LeftRail({
             {smartViews.map((item) => {
               const Icon = item.icon;
               const isActive =
-                pathname === item.href || pathname.startsWith(`${item.href}/`);
+                pathname === item.href ||
+                pathname.startsWith(`${item.href}/`) ||
+                (item.href === "/app/operations" && pathname.startsWith("/app/explore/"));
 
               const linkEl = (
                 <Link

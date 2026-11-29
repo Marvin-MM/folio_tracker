@@ -183,14 +183,29 @@
   }
 }
 
-/* Installed PWA standalone rule: never flash the public marketing landing page */
-@media (display-mode: standalone) {
-  [data-folio-landing="true"] {
+.folio-standalone-entry {
+  display: none;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+}
+
+@media (display-mode: standalone), (display-mode: window-controls-overlay) {
+  .folio-standalone-entry {
+    display: grid;
+  }
+  .folio-public-page, .folio-public-only {
     display: none !important;
   }
 }
 
-/* Subtle MotionSites-inspired editorial reveal & splash hairline bar */
+.folio-installed .folio-standalone-entry { display: grid; }
+
+.folio-installed :is(.folio-public-page, .folio-public-only) {
+  display: none !important;
+}
+
+/* Landing page reveal */
 @keyframes folio-reveal-in {
   from {
     opacity: 0;
@@ -202,25 +217,12 @@
   }
 }
 
-@keyframes folio-splash-progress {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(0%);
-  }
-}
-
 .folio-reveal {
   animation: folio-reveal-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .folio-reveal-delay-1 {
   animation-delay: 90ms;
-}
-
-.folio-splash-bar {
-  animation: folio-splash-progress 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Respect OS reduced-motion preferences across the entire workspace */

@@ -1,73 +1,130 @@
 /* Folio Service Worker — Web Push, Notification Quick Actions & Public-Only Offline Fallback */
 
-const PUBLIC_CACHE_NAME = "folio-public-v1";
-const OFFLINE_URL = "/offline";
-const PUBLIC_PRECACHE_URLS = [
-  OFFLINE_URL,
-  "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-];
+importScripts("/pwa-offline.js");
+
+const PUBLIC_CACHE_PREFIX = "folio-public-";
+const PUBLIC_CACHE_NAME = PUBLIC_CACHE_PREFIX + "v3";
+const LAUNCH_URL = "/launch";
+const NAVIGATION_TIMEOUT_MS = 8_000;
+const RETRY_TIMEOUT_MS = 30_000;
+const retryReferrer = new URL("/offline?retry", self.location.origin).href;
+
+function isWorkspaceOrLogin(path) {
+  return path === "/app" || path.startsWith("/app/") || path === "/login";
+}
+
+// Only the public launch document enters Cache Storage.
+async function fetchLaunch() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(LAUNCH_URL, {
+      credentials: "omit", cache: "no-store", redirect: "error", signal: controller.signal,
+    });
+    if (!response.ok || !response.headers.get("Content-Type")?.includes("text/html")) {
+      throw new Error("Public PWA launch document unavailable");
+    }
+    // Bound the complete read of this small static page, including its body.
+    const body = await response.arrayBuffer();
+    const headers = new Headers(response.headers);
+    headers.delete("Content-Encoding");
+    headers.delete("Content-Length");
+    return new Response(body, { headers });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(PUBLIC_CACHE_NAME)
-      .then((cache) => cache.addAll(PUBLIC_PRECACHE_URLS))
-      .catch(() => undefined)
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(PUBLIC_CACHE_NAME);
+    await cache.put(LAUNCH_URL, await fetchLaunch());
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key !== PUBLIC_CACHE_NAME)
-            .map((key) => caches.delete(key))
-        )
-      )
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys
+      .filter((key) => key.startsWith(PUBLIC_CACHE_PREFIX) && key !== PUBLIC_CACHE_NAME)
+      .map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
-/**
- * Security-first navigation fetch handler:
- * - Always goes network-first for page navigations.
- * - Falls back to the static `/offline` page ONLY when the network fails.
- * - NEVER writes `/api/*`, `/app/*`, or `/invite/*` private responses into Cache Storage.
- */
+async function readPublicDocument(path) {
+  try {
+    return await caches.match(path, { cacheName: PUBLIC_CACHE_NAME });
+  } catch {
+    return undefined;
+  }
+}
+
+function offlineResponse() {
+  // An empty Response.url keeps the original URL and query available to Retry.
+  return new Response(self.FOLIO_OFFLINE_HTML, {
+    status: 503,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+    },
+  });
+}
+
+async function navigate(request, url) {
+  if (!isWorkspaceOrLogin(url.pathname)) {
+    try {
+      return await fetch(request);
+    } catch (error) {
+      if (request.signal.aborted) throw error;
+      return offlineResponse();
+    }
+  }
+
+  // Only a navigation initiated by the offline Retry link gets the longer
+  // deadline. A second tab requesting the same URL keeps its own deadline.
+  const retry = request.referrer === retryReferrer;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (request.signal.aborted) abort();
+  else request.signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, retry ? RETRY_TIMEOUT_MS : NAVIGATION_TIMEOUT_MS);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    return offlineResponse();
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET") return;
-
+  if (request.method !== "GET" || request.mode !== "navigate") return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") ||
+      url.pathname.startsWith("/invite/")) return;
 
-  // Never intercept or cache private API endpoints or invite tokens
-  if (
-    url.pathname.startsWith("/api/") ||
-    url.pathname.startsWith("/invite/")
-  ) {
+  if (url.pathname === LAUNCH_URL && !url.search) {
+    // Return local launch UI immediately, and refresh it across app-only deploys.
+    const cached = readPublicDocument(LAUNCH_URL);
+    const fresh = fetchLaunch();
+    event.waitUntil(Promise.all([cached, fresh]).then(([hit, response]) => {
+      const forCache = hit ? response : response.clone();
+      return caches.open(PUBLIC_CACHE_NAME).then(cache => cache.put(LAUNCH_URL, forCache));
+    }).catch(() => {}));
+    event.respondWith(cached.then(hit => hit ?? fresh.catch(offlineResponse)));
     return;
   }
 
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request).catch(async () => {
-        const cache = await caches.open(PUBLIC_CACHE_NAME);
-        const cachedOffline = await cache.match(OFFLINE_URL);
-        if (cachedOffline) return cachedOffline;
-        return new Response("You are offline. Please reconnect to use Folio.", {
-          status: 503,
-          headers: { "Content-Type": "text/plain; charset=utf-8" },
-        });
-      })
-    );
-  }
+  // Keep workspace HTML network-first. A stalled connection must eventually
+  // expose Retry; a slow response body can still stream once its headers arrive.
+  event.respondWith(navigate(request, url));
 });
 
 self.addEventListener("push", (event) => {
@@ -135,18 +192,26 @@ function notifyOpenTabs(payload) {
   }
 }
 
+function notificationTarget(raw) {
+  const inbox = new URL("/app/inbox", self.location.origin).href;
+  if (typeof raw !== "string" || !raw.trim()) return inbox;
+  try {
+    const url = new URL(raw.trim(), self.location.origin);
+    if (url.origin === self.location.origin && url.protocol === self.location.protocol &&
+        (url.pathname === "/app" || url.pathname.startsWith("/app/") || url.pathname.startsWith("/invite/"))) {
+      return url.href;
+    }
+  } catch {
+    // Notifications created by older releases may carry a malformed link.
+  }
+  return inbox;
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
   const data = event.notification.data || {};
-  let deepLink = "/app/inbox";
-  try {
-    const url = new URL(data.deepLink, self.location.origin);
-    if (url.origin === self.location.origin)
-      deepLink = url.pathname + url.search + url.hash;
-  } catch {
-    // Fall back to the workspace for old notifications with invalid links.
-  }
+  const targetUrl = notificationTarget(data.deepLink);
 
   if (event.action === "snooze_15m" && data.reminderId) {
     event.waitUntil(
@@ -205,14 +270,13 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
-      .then((windowClients) => {
-        const targetUrl = new URL(deepLink, self.location.origin).href;
-        for (const client of windowClients) {
-          if (client.url.startsWith(self.location.origin) && "focus" in client) {
-            return client.navigate(targetUrl).then((navigated) => {
-              return navigated ? navigated.focus() : client.focus();
-            });
-          }
+      .then(async (windowClients) => {
+        const existing = windowClients.find(client => client.url === targetUrl);
+        if (existing) return existing.focus();
+        const client = windowClients.find(client => new URL(client.url).origin === self.location.origin);
+        if (client) {
+          const navigated = await client.navigate(targetUrl).catch(() => null);
+          if (navigated) return navigated.focus();
         }
         return self.clients.openWindow(targetUrl);
       })

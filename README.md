@@ -20,7 +20,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 - **Shared Projects, RBAC & Unified Activity Timelines:** Direct-Turso `owner` / `editor` / `viewer` authorization (viewers remain read-only on shared items while still attaching private personal reminders), single-use 7-day invitation links stored as SHA-256 hashes, with email delivery and an in-app notification plus eligible Web Push for verified existing recipients, and a unified Warm Paper / Carbon Ink day-grouped chronological `<ActivityTimeline />` across Project Activity (with category filters and click-to-inspect Detail Sheet links), Reminders (`Recently triggered`), Accountability Circle cycle reviews, and the Notification Bell popover.
 - **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`src/instrumentation.ts`), on sign-up/update, and at runtime — and reconcile removed administrators at startup and on admin access (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
 - **Instant Cached Navigation & State Management:** Hybrid TanStack React Query v5 (user-scoped server cache with client-clock hydration, `keepPreviousData`, disambiguated habit roots, split stable/volatile shell contexts, and aligned 60s hover/focus prefetching across 13 authenticated `/api/workspace/*` read routes + Next.js 16 `cacheComponents: true` / `partialPrefetching: true` `<Suspense>` streaming shells & `staleTimes`) and Zustand v5 (strictly non-PII UI layout preferences with cookie-backed zero-CLS rail width), with client-side Habits scoring toggles, single hoisted Popover `HabitsMatrix`, per-route code splits, `chrono-node/en`, lazy-loaded `DetailSheet` / `⌘K` Quick Capture / Recharts chunks, Service Worker `BroadcastChannel` sync, and full cache/offline-run/secret/session wipe on sign-out and account switch.
-- **SEO, Procedural 3D Editorial Landing & Installable PWA Experience:** Full-viewport Warm Paper / Carbon Ink editorial landing page at `/` featuring a zero-dependency procedural 3D dot-matrix `<canvas>` hero morphing across 3 Folio sculptures (`Stacked Ledger Sheets`, `Curved 31-Day Matrix`, `Accountability Orbit`), an anchored bottom pillar sheet, a 3D perspective interactive workspace stage, `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, 12 Light/Dark iOS launch splash images + standalone launch curtain, dedicated `/offline` fallback (never caching private data), and automatic standalone PWA bypass straight to `/login` or `/app/inbox`.
+- **SEO, Procedural 3D Editorial Landing & Installable PWA Experience:** Full-viewport Warm Paper / Carbon Ink editorial landing page at `/` featuring a zero-dependency procedural 3D dot-matrix `<canvas>` hero morphing across 3 Folio sculptures (`Stacked Ledger Sheets`, `Curved 31-Day Matrix`, `Accountability Orbit`), an anchored bottom pillar sheet, a 3D perspective interactive workspace stage, `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, portrait and landscape iOS launch images, a self-contained installed launch screen at `/launch`, and an offline retry screen. The service worker caches the launch document and includes the offline screen in its installed scripts. Installed users follow discovery links into the authenticated workspace. Each workspace launch checks the current session and requests the current app.
 - **Production Hardening:** Live session revocation and suspension checks on subsequent requests (`cookieCache` disabled), sliding-window per-IP + per-email rate limiting (`429` + `Retry-After` + `X-RateLimit-*`), strict anti-SSRF Web Push endpoint allowlist, strict anti-enumeration Smart Dual Invites, delivery-time zero-leak authorization re-checks, shared-device push & client-cache cleanup on sign-out, safe co-owned project reassignment on account offboarding, Migration `0010` FK & composite indexes, global error boundary, strict CSP/security headers, and `/api/health`.
 
 ---
@@ -156,7 +156,7 @@ Local backups use the SQLite online backup API. Node 22 prints an experimental A
 pnpm dev          # Start Next.js dev server (Turbopack)
 pnpm build        # Create optimized production build
 pnpm start        # Serve production build
-pnpm typecheck    # Run TypeScript strict typecheck (tsc --noEmit)
+pnpm typecheck    # Generate current Next.js route types, then run tsc --noEmit
 pnpm lint         # Run ESLint
 pnpm test         # Run the unit and integration suites with disposable SQLite databases
 pnpm db:generate  # Generate Drizzle SQL migrations after schema changes
@@ -197,7 +197,7 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
 ```text
 ├── docs/ARCHITECTURE.md      # Unified visual system architecture & production invariants
 ├── drizzle/                  # Versioned Drizzle SQL migrations & snapshots
-├── public/                   # PWA icons, 12 Light/Dark iOS splash PNGs, and Service Worker (sw.js)
+├── public/                   # PWA icons, light/dark iOS startup PNGs, and Service Worker (sw.js)
 └── src/
     ├── instrumentation.ts    # Next.js 16 Node boot hook (automatic ADMIN_EMAILS role reconciliation)
     ├── proxy.ts              # Next.js 16 edge boundary & cache isolation
@@ -245,6 +245,12 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
    - `GET https://<your-domain>/api/health` → `200 { "status": "ok", "database": "connected" }` with `Cache-Control: private, no-store`.
    - `GET https://<your-domain>/sw.js` → `Cache-Control: no-cache, no-store, must-revalidate`.
    - Verify `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy` headers on responses.
+
+### Verify the installed PWA after deployment
+
+1. On the existing iPhone Home Screen icon, open Folio over Wi-Fi so the worker can update. Fully close the app, turn on Airplane Mode, and reopen it. Check that Retry appears. Restore Wi-Fi, tap Retry once, and verify the requested page opens. An icon created by an older release can retain its original inbox start URL and startup artwork.
+2. To test the new iOS launch metadata on the iPhone 14 Pro, add Folio to the Home Screen again from Safari after deployment. Use a separate test installation if you rely on the existing one for offline work or push. Open the fresh icon in portrait and landscape, in light and dark appearances. Measure tap to the first Folio screen separately from tap to inbox or sign-in. Verify push enrollment for the new installation in notification settings. [Web app manifest updates](https://web.dev/learn/pwa/update)
+3. In the installed app, open a shared blueprint and a creator profile. Both should open inside the workspace, with sign-in first when needed. Open the same share links in an ordinary signed-out browser to verify the public views. An invitation should still open its acceptance screen.
 
 ### Send from folio@example.com with Resend
 

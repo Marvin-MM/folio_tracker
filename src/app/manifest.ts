@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: APP_NAME,
     short_name: APP_NAME,
     description: APP_TAGLINE,
-    start_url: "/app/inbox",
+    start_url: "/launch",
     scope: "/",
     display: "standalone",
     orientation: "any",

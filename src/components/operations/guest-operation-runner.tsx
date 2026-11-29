@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
+import { creatorProfilePath, operationPreviewPath, WORKSPACE_EXPLORE } from "@/lib/discovery-path";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -73,6 +74,7 @@ import {
 } from "@/server/domain/operations";
 
 interface GuestOperationRunnerProps {
+  workspace?: boolean;
   operation: PublicOperationDetailDto;
   isAuthenticated: boolean;
   isOwner: boolean;
@@ -85,6 +87,7 @@ export function GuestOperationRunner({
   operation,
   isAuthenticated,
   isOwner,
+  workspace = false,
   unlistedToken = null,
 }: GuestOperationRunnerProps) {
   const router = useRouter();
@@ -536,7 +539,7 @@ export function GuestOperationRunner({
     <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-6 pb-20 md:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
-          href="/explore"
+          href={workspace ? WORKSPACE_EXPLORE : "/explore"}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft className="size-3.5" />
@@ -635,7 +638,7 @@ export function GuestOperationRunner({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               {operation.creator.handle ? (
                 <Link
-                  href={`/u/${operation.creator.handle}`}
+                  href={creatorProfilePath(operation.creator.handle, workspace)}
                   className="inline-flex items-center gap-1.5 transition-colors hover:text-foreground"
                 >
                   <User className="size-3.5" />
@@ -658,7 +661,7 @@ export function GuestOperationRunner({
                   <GitFork className="size-3" />
                   Forked from{" "}
                   <Link
-                    href={`/ops/${operation.forkedFrom.slug}`}
+                    href={operationPreviewPath(operation.forkedFrom.slug, workspace)}
                     className="font-medium text-foreground underline-offset-4 hover:underline"
                   >
                     {operation.forkedFrom.title}

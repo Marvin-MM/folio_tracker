@@ -21,6 +21,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
+import { getWorkerForPush } from "@/lib/pwa-registration";
 import type { NotificationDispatchResult } from "@/server/providers/notification-channel";
 import type { PushSubscriptionRecord } from "@/server/db/schema";
 
@@ -140,8 +141,7 @@ export function NotificationsSettingsPanel({
         if (!cancelled) {
           setBrowserEndpoint(
             sub &&
-              vapidPublicKey &&
-              matchesApplicationKey(sub, vapidPublicKey) &&
+              (!vapidPublicKey || matchesApplicationKey(sub, vapidPublicKey)) &&
               Notification.permission === "granted"
               ? sub.endpoint
               : null
@@ -163,23 +163,20 @@ export function NotificationsSettingsPanel({
       return;
     }
 
-    if (!vapidPublicKey) {
-      toast.error("VAPID public key is not configured on the server.");
-      return;
-    }
-
     setIsToggling(true);
     try {
-      // Safari requires the permission prompt to start in the click gesture.
-      if (checked && (await Notification.requestPermission()) !== "granted") {
-        setBrowserEndpoint(null);
-        toast.error("Allow notifications in your browser settings to enable push.");
-        return;
-      }
-      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-      const registration = await navigator.serviceWorker.ready;
-
       if (checked) {
+        if (!vapidPublicKey) {
+          toast.error("VAPID public key is not configured on the server.");
+          return;
+        }
+        // Safari requires the permission prompt to start in the click gesture.
+        if ((await Notification.requestPermission()) !== "granted") {
+          setBrowserEndpoint(null);
+          toast.error("Allow notifications in your browser settings to enable push.");
+          return;
+        }
+        const registration = await getWorkerForPush();
         let subscription = await registration.pushManager.getSubscription();
         if (subscription && !matchesApplicationKey(subscription, vapidPublicKey)) {
           const removed = await removePushSubscriptionAction({
@@ -226,12 +223,13 @@ export function NotificationsSettingsPanel({
         ]);
         toast.success("Browser push notifications enabled.");
       } else {
-        const existing = await registration.pushManager.getSubscription();
-        if (existing) {
-          const endpoint = existing.endpoint;
+        const registration = await navigator.serviceWorker.getRegistration("/");
+        const existing = await registration?.pushManager.getSubscription();
+        const endpoint = existing?.endpoint ?? browserEndpoint;
+        if (endpoint) {
           const removed = await removePushSubscriptionAction({ endpoint });
           if (!removed.ok) throw new Error(removed.error.message);
-          await existing.unsubscribe();
+          await existing?.unsubscribe();
           setSubscriptions((prev) => prev.filter((s) => s.endpoint !== endpoint));
         }
         setBrowserEndpoint(null);
@@ -345,7 +343,7 @@ export function NotificationsSettingsPanel({
               id="push-browser-toggle"
               name="pushBrowserEnabled"
               checked={browserSubscribed}
-              disabled={isToggling || !vapidPublicKey || (env.mounted && !env.pushSupported)}
+              disabled={isToggling || (!vapidPublicKey && !browserSubscribed) || (env.mounted && !env.pushSupported)}
               onCheckedChange={handleTogglePush}
             />
           </div>

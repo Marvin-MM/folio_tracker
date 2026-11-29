@@ -1,3 +1,4 @@
+import type { ResolvedOperationAccess } from "./operation-auth";
 import {
   and,
   asc,
@@ -7,6 +8,7 @@ import {
   gt,
   inArray,
   isNotNull,
+  lte,
   ne,
   or,
   sql,
@@ -29,7 +31,6 @@ import {
   type OperationRecord,
   type OperationStepFlagRecord,
   type OperationStepFlagStatus,
-  type OperationVersionRecord,
 } from "@/server/db/schema";
 import {
   toPublicOperationCardDto,
@@ -252,8 +253,8 @@ export interface OperationsSocialRepository {
     slug: string,
     executor?: DbExecutor
   ): Promise<PublicOperationDetailDto | null>;
-  getUnlistedOperationDtoById(
-    operationId: string,
+  getAuthorizedOperationPreview(
+    access: ResolvedOperationAccess,
     executor?: DbExecutor
   ): Promise<PublicOperationDetailDto | null>;
   getPublicCreatorProfileByHandle(
@@ -1205,22 +1206,13 @@ export class DrizzleOperationsSocialRepository
       .where(
         and(
           eq(operationVersions.operationId, row.operation.id),
-          eq(operationVersions.versionNumber, row.operation.currentVersion)
+          lte(operationVersions.versionNumber, row.operation.currentVersion)
         )
       )
+      .orderBy(desc(operationVersions.versionNumber))
       .limit(1);
 
-    let resolvedVersion: OperationVersionRecord | undefined = latestVersion;
-    if (!resolvedVersion) {
-      const [fallback] = await executor
-        .select()
-        .from(operationVersions)
-        .where(eq(operationVersions.operationId, row.operation.id))
-        .orderBy(desc(operationVersions.versionNumber))
-        .limit(1);
-      resolvedVersion = fallback;
-    }
-    if (!resolvedVersion) return null;
+    if (!latestVersion) return null;
 
     let forkedFrom: PublicOperationForkSourceDto | null = null;
     if (row.operation.forkedFromId) {
@@ -1249,7 +1241,7 @@ export class DrizzleOperationsSocialRepository
 
     return toPublicOperationDetailDto({
       operation: row.operation,
-      version: resolvedVersion,
+      version: latestVersion,
       creator: {
         id: row.creatorId,
         name: row.creatorName,
@@ -1288,25 +1280,21 @@ export class DrizzleOperationsSocialRepository
     return this.assemblePublicOperationDetail(row, executor);
   }
 
-  async getUnlistedOperationDtoById(
-    operationId: string,
+  async getAuthorizedOperationPreview(
+    access: ResolvedOperationAccess,
     executor: DbExecutor = this.database
   ): Promise<PublicOperationDetailDto | null> {
-    const [row] = await executor
-      .select({
-        operation: operations,
-        creatorId: users.id,
-        creatorName: users.name,
-        creatorHandle: users.handle,
-        creatorBio: users.bio,
-      })
-      .from(operations)
-      .innerJoin(users, eq(operations.ownerId, users.id))
-      .where(and(eq(operations.id, operationId), eq(users.isSuspended, false)))
-      .limit(1);
-
-    if (!row) return null;
-    return this.assemblePublicOperationDetail(row, executor);
+    // Project the same operation and immutable version selected by the access
+    // check. A concurrent edit or link rotation cannot substitute a newer row.
+    const operation = access.operation;
+    const [creator] = await executor.select({
+      creatorId: users.id,
+      creatorName: users.name,
+      creatorHandle: users.handle,
+      creatorBio: users.bio,
+    }).from(users).where(and(eq(users.id, operation.ownerId), eq(users.isSuspended, false))).limit(1);
+    if (!creator) return null;
+    return this.assemblePublicOperationDetail({ operation, ...creator }, executor);
   }
 
   async getPublicCreatorProfileByHandle(

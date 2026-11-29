@@ -1,37 +1,44 @@
 "use client";
 
 import { useEffect } from "react";
+import { registerFolioWorker } from "@/lib/pwa-registration";
 
-/**
- * Registers `/sw.js` globally once the page is idle so installed PWAs and
- * browsers receive offline navigation fallback and Web Push readiness without
- * requiring users to visit `/app/settings/notifications` first.
- */
 export function ServiceWorkerRegistrar() {
   useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      !("serviceWorker" in navigator) ||
-      !window.isSecureContext
-    ) {
-      return;
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+
+    let registration: ServiceWorkerRegistration | undefined;
+    let inFlight = false;
+    let lastCheck = 0;
+    async function check() {
+      if (inFlight) return;
+      const current = registration;
+      const hasWorker = current?.active || current?.waiting || current?.installing;
+      if (hasWorker && Date.now() - lastCheck < 60_000) return;
+      inFlight = true;
+      lastCheck = Date.now();
+      try {
+        if (hasWorker) await current.update();
+        else registration = await registerFolioWorker();
+      } catch {
+        // Another online or foreground event can retry an unsuccessful check.
+      } finally {
+        inFlight = false;
+      }
+    }
+    function onReturn() {
+      if (document.visibilityState === "visible") void check();
     }
 
-    const register = () => {
-      void navigator.serviceWorker
-        .register("/sw.js", { scope: "/", updateViaCache: "none" })
-        .catch(() => {
-          // Ignore registration errors in restricted or private browser modes
-        });
+    void check();
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    window.addEventListener("online", check);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("online", check);
     };
-
-    if (document.readyState === "complete") {
-      register();
-      return;
-    }
-
-    window.addEventListener("load", register, { once: true });
-    return () => window.removeEventListener("load", register);
   }, []);
 
   return null;

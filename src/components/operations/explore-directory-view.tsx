@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { creatorProfilePath, operationPreviewPath } from "@/lib/discovery-path";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -237,7 +238,7 @@ export function ExploreDirectoryView({
 
                   <div>
                     <Link
-                      href={`/ops/${op.slug}`}
+                      href={operationPreviewPath(op.slug, embedded)}
                       className="text-sm font-semibold tracking-tight text-foreground transition-colors hover:text-reminder"
                     >
                       {op.title}
@@ -281,7 +282,7 @@ export function ExploreDirectoryView({
                 <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-2.5">
                   {op.creator.handle ? (
                     <Link
-                      href={`/u/${op.creator.handle}`}
+                      href={creatorProfilePath(op.creator.handle, embedded)}
                       className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
                     >
                       <User className="size-3 shrink-0" />
@@ -305,7 +306,7 @@ export function ExploreDirectoryView({
                     variant="outline"
                     className="h-9 shrink-0 gap-1 px-2.5 text-xs md:h-7"
                   >
-                    <Link href={`/ops/${op.slug}`}>
+                    <Link href={operationPreviewPath(op.slug, embedded)}>
                       Open
                       <ArrowUpRight className="size-3" />
                     </Link>
