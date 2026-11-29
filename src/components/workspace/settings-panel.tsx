@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
+import { creatorProfilePath } from "@/lib/discovery-path";
 import Link from "next/link";
 import { AlertTriangle, ArrowUpRight, Loader2, Trash2 } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -178,7 +179,7 @@ export function SettingsPanel({
                 </Label>
                 {savedHandle ? (
                   <Link
-                    href={`/u/${savedHandle}`}
+                    href={creatorProfilePath(savedHandle, true)}
                     className="inline-flex items-center gap-1 font-mono text-[11px] text-reminder hover:underline"
                   >
                     /u/{savedHandle}

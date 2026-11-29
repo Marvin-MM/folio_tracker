@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { operationPreviewPath, WORKSPACE_EXPLORE } from "@/lib/discovery-path";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -23,6 +24,7 @@ import {
 } from "@/server/domain/operations";
 
 interface CreatorProfileViewProps {
+  workspace?: boolean;
   profile: PublicCreatorProfileDto;
   viewerUserId: string | null;
   initialIsFollowing: boolean;
@@ -31,6 +33,7 @@ interface CreatorProfileViewProps {
 export function CreatorProfileView({
   profile,
   viewerUserId,
+  workspace = false,
   initialIsFollowing,
 }: CreatorProfileViewProps) {
   const [isFollowing, setIsFollowing] = useState(initialIsFollowing);
@@ -69,7 +72,7 @@ export function CreatorProfileView({
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 md:px-6">
       <Link
-        href="/explore"
+        href={workspace ? WORKSPACE_EXPLORE : "/explore"}
         className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
       >
         <ArrowLeft className="size-3.5" />
@@ -214,7 +217,7 @@ export function CreatorProfileView({
 
                     <div>
                       <Link
-                        href={`/ops/${op.slug}`}
+                        href={operationPreviewPath(op.slug, workspace)}
                         className="text-sm font-semibold tracking-tight text-foreground hover:text-reminder"
                       >
                         {op.title}
@@ -249,7 +252,7 @@ export function CreatorProfileView({
                       variant="outline"
                       className="h-9 gap-1 px-2.5 text-xs md:h-7"
                     >
-                      <Link href={`/ops/${op.slug}`}>
+                      <Link href={operationPreviewPath(op.slug, workspace)}>
                         Run blueprint
                         <ArrowUpRight className="size-3" />
                       </Link>

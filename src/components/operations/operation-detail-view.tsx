@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { creatorProfilePath } from "@/lib/discovery-path";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatInTimeZone } from "date-fns-tz";
@@ -440,7 +441,7 @@ export function OperationDetailView({
                   Maintained by{" "}
                   {owner.handle ? (
                     <Link
-                      href={`/u/${owner.handle}`}
+                      href={creatorProfilePath(owner.handle, true)}
                       className="font-medium text-foreground hover:underline"
                     >
                       {owner.name} (@{owner.handle})

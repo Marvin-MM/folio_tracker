@@ -307,7 +307,7 @@ export function OperationsHubView({
         ) : activeTab === "explore" ? (
           <Link
             href="/explore"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className="folio-public-only inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             Open public directory
             <ArrowUpRight className="size-3" />

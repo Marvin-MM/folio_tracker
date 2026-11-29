@@ -1,3 +1,4 @@
+import { PublicPage } from "@/components/pwa/public-page";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
@@ -54,8 +55,10 @@ async function ExploreOperationsContent() {
 
 export default function ExploreOperationsPage() {
   return (
-    <Suspense fallback={<ExploreSkeleton />}>
-      <ExploreOperationsContent />
-    </Suspense>
+    <PublicPage>
+      <Suspense fallback={<ExploreSkeleton />}>
+        <ExploreOperationsContent />
+      </Suspense>
+    </PublicPage>
   );
 }

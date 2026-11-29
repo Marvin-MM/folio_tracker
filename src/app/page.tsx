@@ -1,8 +1,8 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { PublicPage } from "@/components/pwa/public-page";
 import { FolioLanding } from "@/components/landing/folio-landing";
-import { StandaloneRootGuard } from "@/components/landing/standalone-root-guard";
 import { DEFAULT_AUTHENTICATED_PATH } from "@/lib/constants";
 import {
   buildWebApplicationJsonLd,
@@ -39,17 +39,18 @@ export default function HomePage() {
       <Suspense fallback={null}>
         <AuthenticatedHomeRedirect />
       </Suspense>
-      <StandaloneRootGuard />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
           __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
         }}
       />
-      <FolioLanding
-        googleEnabled={isGoogleOAuthConfigured()}
-        emailPasswordEnabled={isEmailPasswordAuthEnabled()}
-      />
+      <PublicPage>
+        <FolioLanding
+          googleEnabled={isGoogleOAuthConfigured()}
+          emailPasswordEnabled={isEmailPasswordAuthEnabled()}
+        />
+      </PublicPage>
     </>
   );
 }

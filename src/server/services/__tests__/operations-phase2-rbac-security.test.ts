@@ -589,6 +589,11 @@ describe("Operations Phase 2 — RBAC, Secret Gate, XSS/DTO Isolation, Dual Invi
       conn.db
     );
     expect(afterRotate.role).toBe("unlisted_visitor");
+    // A preview that started before rotation must read only the authorized snapshot.
+    await conn.db.update(operations).set({ title: "Updated after rotation" })
+      .where(eq(operations.id, afterRotate.operation.id));
+    const preview = await socialRepo.getAuthorizedOperationPreview(guestAccess);
+    expect(preview?.title).toBe(guestAccess.operation.title);
   });
 
   it("blocks XSS payloads in SafeMarkdown and strips all private fields from Public DTOs", async () => {
