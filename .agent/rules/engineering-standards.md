@@ -47,3 +47,32 @@
 - **Tenant & Cache Isolation on Vercel:** With Cache Components enabled, use request-scoped auth and Suspense on authenticated `/app/*` and `/invite/*` routes, forbid unscoped `unstable_cache`, and send `Cache-Control: private, no-store` on all `/api/*` and `/invite/*` responses. Every DAL `select`/`update`/`delete` on tenant tables MUST enforce an explicit `userId` or verified `projectId` predicate in `WHERE`.
 - **Bounded Serverless Scale & Ordering Stability:** Process sweepers/reconcilers in bounded `LIMIT 200` chunks inside `step.run()` loops with batched `inngest.send()` and singleton cron concurrency (`INNGEST_CRON_CONCURRENCY = 1`); protect bursty event-driven functions with `concurrency: { limit: INNGEST_CONCURRENCY_LIMIT }` (default `5` for Inngest Free Plan compatibility, overridable via `INNGEST_CONCURRENCY_LIMIT`) and `retries: 4`; order fractional-indexed tasks deterministically with `ORDER BY position ASC, id ASC` and rebalance transactionally whenever a generated key exceeds 32 characters.
 - **Client State, Cache Isolation & PWA Security:** Partition all TanStack Query keys by `userId` (`["workspace", userId, ...]`), keep Zustand strictly for non-PII client UI preferences/ephemeral chrome, wipe `queryClient.clear()` + `useWorkspaceUIStore.getState().resetSessionState()` + hard-navigate on `performSecureSignOut()`, and NEVER store private `/api/*`, `/app/*`, or `/invite/*` responses in Service Worker Cache Storage.
+
+## 7. Monorepo, Hexagonal Agent, AI SDK 7 & UI SDK Standards
+
+### Monorepo & Hexagonal Boundaries
+- `packages/db`: Turso `libSQL` client, Drizzle schemas, migrations, and DB retry helpers ONLY.
+- `packages/core`: Shared Zod validators, ACID DAL, Domain engines (`HabitAnalytics`, `CommentWindowPolicy`, `SecretScanner`, `VariableInterpolator`), and Services. Zero Next.js, Elysia, or browser imports.
+- `packages/contracts`: Shared TypeScript DTOs (`PageContext`, `ObservedUiChange`, `AgentJwtClaims`, `AgentProposalPayload`, Generative UI & UI-bridge tool schemas).
+- `apps/web`: Next.js App Router (React 19+, Vercel Root Dir: `apps/web`), Better Auth, Server Actions, Inngest webhooks, Mira Paper & Ink UI (`shadcn/ui` + `@ui-sdk/react`).
+- `apps/agent-api`: Bun + ElysiaJS VPS Agent Runtime following strict **Hexagonal Architecture (Ports & Adapters)**:
+  - `src/domain/` -> Pure TS entities, policies, and errors. ZERO imports from Elysia, Drizzle, AI SDK, Redis, or `fetch`.
+  - `src/application/` -> Use cases + `ports/inbound` + `ports/outbound`. Depends ONLY on `domain/` and `packages/contracts`.
+  - `src/adapters/` -> Concrete inbound (`http-elysia`, future `ws-voice`) and outbound (`llm`, `workspace`, `persistence`, `research`, `redis`, `embeddings`) plugins.
+
+### UI SDK (`@ui-sdk/react` + `@ui-sdk/core`) Rules
+- Before building or editing any `@ui-sdk/react` component or custom primitive, follow the `ui-sdk` skill (in .agents/skills dir) and read `node_modules/@ui-sdk/react/docs/llms.txt` (and `core.md` + `rendering.md` when composing behaviors with `definePrimitive`).
+- Style all unstyled `@ui-sdk/react` primitives exclusively with our **Warm Paper / Carbon Ink** Mira Tailwind v4 tokens. Pin `@ui-sdk/*` beta versions explicitly and isolate wrappers under `apps/web/src/components/ui-agent/`.
+- Enforce UI SDK security marks strictly:
+  - `data-agent-hidden` on Admin AI credential panels, Auth/password forms, and destructive account sections.
+  - `data-agent-secret` on Operation `type: 'secret'` variable inputs and sensitive fields (snapshot MUST show `"[redacted]"`).
+  - `data-agent-confirm="..."` on every Save/Delete/Publish/Approve trigger, enforced by a mandatory `allow(step, { signal })` Promise gate inside `createAgent()`.
+- Keep `registerTools` (WebMCP) OFF by default (explicit user opt-in toggle in `/app/settings` only).
+- Use UI SDK (`ui_snapshot`, `ui_query`, `ui_act`, `stageChanges`) strictly for live UI reading, navigation, filtering, and visual form staging. NEVER bypass `agent_proposals` or `@repo/core` ACID transactions for database mutations.
+
+### AI SDK 7 & Multi-Tenant Safety Rules
+- Use **AI SDK 7** APIs strictly: `instructions` (not `system`), `onEnd` (not `onFinish`), `createUIMessageStreamResponse` + `toUIMessageStream`, and client `useChat` with `DefaultChatTransport`, `sendMessage`, `onToolCall` + `addToolOutput` (for browser UI SDK bridge tools), and typed `message.parts`.
+- Wire `request.signal` into `abortSignal` everywhere and set `keepAliveMs: 15000`.
+- `verifiedUserId` MUST come strictly from a short-lived verified Better Auth JWT—never from request bodies or LLM tool parameters.
+- Keep static platform rules + tool schemas deterministic at the start of `instructions` (maximizing Groq/provider prompt-cache hits); append dynamic timezone, `PageContext`, and `recentUiChanges` at the end.
+- Permanently forbid agent tools for `deleteAccount`, `deleteProject`, `updateOperationVisibility('public')`, or `manageAdminSettings`.

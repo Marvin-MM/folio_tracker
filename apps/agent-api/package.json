@@ -1,0 +1,36 @@
+{
+  "name": "agent-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "tsc --noEmit && bun build src/index.ts --outdir dist --target bun --external @libsql/client --external @huggingface/transformers",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings=0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@elysiajs/cors": "^1.4.3",
+    "@huggingface/transformers": "^4.3.2",
+    "@libsql/client": "^0.18.0",
+    "@repo/contracts": "workspace:*",
+    "@repo/core": "workspace:*",
+    "@repo/db": "workspace:*",
+    "ai": "^7.0.186",
+    "drizzle-orm": "^0.45.4",
+    "elysia": "^1.4.32",
+    "jose": "^6.2.19",
+    "ulidx": "^2.4.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22.19.15",
+    "eslint": "^9.39.4",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.53.1",
+    "vitest": "^5.1.1"
+  }
+}

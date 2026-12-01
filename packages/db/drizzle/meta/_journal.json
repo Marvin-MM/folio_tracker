@@ -1,0 +1,125 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1795279470446,
+      "tag": "0000_common_karma",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795297682173,
+      "tag": "0001_harden_reminders_fk_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795421090252,
+      "tag": "0002_habits_phase_a",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795424262005,
+      "tag": "0003_habits_phase_b",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795550000000,
+      "tag": "0004_habit_import_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795550001000,
+      "tag": "0005_admin_portal",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795550002000,
+      "tag": "0006_habit_month_rosters",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795731258413,
+      "tag": "0007_habit_month_locks",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795765287955,
+      "tag": "0008_operations_phase_1",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795772452908,
+      "tag": "0009_operations_phase_2",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795802432773,
+      "tag": "0010_perf_indexes_and_dedup",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1795861928343,
+      "tag": "0011_habit_extensions_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795862133462,
+      "tag": "0012_phase_b_habit_extensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795870870608,
+      "tag": "0013_notification_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1795876975588,
+      "tag": "0014_notification_quarantine",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1795888525415,
+      "tag": "0015_test_email_quota",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1796128878620,
+      "tag": "0016_ai_agent_phase_1",
+      "breakpoints": true
+    }
+  ]
+}

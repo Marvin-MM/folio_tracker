@@ -1,0 +1,53 @@
+{
+  "name": "@repo/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./inngest-client": "./src/inngest-client.ts",
+    "./config/*": "./src/config/*.ts",
+    "./dal/*": "./src/dal/*.ts",
+    "./domain/operations": "./src/domain/operations/index.ts",
+    "./domain/operations/*": "./src/domain/operations/*.ts",
+    "./domain/*": "./src/domain/*.ts",
+    "./services/*": "./src/services/*.ts",
+    "./providers/redis": "./src/providers/redis/index.ts",
+    "./providers/redis/*": "./src/providers/redis/*.ts",
+    "./providers/channels/*": "./src/providers/channels/*.ts",
+    "./providers/*": "./src/providers/*.ts",
+    "./policies/*": "./src/policies/*.ts",
+    "./security/*": "./src/security/*.ts",
+    "./lib/*": "./src/lib/*.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings=0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@repo/contracts": "workspace:*",
+    "@repo/db": "workspace:*",
+    "@upstash/ratelimit": "^2.2.1",
+    "@upstash/redis": "^1.41.0",
+    "date-fns": "^4.4.0",
+    "date-fns-tz": "^3.2.0",
+    "drizzle-orm": "^0.45.4",
+    "inngest": "^4.26.2",
+    "ioredis": "^6.0.0",
+    "resend": "^6.39.0",
+    "ulidx": "^2.4.1",
+    "web-push": "^4.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.18.0",
+    "@types/node": "^22.19.15",
+    "@types/web-push": "^3.6.4",
+    "eslint": "^9.39.4",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.53.1",
+    "vitest": "^5.1.1"
+  }
+}

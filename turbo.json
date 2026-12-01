@@ -1,0 +1,65 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalEnv": [
+    "NODE_ENV",
+    "TURSO_DATABASE_URL",
+    "TURSO_SYNC_URL",
+    "TURSO_AUTH_TOKEN",
+    "FOLIO_SQLITE_SYNCHRONOUS",
+    "BETTER_AUTH_SECRET",
+    "BETTER_AUTH_URL",
+    "NOTIFICATION_OUTBOX_SECRET",
+    "NEXT_PUBLIC_SITE_URL",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "ADMIN_EMAILS",
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
+    "INNGEST_DEV",
+    "INNGEST_EVENT_KEY",
+    "INNGEST_SIGNING_KEY",
+    "INNGEST_CONCURRENCY_LIMIT",
+    "REDIS_URL",
+    "UPSTASH_REDIS_REST_URL",
+    "UPSTASH_REDIS_REST_TOKEN",
+    "NEXT_PUBLIC_VAPID_PUBLIC_KEY",
+    "VAPID_PRIVATE_KEY",
+    "VAPID_SUBJECT",
+    "AGENT_JWT_SECRET",
+    "AGENT_JWT_PRIVATE_KEY",
+    "AGENT_JWT_PUBLIC_KEY",
+    "AGENT_INTERNAL_SECRET",
+    "NEXT_PUBLIC_AGENT_API_URL",
+    "WEB_APP_ORIGIN",
+    "AGENT_API_PORT",
+    "EMBEDDING_CACHE_DIR"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "web#build": {
+      "dependsOn": ["^build"],
+      "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "agent-api#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["^typecheck"]
+    },
+    "lint": {
+      "dependsOn": ["^lint"]
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}

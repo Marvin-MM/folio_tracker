@@ -1,15 +1,17 @@
 # Dependencies
-/node_modules
-/.pnp
+node_modules/
+.pnp
 .pnp.*
 
-# Next.js
-/.next/
-/out/
-/build
+# Turborepo & Next.js
+.turbo/
+.next/
+out/
+build/
+dist/
 
 # Testing & Coverage
-/coverage
+coverage/
 
 # Local environment & secrets
 .env
@@ -22,7 +24,7 @@ local.db-*
 *.db
 *.db-wal
 *.db-shm
-/.backups/
+.backups/
 *.sqlite
 *.sqlite3
 
@@ -30,7 +32,7 @@ local.db-*
 *.pem
 
 # Vercel
-/.vercel
+.vercel/
 
 # OS & Editor noise
 .DS_Store

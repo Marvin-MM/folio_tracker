@@ -40,7 +40,7 @@ function validateSnapshot(db) {
   const tables = db.prepare(
     "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('users', '__drizzle_migrations')"
   ).all();
-  const migration = fs.readFileSync(new URL("../drizzle/0000_common_karma.sql", import.meta.url));
+  const migration = fs.readFileSync(new URL("../packages/db/drizzle/0000_common_karma.sql", import.meta.url));
   const firstHash = createHash("sha256").update(migration).digest("hex");
   if (tables.length !== 2 || !db.prepare("SELECT 1 FROM __drizzle_migrations WHERE hash = ? LIMIT 1").get(firstHash)) {
     throw new Error("Expected a migrated Folio database.");
