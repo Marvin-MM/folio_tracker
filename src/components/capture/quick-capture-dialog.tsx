@@ -2,7 +2,16 @@
 
 import { useMemo, useState, useTransition, type KeyboardEvent } from "react";
 import { formatInTimeZone } from "date-fns-tz";
-import { Bell, CheckSquare, FileText, Loader2, CornerDownLeft } from "lucide-react";
+import {
+  Bell,
+  CheckSquare,
+  Clock,
+  CornerDownLeft,
+  FileText,
+  Loader2,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { createNoteAction } from "@/actions/notes";
 import { createTaskAction } from "@/actions/tasks";
@@ -39,6 +48,7 @@ export function QuickCaptureDialog({
   const [defaultKind, setDefaultKind] = useState<CaptureEntityKind>("task");
   const [priority, setPriority] = useState<TaskPriority>("none");
   const [tagsText, setTagsText] = useState("");
+  const [ignoreDetectedDate, setIgnoreDetectedDate] = useState(false);
   const invalidate = useInvalidateWorkspace();
   const [isPending, startTransition] = useTransition();
 
@@ -47,6 +57,7 @@ export function QuickCaptureDialog({
       setRawInput("");
       setPriority("none");
       setTagsText("");
+      setIgnoreDetectedDate(false);
     }
     onOpenChange(nextOpen);
   };
@@ -56,33 +67,59 @@ export function QuickCaptureDialog({
     [rawInput, timezone, defaultKind]
   );
 
+  const effectiveRemindAt = ignoreDetectedDate ? null : parsed.remindAtUtcMs;
+  const effectiveTitle = ignoreDetectedDate
+    ? parsed.bodyText.trim()
+    : parsed.cleanTitle;
+
   const formattedReminder = useMemo(() => {
-    if (!parsed.remindAtUtcMs) return null;
+    if (!effectiveRemindAt) return null;
     try {
       return formatInTimeZone(
-        parsed.remindAtUtcMs,
+        effectiveRemindAt,
         timezone,
         "EEE, MMM d · HH:mm"
       );
     } catch {
-      return formatInTimeZone(
-        parsed.remindAtUtcMs,
-        "UTC",
-        "EEE, MMM d · HH:mm"
-      );
+      return formatInTimeZone(effectiveRemindAt, "UTC", "EEE, MMM d · HH:mm");
     }
-  }, [parsed.remindAtUtcMs, timezone]);
+  }, [effectiveRemindAt, timezone]);
 
   const handleSubmit = () => {
-    if (!parsed.cleanTitle.trim() || isPending) return;
+    // Re-evaluate against the live clock on submit so an open dialog never sends
+    // an expired relative timestamp (e.g. "in 5 minutes" left open for 10 min).
+    const fresh = parseQuickCapture(rawInput, timezone, {
+      defaultKind,
+      referenceNow: new Date(),
+    });
+    const titleToSave = ignoreDetectedDate
+      ? fresh.bodyText.trim()
+      : fresh.cleanTitle;
+    const remindAtToSave = ignoreDetectedDate ? null : fresh.remindAtUtcMs;
+
+    if (!titleToSave || isPending) return;
+
+    const freshFormatted = remindAtToSave
+      ? (() => {
+          try {
+            return formatInTimeZone(
+              remindAtToSave,
+              timezone,
+              "EEE, MMM d · HH:mm"
+            );
+          } catch {
+            return formatInTimeZone(remindAtToSave, "UTC", "EEE, MMM d · HH:mm");
+          }
+        })()
+      : null;
 
     startTransition(async () => {
-      if (parsed.kind === "task") {
+      if (fresh.kind === "task") {
         const result = await createTaskAction({
-          title: parsed.cleanTitle,
+          title: titleToSave,
           priority,
-          dueAt: parsed.remindAtUtcMs,
-          remindAt: parsed.remindAtUtcMs,
+          dueAt: remindAtToSave,
+          remindAt: remindAtToSave,
         });
 
         if (!result.ok) {
@@ -92,8 +129,8 @@ export function QuickCaptureDialog({
 
         await invalidate(["tasks", "reminders", "sidebar"]);
         toast.success(
-          result.data.reminder && formattedReminder
-            ? `Task captured with reminder (${formattedReminder})`
+          result.data.reminder && freshFormatted
+            ? `Task captured with reminder (${freshFormatted})`
             : "Task added to Inbox"
         );
         handleOpenChange(false);
@@ -106,10 +143,10 @@ export function QuickCaptureDialog({
         .filter(Boolean);
 
       const result = await createNoteAction({
-        title: parsed.cleanTitle,
+        title: titleToSave,
         content: "",
         tags,
-        remindAt: parsed.remindAtUtcMs,
+        remindAt: remindAtToSave,
       });
 
       if (!result.ok) {
@@ -119,8 +156,8 @@ export function QuickCaptureDialog({
 
       await invalidate(["notes", "reminders", "sidebar"]);
       toast.success(
-        result.data.reminder && formattedReminder
-          ? `Note saved with reminder (${formattedReminder})`
+        result.data.reminder && freshFormatted
+          ? `Note saved with reminder (${freshFormatted})`
           : "Note saved"
       );
       handleOpenChange(false);
@@ -144,38 +181,87 @@ export function QuickCaptureDialog({
     }
   };
 
-  // Highlight detected phrase inline as an ochre pill
+  // Highlight detected phrase inline as an ochre pill, or explain an ignored past phrase
   const renderHighlightedPreview = () => {
     if (!parsed.bodyText.trim()) return null;
-    if (!parsed.detectedRange || !parsed.detectedPhrase) {
-      return null;
+
+    if (parsed.detectedRange && parsed.detectedPhrase && parsed.remindAtUtcMs) {
+      if (ignoreDetectedDate) {
+        return (
+          <div
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-xs text-muted-foreground"
+          >
+            <span>
+              Kept &ldquo;{parsed.detectedPhrase}&rdquo; as literal text — no
+              reminder attached.
+            </span>
+            <button
+              type="button"
+              onClick={() => setIgnoreDetectedDate(false)}
+              className="inline-flex min-h-7 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-foreground hover:bg-muted md:min-h-5"
+            >
+              <RotateCcw className="size-3" />
+              Use reminder
+            </button>
+          </div>
+        );
+      }
+
+      const { start, end } = parsed.detectedRange;
+      const before = parsed.bodyText.slice(0, start);
+      const match = parsed.bodyText.slice(start, end);
+      const after = parsed.bodyText.slice(end);
+
+      return (
+        <div
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-xs"
+        >
+          <div className="min-w-0 leading-relaxed text-foreground">
+            <span>{before}</span>
+            <span className="inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/15 px-1.5 py-0.5 font-medium text-reminder">
+              <Bell className="size-3" />
+              {match}
+            </span>
+            <span>{after}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {formattedReminder ? (
+              <span className="mono-tabular text-[11px] font-medium text-reminder">
+                {formattedReminder}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setIgnoreDetectedDate(true)}
+              aria-label={`Keep "${match}" as plain text without a reminder`}
+              className="inline-flex min-h-7 items-center gap-0.5 rounded border border-border px-1.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-5"
+            >
+              <X className="size-2.5" />
+              Keep as text
+            </button>
+          </div>
+        </div>
+      );
     }
 
-    const { start, end } = parsed.detectedRange;
-    const before = parsed.bodyText.slice(0, start);
-    const match = parsed.bodyText.slice(start, end);
-    const after = parsed.bodyText.slice(end);
-
-    return (
-      <div
-        aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-xs"
-      >
-        <div className="min-w-0 leading-relaxed text-foreground">
-          <span>{before}</span>
-          <span className="inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/15 px-1.5 py-0.5 font-medium text-reminder">
-            <Bell className="size-3" />
-            {match}
+    if (parsed.ignoredPastPhrase) {
+      return (
+        <div
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-[11px] text-muted-foreground"
+        >
+          <Clock className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>
+            Past date (&ldquo;{parsed.ignoredPastPhrase}&rdquo;) — kept in title,
+            no reminder scheduled.
           </span>
-          <span>{after}</span>
         </div>
-        {formattedReminder ? (
-          <span className="mono-tabular shrink-0 text-[11px] font-medium text-reminder">
-            {formattedReminder}
-          </span>
-        ) : null}
-      </div>
-    );
+      );
+    }
+
+    return null;
   };
 
   return (
@@ -216,7 +302,8 @@ export function QuickCaptureDialog({
             </div>
           </div>
           <DialogDescription className="text-[11px] text-muted-foreground">
-            Type naturally (e.g. &ldquo;Pay Umeme bill tomorrow 9am&rdquo;). Press{" "}
+            Type naturally (e.g. &ldquo;Pay Umeme bill halfway of tomorrow&rdquo;
+            or &ldquo;Renew lease mid-June&rdquo;). Press{" "}
             <kbd className="mono-tabular rounded border border-border bg-background px-1 py-0.5 text-[10px]">
               Alt+M
             </kbd>{" "}
@@ -235,11 +322,14 @@ export function QuickCaptureDialog({
             aria-label="Quick capture input"
             placeholder={
               parsed.kind === "task"
-                ? "Pay Umeme bill tomorrow 9am"
-                : "n: Renewal PIN or meeting note (optional time)"
+                ? "Pay Umeme bill tomorrow 9am · or mid-June"
+                : "n: Renewal PIN or meeting note (optional future date)"
             }
             value={rawInput}
-            onChange={(e) => setRawInput(e.target.value)}
+            onChange={(e) => {
+              setRawInput(e.target.value);
+              setIgnoreDetectedDate(false);
+            }}
             onKeyDown={handleKeyDown}
             className="mira-row bg-background text-xs"
           />
@@ -268,7 +358,7 @@ export function QuickCaptureDialog({
                   </button>
                 ))}
               </div>
-              {parsed.remindAtUtcMs ? (
+              {effectiveRemindAt ? (
                 <Badge
                   variant="outline"
                   className="gap-1 border-reminder/40 bg-reminder/10 text-[10px] font-normal text-reminder"
@@ -294,7 +384,7 @@ export function QuickCaptureDialog({
                 }}
                 className="h-7 flex-1 bg-background text-xs"
               />
-              {parsed.remindAtUtcMs ? (
+              {effectiveRemindAt ? (
                 <Badge
                   variant="outline"
                   className="shrink-0 gap-1 border-reminder/40 bg-reminder/10 text-[10px] font-normal text-reminder"
@@ -321,7 +411,7 @@ export function QuickCaptureDialog({
           <Button
             type="button"
             size="sm"
-            disabled={!parsed.cleanTitle.trim() || isPending}
+            disabled={!effectiveTitle || isPending}
             onClick={handleSubmit}
             className="mira-row gap-1.5 px-3 text-xs"
           >

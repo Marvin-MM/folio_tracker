@@ -65,6 +65,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { CaptureParsePreview } from "@/components/capture/capture-parse-preview";
 import {
   ActivityTimeline,
   type ActivityTimelineItem,
@@ -202,9 +203,11 @@ export function ProjectWorkspaceView({
     "active"
   );
   const [taskInput, setTaskInput] = useState("");
+  const [ignoreTaskDate, setIgnoreTaskDate] = useState(false);
   const [taskAssignee, setTaskAssignee] = useState<string>("unassigned");
 
   const [noteInput, setNoteInput] = useState("");
+  const [ignoreNoteDate, setIgnoreNoteDate] = useState(false);
   const [noteSearch, setNoteSearch] = useState("");
   const [activityFilter, setActivityFilter] = useState<string>("all");
 
@@ -281,10 +284,25 @@ export function ProjectWorkspaceView({
     () =>
       parseQuickCapture(taskInput, timezone, {
         defaultKind: "task",
-        referenceNow: new Date(referenceUtcMs),
       }),
-    [taskInput, timezone, referenceUtcMs]
+    [taskInput, timezone]
   );
+
+  const effectiveTaskTitle = ignoreTaskDate
+    ? parsedTaskQuick.bodyText.trim()
+    : parsedTaskQuick.cleanTitle;
+
+  const parsedNoteQuick = useMemo(
+    () =>
+      parseQuickCapture(noteInput, timezone, {
+        defaultKind: "note",
+      }),
+    [noteInput, timezone]
+  );
+
+  const effectiveNoteTitle = ignoreNoteDate
+    ? parsedNoteQuick.bodyText.trim()
+    : parsedNoteQuick.cleanTitle;
 
   const filteredTasks = useMemo(() => {
     return optimisticTasks.filter((entry) => {
@@ -452,12 +470,20 @@ export function ProjectWorkspaceView({
 
   const handleCreateTask = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canMutate || !parsedTaskQuick.cleanTitle.trim() || isPending) return;
+    if (!canMutate || isPending) return;
 
-    const title = parsedTaskQuick.cleanTitle;
-    const remindAt = parsedTaskQuick.remindAtUtcMs;
+    const submittedRaw = taskInput;
+    const fresh = parseQuickCapture(submittedRaw, timezone, {
+      defaultKind: "task",
+      referenceNow: new Date(),
+    });
+    const title = ignoreTaskDate ? fresh.bodyText.trim() : fresh.cleanTitle;
+    const remindAt = ignoreTaskDate ? null : fresh.remindAtUtcMs;
+    if (!title) return;
+
     const assigneeId = taskAssignee === "unassigned" ? null : taskAssignee;
     setTaskInput("");
+    setIgnoreTaskDate(false);
 
     startTransition(async () => {
       const res = await createTaskAction({
@@ -470,13 +496,20 @@ export function ProjectWorkspaceView({
 
       if (!res.ok) {
         toast.error(res.error.message);
-        setTaskInput(taskInput);
+        setTaskInput(submittedRaw);
         return;
       }
       await invalidate(["projects", "tasks", "reminders", "sidebar"], {
         projectId: project.id,
       });
-      toast.success("Project task added.");
+      toast.success(
+        res.data.reminder
+          ? `Project task added with reminder (${formatShort(
+              res.data.reminder.remindAt,
+              timezone
+            )})`
+          : "Project task added."
+      );
     });
   };
 
@@ -532,14 +565,22 @@ export function ProjectWorkspaceView({
     if (!canMutate || !noteInput.trim() || isPending) return;
 
     const raw = noteInput.trim();
-    const parsed = parseQuickCapture(raw, timezone, { defaultKind: "note" });
+    const fresh = parseQuickCapture(raw, timezone, {
+      defaultKind: "note",
+      referenceNow: new Date(),
+    });
+    const title = ignoreNoteDate
+      ? fresh.bodyText.trim() || raw
+      : fresh.cleanTitle || raw;
+    const remindAt = ignoreNoteDate ? null : fresh.remindAtUtcMs;
     setNoteInput("");
+    setIgnoreNoteDate(false);
 
     startTransition(async () => {
       const res = await createNoteAction({
-        title: parsed.cleanTitle || raw,
+        title,
         projectId: project.id,
-        remindAt: parsed.remindAtUtcMs,
+        remindAt,
       });
       if (!res.ok) {
         toast.error(res.error.message);
@@ -549,7 +590,14 @@ export function ProjectWorkspaceView({
       await invalidate(["projects", "notes", "reminders", "sidebar"], {
         projectId: project.id,
       });
-      toast.success("Project note created.");
+      toast.success(
+        res.data.reminder
+          ? `Project note created with reminder (${formatShort(
+              res.data.reminder.remindAt,
+              timezone
+            )})`
+          : "Project note created."
+      );
       openDetail({
         kind: "note",
         data: {
@@ -842,9 +890,12 @@ export function ProjectWorkspaceView({
                   <Input
                     name="projectTaskInput"
                     aria-label="Add project task"
-                    placeholder='Add project task… e.g. "Ship release notes tomorrow 10am"'
+                    placeholder='Add project task… e.g. "Ship release notes halfway of tomorrow"'
                     value={taskInput}
-                    onChange={(e) => setTaskInput(e.target.value)}
+                    onChange={(e) => {
+                      setTaskInput(e.target.value);
+                      setIgnoreTaskDate(false);
+                    }}
                     className="h-7 min-w-[200px] flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
                   />
                   <Select value={taskAssignee} onValueChange={setTaskAssignee}>
@@ -872,25 +923,19 @@ export function ProjectWorkspaceView({
                   <Button
                     type="submit"
                     size="sm"
-                    disabled={!parsedTaskQuick.cleanTitle.trim() || isPending}
+                    disabled={!effectiveTaskTitle || isPending}
                     className="h-7 px-3 text-xs"
                   >
                     Add
                   </Button>
                 </div>
 
-                {parsedTaskQuick.detectedPhrase &&
-                parsedTaskQuick.remindAtUtcMs ? (
-                  <div className="flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px]">
-                    <span className="inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/10 px-1.5 py-0.5 text-reminder">
-                      <Bell className="size-2.5" />
-                      {parsedTaskQuick.detectedPhrase}
-                    </span>
-                    <span className="mono-tabular text-reminder">
-                      {formatShort(parsedTaskQuick.remindAtUtcMs, timezone)}
-                    </span>
-                  </div>
-                ) : null}
+                <CaptureParsePreview
+                  parsed={parsedTaskQuick}
+                  timezone={timezone}
+                  ignoreDetected={ignoreTaskDate}
+                  onToggleIgnore={() => setIgnoreTaskDate((prev) => !prev)}
+                />
               </form>
             ) : null}
 
@@ -1027,29 +1072,40 @@ export function ProjectWorkspaceView({
             aria-labelledby="project-tab-notes"
             className="space-y-3"
           >
-            <div className="grid gap-2 sm:grid-cols-[1fr_220px]">
+            <div className="grid items-start gap-2 sm:grid-cols-[1fr_220px]">
               {canMutate ? (
                 <form
                   onSubmit={handleCreateNote}
-                  className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1"
+                  className="space-y-1.5 rounded-md border border-border bg-card px-2 py-1.5"
                 >
-                  <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-                  <Input
-                    name="projectNoteTitle"
-                    aria-label="New project note"
-                    placeholder="New shared note title…"
-                    value={noteInput}
-                    onChange={(e) => setNoteInput(e.target.value)}
-                    className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                  <div className="flex items-center gap-1.5">
+                    <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Input
+                      name="projectNoteTitle"
+                      aria-label="New project note"
+                      placeholder="New shared note title (optional future date)…"
+                      value={noteInput}
+                      onChange={(e) => {
+                        setNoteInput(e.target.value);
+                        setIgnoreNoteDate(false);
+                      }}
+                      className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!effectiveNoteTitle || isPending}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      New note
+                    </Button>
+                  </div>
+                  <CaptureParsePreview
+                    parsed={parsedNoteQuick}
+                    timezone={timezone}
+                    ignoreDetected={ignoreNoteDate}
+                    onToggleIgnore={() => setIgnoreNoteDate((prev) => !prev)}
                   />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={!noteInput.trim() || isPending}
-                    className="h-7 px-2.5 text-xs"
-                  >
-                    New note
-                  </Button>
                 </form>
               ) : (
                 <div className="flex items-center text-xs text-muted-foreground">

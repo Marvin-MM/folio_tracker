@@ -30,12 +30,12 @@ interface AddReminderPopoverProps {
   triggerLabel?: string;
 }
 
-function computeDefaultTomorrowDate(timezone: string): string {
-  const tomorrow = new Date(Date.now() + 86_400_000);
+function computeLocalDate(timezone: string, offsetMs = 0): string {
+  const target = new Date(Date.now() + offsetMs);
   try {
-    return formatInTimeZone(tomorrow, timezone, "yyyy-MM-dd");
+    return formatInTimeZone(target, timezone, "yyyy-MM-dd");
   } catch {
-    return formatInTimeZone(tomorrow, "UTC", "yyyy-MM-dd");
+    return formatInTimeZone(target, "UTC", "yyyy-MM-dd");
   }
 }
 
@@ -52,10 +52,14 @@ export function AddReminderPopover({
 
   const [customDate, setCustomDate] = useState("");
   const [customTime, setCustomTime] = useState("09:00");
+  const [minDate, setMinDate] = useState("");
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen && !customDate) {
-      setCustomDate(computeDefaultTomorrowDate(timezone));
+    if (nextOpen) {
+      setMinDate(computeLocalDate(timezone));
+      if (!customDate) {
+        setCustomDate(computeLocalDate(timezone, 86_400_000));
+      }
     }
     setOpen(nextOpen);
   };
@@ -94,6 +98,10 @@ export function AddReminderPopover({
     const utcMs = zonedWallClockToUtcMs(customDate, customTime, timezone);
     if (!utcMs) {
       toast.error("Please select a valid date and time.");
+      return;
+    }
+    if (utcMs < Date.now() - 30_000) {
+      toast.error("Reminder time must be in the future.");
       return;
     }
     scheduleAt(utcMs);
@@ -164,6 +172,7 @@ export function AddReminderPopover({
                 id="custom-rem-date"
                 name="customReminderDate"
                 type="date"
+                min={minDate || undefined}
                 value={customDate}
                 onChange={(e) => setCustomDate(e.target.value)}
                 className="mono-tabular h-7 bg-background px-2 text-[11px]"

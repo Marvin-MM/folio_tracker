@@ -44,6 +44,7 @@ import {
   reorderTaskAction,
   toggleTaskStatusAction,
 } from "@/actions/tasks";
+import { CaptureParsePreview } from "@/components/capture/capture-parse-preview";
 import { useDetailSheet } from "@/components/shell/detail-sheet-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -117,6 +118,7 @@ export function TaskListView({
   const { openDetail, activeItem, closeDetail } = useDetailSheet();
   const invalidate = useInvalidateWorkspace();
   const [quickInput, setQuickInput] = useState("");
+  const [ignoreQuickDate, setIgnoreQuickDate] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [isPending, startTransition] = useTransition();
   const deepLinkHandledRef = useRef<string | null>(null);
@@ -172,18 +174,29 @@ export function TaskListView({
     () =>
       parseQuickCapture(quickInput, timezone, {
         defaultKind: "task",
-        referenceNow: new Date(nowMs),
       }),
-    [quickInput, timezone, nowMs]
+    [quickInput, timezone]
   );
+
+  const effectiveQuickTitle = ignoreQuickDate
+    ? parsedQuick.bodyText.trim()
+    : parsedQuick.cleanTitle;
 
   const handleQuickAdd = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!parsedQuick.cleanTitle.trim() || isPending) return;
+    const submittedRaw = quickInput;
+    const fresh = parseQuickCapture(submittedRaw, timezone, {
+      defaultKind: "task",
+      referenceNow: new Date(),
+    });
+    const titleToCreate = ignoreQuickDate
+      ? fresh.bodyText.trim()
+      : fresh.cleanTitle;
+    const remindAt = ignoreQuickDate ? null : fresh.remindAtUtcMs;
+    if (!titleToCreate || isPending) return;
 
-    const titleToCreate = parsedQuick.cleanTitle;
-    const remindAt = parsedQuick.remindAtUtcMs;
     setQuickInput("");
+    setIgnoreQuickDate(false);
 
     startTransition(async () => {
       const result = await createTaskAction({
@@ -194,7 +207,7 @@ export function TaskListView({
 
       if (!result.ok) {
         toast.error(result.error.message);
-        setQuickInput(quickInput);
+        setQuickInput(submittedRaw);
         return;
       }
 
@@ -519,32 +532,30 @@ export function TaskListView({
           <Input
             name="inlineTaskInput"
             aria-label="Add a task"
-            placeholder='Add a task… try "Pay Umeme bill tomorrow 9am"'
+            placeholder='Add a task… try "Pay Umeme bill halfway of tomorrow" or "mid-June"'
             value={quickInput}
-            onChange={(e) => setQuickInput(e.target.value)}
+            onChange={(e) => {
+              setQuickInput(e.target.value);
+              setIgnoreQuickDate(false);
+            }}
             className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
           />
           <Button
             type="submit"
             size="sm"
-            disabled={!parsedQuick.cleanTitle.trim() || isPending}
+            disabled={!effectiveQuickTitle || isPending}
             className="h-9 px-3 text-xs md:h-7 md:px-2.5"
           >
             Add
           </Button>
         </div>
 
-        {parsedQuick.detectedPhrase && parsedQuick.remindAtUtcMs ? (
-          <div className="flex items-center justify-between border-t border-border/60 px-1 pt-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/10 px-1.5 py-0.5 text-reminder">
-              <Bell className="size-2.5" />
-              Detected: &ldquo;{parsedQuick.detectedPhrase}&rdquo;
-            </span>
-            <span className="mono-tabular text-reminder">
-              {formatShortTimestamp(parsedQuick.remindAtUtcMs, timezone)}
-            </span>
-          </div>
-        ) : null}
+        <CaptureParsePreview
+          parsed={parsedQuick}
+          timezone={timezone}
+          ignoreDetected={ignoreQuickDate}
+          onToggleIgnore={() => setIgnoreQuickDate((prev) => !prev)}
+        />
       </form>
 
       {groups.length === 0 ? (
@@ -1037,6 +1048,7 @@ export function NoteListView({
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [newNoteTitle, setNewNoteTitle] = useState("");
+  const [ignoreNoteDate, setIgnoreNoteDate] = useState(false);
   const [isPending, startTransition] = useTransition();
   const deepLinkHandledRef = useRef<string | null>(null);
 
@@ -1092,20 +1104,40 @@ export function NoteListView({
   const pinned = filtered.filter((n) => n.note.isPinned);
   const unpinned = filtered.filter((n) => !n.note.isPinned);
 
+  const parsedNewNote = useMemo(
+    () =>
+      parseQuickCapture(newNoteTitle, timezone, {
+        defaultKind: "note",
+      }),
+    [newNoteTitle, timezone]
+  );
+
+  const effectiveNoteTitle = ignoreNoteDate
+    ? parsedNewNote.bodyText.trim()
+    : parsedNewNote.cleanTitle;
+
   const handleQuickNote = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const raw = newNoteTitle.trim();
     if (!raw || isPending) return;
 
-    const parsed = parseQuickCapture(raw, timezone, { defaultKind: "note" });
+    const fresh = parseQuickCapture(raw, timezone, {
+      defaultKind: "note",
+      referenceNow: new Date(),
+    });
+    const titleToCreate = ignoreNoteDate
+      ? fresh.bodyText.trim() || raw
+      : fresh.cleanTitle || raw;
+    const remindAt = ignoreNoteDate ? null : fresh.remindAtUtcMs;
     setNewNoteTitle("");
+    setIgnoreNoteDate(false);
 
     startTransition(async () => {
       const result = await createNoteAction({
-        title: parsed.cleanTitle || raw,
+        title: titleToCreate,
         content: "",
         tags: activeTag ? [activeTag] : [],
-        remindAt: parsed.remindAtUtcMs,
+        remindAt,
       });
 
       if (!result.ok) {
@@ -1215,28 +1247,39 @@ export function NoteListView({
   return (
     <div className="space-y-4">
       {/* Quick Note Capture + Search */}
-      <div className="grid gap-2 sm:grid-cols-[1fr_220px]">
+      <div className="grid items-start gap-2 sm:grid-cols-[1fr_220px]">
         <form
           onSubmit={handleQuickNote}
-          className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1"
+          className="space-y-1.5 rounded-md border border-border bg-card px-2 py-1.5"
         >
-          <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-          <Input
-            name="quickNoteTitle"
-            aria-label="New note title"
-            placeholder="New note title (add a date/time to attach a reminder)…"
-            value={newNoteTitle}
-            onChange={(e) => setNewNoteTitle(e.target.value)}
-            className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+          <div className="flex items-center gap-1.5">
+            <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+            <Input
+              name="quickNoteTitle"
+              aria-label="New note title"
+              placeholder='New note title (try "Fiber PIN mid-June" to set a reminder)…'
+              value={newNoteTitle}
+              onChange={(e) => {
+                setNewNoteTitle(e.target.value);
+                setIgnoreNoteDate(false);
+              }}
+              className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!effectiveNoteTitle || isPending}
+              className="h-9 px-3 text-xs md:h-7 md:px-2.5"
+            >
+              New note
+            </Button>
+          </div>
+          <CaptureParsePreview
+            parsed={parsedNewNote}
+            timezone={timezone}
+            ignoreDetected={ignoreNoteDate}
+            onToggleIgnore={() => setIgnoreNoteDate((prev) => !prev)}
           />
-          <Button
-            type="submit"
-            size="sm"
-            disabled={!newNoteTitle.trim() || isPending}
-            className="h-9 px-3 text-xs md:h-7 md:px-2.5"
-          >
-            New note
-          </Button>
         </form>
 
         <div className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1">

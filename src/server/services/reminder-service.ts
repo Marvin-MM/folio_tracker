@@ -29,8 +29,20 @@ import { isValidIanaTimezone } from "./user-preferences-service";
 
 export const REMINDER_HORIZON_DAYS = 14;
 export const REMINDER_HORIZON_MS = REMINDER_HORIZON_DAYS * 24 * 60 * 60 * 1000;
+export const REMINDER_PAST_TOLERANCE_MS = 60_000;
 export const DEFAULT_SWEEPER_BATCH_SIZE = 200;
 export const DEFAULT_OUTBOX_MIN_AGE_MS = 60_000;
+
+function assertValidFutureReminderTime(remindAt: number, nowMs: number): void {
+  if (!Number.isFinite(remindAt) || remindAt <= 0) {
+    throw new ValidationError("Reminder time must be a valid UTC timestamp.");
+  }
+  if (remindAt < nowMs - REMINDER_PAST_TOLERANCE_MS) {
+    throw new ValidationError(
+      "Reminder time must be in the future. Choose an upcoming date and time."
+    );
+  }
+}
 
 export function computeReminderHorizonStatus(
   remindAtUtcMs: number,
@@ -201,15 +213,14 @@ export class ReminderService {
     userId: string,
     input: AttachReminderInput
   ): Promise<{ reminder: ReminderRecord; shouldDispatch: boolean }> {
-    if (!Number.isFinite(input.remindAt) || input.remindAt <= 0) {
-      throw new ValidationError("Reminder time must be a valid UTC timestamp.");
-    }
+    const nowMs = this.now();
+    assertValidFutureReminderTime(input.remindAt, nowMs);
     const target = normalizeTarget(input);
     const timezone = isValidIanaTimezone(input.timezone)
       ? input.timezone
       : "UTC";
 
-    const status = computeReminderHorizonStatus(input.remindAt, this.now());
+    const status = computeReminderHorizonStatus(input.remindAt, nowMs);
     const reminder = await this.reminders.create(
       {
         userId,
@@ -236,9 +247,7 @@ export class ReminderService {
     userId: string,
     input: AttachReminderInput
   ): Promise<ReminderRecord> {
-    if (!Number.isFinite(input.remindAt) || input.remindAt <= 0) {
-      throw new ValidationError("Reminder time must be a valid UTC timestamp.");
-    }
+    assertValidFutureReminderTime(input.remindAt, this.now());
 
     const target = normalizeTarget(input);
     const result = await withDbRetry(() =>
@@ -268,9 +277,7 @@ export class ReminderService {
     reminderId: string,
     input: RescheduleReminderInput
   ): Promise<ReminderRecord> {
-    if (!Number.isFinite(input.remindAt) || input.remindAt <= 0) {
-      throw new ValidationError("Reminder time must be a valid UTC timestamp.");
-    }
+    assertValidFutureReminderTime(input.remindAt, this.now());
     const timezone = isValidIanaTimezone(input.timezone)
       ? input.timezone
       : "UTC";

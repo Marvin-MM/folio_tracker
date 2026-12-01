@@ -4,7 +4,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ConflictError } from "@/server/dal/errors";
+import { ConflictError, ValidationError } from "@/server/dal/errors";
 import { DrizzleNoteRepository } from "@/server/dal/note-repository";
 import { DrizzleReminderRepository } from "@/server/dal/reminder-repository";
 import { DrizzleTaskRepository } from "@/server/dal/task-repository";
@@ -212,5 +212,50 @@ describe("ReminderService — 14-day hybrid horizon, outbox dispatch & optimisti
       2
     );
     expect(duplicateClaim).toBeNull();
+  });
+
+  it("rejects past reminder timestamps on attach and reschedule while tolerating brief clock skew", async () => {
+    const fixedNow = Date.UTC(2026, 11, 1, 10, 0, 0);
+    const bus = new InMemoryEventBus();
+    const remSvc = new ReminderService({
+      database: conn.db,
+      eventBus: bus,
+      now: () => fixedNow,
+    });
+
+    // 1 year in the past is rejected
+    await expect(
+      remSvc.attachReminder(userId, {
+        taskId,
+        remindAt: fixedNow - 365 * DAY_MS,
+        timezone: "UTC",
+      })
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    // 5 minutes in the past is rejected
+    await expect(
+      remSvc.attachReminder(userId, {
+        noteId,
+        remindAt: fixedNow - 5 * 60 * 1000,
+        timezone: "UTC",
+      })
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    // Within 60s skew tolerance succeeds
+    const nearNow = await remSvc.attachReminder(userId, {
+      taskId,
+      remindAt: fixedNow - 15_000,
+      timezone: "UTC",
+    });
+    expect(nearNow.status).toBe("scheduled");
+
+    // Rescheduling an existing reminder into the past is rejected
+    await expect(
+      remSvc.rescheduleReminder(userId, nearNow.id, {
+        remindAt: fixedNow - DAY_MS,
+        timezone: "UTC",
+        expectedVersion: nearNow.version,
+      })
+    ).rejects.toBeInstanceOf(ValidationError);
   });
 });
