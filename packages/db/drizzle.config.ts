@@ -1,22 +1,11 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { defineConfig } from "drizzle-kit";
+import { loadMonorepoEnv, resolveMonorepoDatabaseUrl } from "./src/env";
 
-const envCandidates = [
-  path.resolve(".env.local"),
-  path.resolve(".env"),
-  path.resolve("../../.env.local"),
-  path.resolve("../../.env"),
-];
+loadMonorepoEnv();
 
-for (const candidate of envCandidates) {
-  if (existsSync(candidate)) {
-    process.loadEnvFile(candidate);
-    break;
-  }
-}
-
-const configuredUrl = process.env.TURSO_DATABASE_URL || "file:../../local.db";
+const configuredUrl = resolveMonorepoDatabaseUrl(
+  process.env.TURSO_DATABASE_URL || "file:local.db"
+);
 const url = configuredUrl.startsWith("file:")
   ? process.env.TURSO_SYNC_URL?.trim() || configuredUrl
   : configuredUrl;

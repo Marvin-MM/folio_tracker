@@ -17,6 +17,7 @@ coverage/
 .env
 .env.*
 !.env.example
+!.env.*.example
 
 # Local SQLite / libSQL databases
 local.db

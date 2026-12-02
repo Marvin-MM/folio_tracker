@@ -8,6 +8,7 @@ import {
   type TransactionMode,
 } from "@libsql/client";
 import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
+import { resolveMonorepoDatabaseUrl } from "./env";
 import { withDbRetry } from "./retry";
 import * as schema from "./schema";
 
@@ -231,7 +232,14 @@ function createLocalFileConnection(url: string): DbConnection {
 
 export function createDbConnection(options: DbClientOptions = {}): DbConnection {
   const environment = options.url === undefined ? process.env : undefined;
-  const url = options.url ?? environment?.TURSO_DATABASE_URL ?? "file:local.db";
+  const isTestEnv =
+    environment?.VITEST === "true" || environment?.NODE_ENV === "test";
+  const rawUrl =
+    options.url ??
+    environment?.TURSO_DATABASE_URL ??
+    (isTestEnv ? "file::memory:" : "file:local.db");
+  const url =
+    options.url !== undefined ? rawUrl : resolveMonorepoDatabaseUrl(rawUrl);
   const authToken = options.authToken ?? (environment?.TURSO_AUTH_TOKEN || undefined);
   const syncUrl = options.syncUrl ?? environment?.TURSO_SYNC_URL?.trim();
   // A replica may lag a revocation. All app reads and writes use the authority.

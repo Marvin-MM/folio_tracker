@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./bootstrap-env": "./src/bootstrap-env.ts",
     "./client": "./src/client.ts",
+    "./env": "./src/env.ts",
     "./migrations": "./src/migrations.ts",
     "./retry": "./src/retry.ts",
     "./schema": "./src/schema/index.ts",

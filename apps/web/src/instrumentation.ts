@@ -5,6 +5,8 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { loadMonorepoEnv } = await import("@repo/db/env");
+    loadMonorepoEnv();
     const { dbConnection } = await import("@repo/db");
     await dbConnection.pragmasReady;
     await import("@/server/dal/public-operations-cache");

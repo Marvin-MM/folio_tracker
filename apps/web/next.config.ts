@@ -1,5 +1,32 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { NextConfig } from "next";
+
+/**
+ * Load shared monorepo root `.env*` files as a fallback behind pre-existing
+ * `process.env` (Vercel / CI / shell) and app-local `apps/web/.env*` files.
+ * Keeps a single root `.env.local` for local dev without duplicating secrets.
+ */
+function loadMonorepoRootEnv(): void {
+  if (typeof process.loadEnvFile !== "function") return;
+  const nodeEnv = process.env.NODE_ENV ?? "development";
+  if (nodeEnv === "test" || process.env.VITEST === "true") return;
+
+  const repoRoot = path.join(__dirname, "../..");
+  for (const fileName of [
+    `.env.${nodeEnv}.local`,
+    ".env.local",
+    `.env.${nodeEnv}`,
+    ".env",
+  ]) {
+    const candidate = path.join(repoRoot, fileName);
+    if (existsSync(candidate)) {
+      process.loadEnvFile(candidate);
+    }
+  }
+}
+
+loadMonorepoRootEnv();
 
 const isProd = process.env.NODE_ENV === "production";
 

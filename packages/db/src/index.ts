@@ -10,6 +10,12 @@ export {
   type DbExecutor,
 } from "./client";
 export {
+  findMonorepoRoot,
+  loadMonorepoEnv,
+  resolveMonorepoDatabaseUrl,
+  type LoadMonorepoEnvOptions,
+} from "./env";
+export {
   isTransientSqliteBusyError,
   withDbRetry,
   type DbRetryOptions,

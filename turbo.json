@@ -38,6 +38,12 @@
     "SEARXNG_BASE_URL",
     "AGENT_WARMUP_EMBEDDINGS"
   ],
+  "globalPassThroughEnv": [
+    "GROQ_API_KEY",
+    "NVIDIA_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -45,6 +51,17 @@
     },
     "web#build": {
       "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.env",
+        "$TURBO_ROOT$/.env.local",
+        "$TURBO_ROOT$/.env.production",
+        "$TURBO_ROOT$/.env.production.local",
+        ".env",
+        ".env.local",
+        ".env.production",
+        ".env.production.local"
+      ],
       "outputs": [".next/**", "!.next/cache/**"]
     },
     "agent-api#build": {

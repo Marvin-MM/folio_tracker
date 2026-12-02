@@ -1,0 +1,36 @@
+# Version control & editor metadata
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+docs/AUDIT.md
+
+# Local secrets & environment files (NEVER send to Docker daemon)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Dependencies & build artifacts (rebuilt cleanly inside multi-stage Dockerfile)
+node_modules
+**/node_modules
+.turbo
+**/.turbo
+.next
+**/.next
+dist
+**/dist
+out
+build
+coverage
+*.tsbuildinfo
+
+# Local SQLite databases, backups, keys & logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.backups
+*.pem
+*.log
