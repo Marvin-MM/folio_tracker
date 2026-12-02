@@ -1,3 +1,4 @@
+export { AgentButton, type AgentButtonProps, type AgentButtonVariant } from "./agent-button";
 export { AgentCheckbox, type AgentCheckboxProps } from "./agent-checkbox";
 export {
   AgentCombobox,

@@ -1,6 +1,7 @@
 "use client";
 
 import { formatInTimeZone } from "date-fns-tz";
+import { useRegisterPageMetadata } from "@/components/agent/page-context-provider";
 import { TodayHabitsStrip } from "@/components/habits/today-habits-strip";
 import { ViewHeader } from "@/components/workspace/view-header";
 import { TaskListView } from "@/components/workspace/workspace-lists";
@@ -47,6 +48,22 @@ export function TodayWorkspaceClient({
     isFeatureEnabled("dayPage") && data.habitsStrip
       ? `/app/day/${data.habitsStrip.todayDateKey}`
       : undefined;
+
+  const overdueTasksCount = data.items.filter(
+    (entry) =>
+      entry.task.status !== "done" &&
+      entry.task.dueAt !== null &&
+      entry.task.dueAt < data.referenceUtcMs
+  ).length;
+  const unloggedHabitsTodayCount = data.habitsStrip
+    ? data.habitsStrip.items.filter((item) => item.log === null).length
+    : 0;
+
+  useRegisterPageMetadata({
+    dateKey: data.habitsStrip?.todayDateKey ?? null,
+    overdueTasksCount,
+    unloggedHabitsTodayCount,
+  });
 
   return (
     <div className="flex flex-1 flex-col">

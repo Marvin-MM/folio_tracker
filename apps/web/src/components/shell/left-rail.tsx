@@ -18,6 +18,7 @@ import {
   Repeat2,
   Settings,
   Shield,
+  Sparkles,
   Users,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
@@ -48,6 +49,7 @@ import {
 import { APP_NAME } from "@/lib/constants";
 import { getCurrentYearMonthForTimezone } from "@/lib/query/clock";
 import { cn } from "@/lib/utils";
+import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
 import type {
   SidebarProjectItem,
   SidebarSummary,
@@ -285,48 +287,90 @@ export function LeftRail({
           ) : null}
         </div>
 
-        {/* Quick Capture Trigger */}
-        <div className="px-2 pt-2">
+        {/* Quick Capture & Folio Assistant Triggers */}
+        <div className="space-y-1.5 px-2 pt-2">
           {collapsed ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => {
-                    onNavigate?.();
-                    openQuickCapture();
-                  }}
-                  aria-label="Quick capture"
-                  className="mira-icon-btn mx-auto flex border-border bg-background text-foreground"
-                >
-                  <Plus className="size-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="right" className="text-xs">
-                Quick capture (⌘K)
-              </TooltipContent>
-            </Tooltip>
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => {
+                      onNavigate?.();
+                      openQuickCapture();
+                    }}
+                    aria-label="Quick capture"
+                    className="mira-icon-btn mx-auto flex border-border bg-background text-foreground"
+                  >
+                    <Plus className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right" className="text-xs">
+                  Quick capture (⌘K)
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => {
+                      onNavigate?.();
+                      useWorkspaceUIStore.getState().toggleAssistantDrawer();
+                    }}
+                    aria-label="Toggle Folio Assistant"
+                    className="mira-icon-btn mx-auto flex border-border bg-background text-foreground"
+                  >
+                    <Sparkles className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right" className="text-xs">
+                  Folio Assistant (⌘J)
+                </TooltipContent>
+              </Tooltip>
+            </>
           ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onNavigate?.();
-                openQuickCapture();
-              }}
-              className="mira-row w-full justify-between border-border bg-background px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-            >
-              <span className="inline-flex items-center gap-1.5 text-foreground">
-                <Plus className="size-3.5" />
-                Quick capture
-              </span>
-              <kbd className="mono-tabular rounded border border-border bg-card px-1 py-0.5 text-[10px] text-muted-foreground">
-                ⌘K
-              </kbd>
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onNavigate?.();
+                  openQuickCapture();
+                }}
+                className="mira-row w-full justify-between border-border bg-background px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <Plus className="size-3.5" />
+                  Quick capture
+                </span>
+                <kbd className="mono-tabular rounded border border-border bg-card px-1 py-0.5 text-[10px] text-muted-foreground">
+                  ⌘K
+                </kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onNavigate?.();
+                  useWorkspaceUIStore.getState().toggleAssistantDrawer();
+                }}
+                className="mira-row w-full justify-between border-border bg-background px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <Sparkles className="size-3.5" />
+                  Assistant
+                </span>
+                <kbd className="mono-tabular rounded border border-border bg-card px-1 py-0.5 text-[10px] text-muted-foreground">
+                  ⌘J
+                </kbd>
+              </Button>
+            </>
           )}
         </div>
 

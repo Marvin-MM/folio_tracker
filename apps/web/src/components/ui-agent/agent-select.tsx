@@ -26,6 +26,7 @@ export type AgentSelectProps = Omit<
   "items" | "children" | "multiple" | "value" | "defaultValue" | "onValueChange"
 > & {
   label?: string;
+  hideLabel?: boolean;
   options: readonly AgentSelectOption[];
   placeholder?: string;
   value?: string | null;
@@ -41,6 +42,7 @@ export type AgentSelectProps = Omit<
 
 export function AgentSelect({
   label,
+  hideLabel = false,
   options,
   placeholder = "Select an option",
   triggerClassName,
@@ -49,7 +51,7 @@ export function AgentSelect({
   ...props
 }: AgentSelectProps) {
   return (
-    <div className={cn("flex flex-col gap-1", className)}>
+    <div className={cn("relative flex flex-col gap-1", className)}>
       <Select
         {...props}
         items={options.map((o) => ({
@@ -60,7 +62,13 @@ export function AgentSelect({
         placeholder={placeholder}
       >
         {label ? (
-          <SelectLabel className="text-xs font-medium text-foreground">
+          <SelectLabel
+            className={
+              hideLabel
+                ? "sr-only"
+                : "text-xs font-medium text-foreground"
+            }
+          >
             {label}
           </SelectLabel>
         ) : null}

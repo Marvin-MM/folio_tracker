@@ -8,6 +8,7 @@ import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { deleteAccountAction } from "@/actions/account";
 import { updateUserPreferencesAction } from "@/actions/user-preferences";
+import { AgentSwitch } from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +39,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
+import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
 import {
   hardNavigateAfterSignOut,
   performSecureSignOut,
@@ -76,6 +78,8 @@ export function SettingsPanel({
   const [isPending, startTransition] = useTransition();
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const webMcpEnabled = useWorkspaceUIStore((s) => s.webMcpEnabled);
+  const setWebMcpEnabled = useWorkspaceUIStore((s) => s.setWebMcpEnabled);
   const [confirmEmail, setConfirmEmail] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, startDeleteTransition] = useTransition();
@@ -395,6 +399,37 @@ export function SettingsPanel({
               </Badge>
             ))
           )}
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card shadow-none">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm font-semibold">
+            Browser Agent Integration (WebMCP)
+          </CardTitle>
+          <CardDescription className="text-xs text-muted-foreground">
+            Optionally expose Folio&apos;s sanitized UI controls (
+            <code className="font-mono">ui_snapshot</code>,{" "}
+            <code className="font-mono">ui_query</code>,{" "}
+            <code className="font-mono">ui_act</code>) to compatible browser
+            agents via WebMCP. Off by default.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <AgentSwitch
+            label="Enable WebMCP Browser Tools"
+            description="Every button press and sensitive action still requires explicit confirmation. Hidden sections and secret inputs stay protected."
+            checked={webMcpEnabled}
+            onCheckedChange={(checked) => {
+              setWebMcpEnabled(checked);
+              toast.success(
+                checked
+                  ? "WebMCP browser tools enabled (confirmation required for actions)."
+                  : "WebMCP browser tools disabled and unregistered."
+              );
+            }}
+            className="bg-background"
+          />
         </CardContent>
       </Card>
 

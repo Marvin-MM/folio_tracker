@@ -2,9 +2,11 @@ import {
   APICallError,
   createUIMessageStream,
   generateText,
+  stepCountIs,
   streamText,
   tool,
   type LanguageModel,
+  type ModelMessage,
   type ToolSet,
   type UIMessageChunk,
 } from "ai";
@@ -212,15 +214,89 @@ export class SmartModelRouter implements LlmGatewayPort {
           try {
             const languageModel = await this.resolveModel(candidate);
             let streamError: unknown = null;
+            let capturedInputTokens = 0;
+            let capturedOutputTokens = 0;
+            const textPartsById = new Map<string, string>();
+            const toolPartsByCallId = new Map<
+              string,
+              Record<string, unknown>
+            >();
+            const orderedPartRefs: Array<
+              { kind: "text"; id: string } | { kind: "tool"; id: string }
+            > = [];
+
+            const trackChunk = (chunk: UIMessageChunk) => {
+              const raw = chunk as Record<string, unknown>;
+              if (chunk.type === "text-delta") {
+                const id = String(raw.id ?? "text-0");
+                if (!textPartsById.has(id)) {
+                  textPartsById.set(id, "");
+                  orderedPartRefs.push({ kind: "text", id });
+                }
+                textPartsById.set(
+                  id,
+                  (textPartsById.get(id) ?? "") + String(raw.delta ?? "")
+                );
+              } else if (chunk.type === "tool-input-available") {
+                const callId = String(raw.toolCallId ?? "");
+                const toolName = String(raw.toolName ?? "");
+                if (callId && toolName) {
+                  if (!toolPartsByCallId.has(callId)) {
+                    orderedPartRefs.push({ kind: "tool", id: callId });
+                  }
+                  toolPartsByCallId.set(callId, {
+                    type: `tool-${toolName}`,
+                    toolCallId: callId,
+                    state: "input-available",
+                    input: raw.input,
+                  });
+                }
+              } else if (chunk.type === "tool-output-available") {
+                const callId = String(raw.toolCallId ?? "");
+                const existing = toolPartsByCallId.get(callId);
+                if (existing) {
+                  toolPartsByCallId.set(callId, {
+                    ...existing,
+                    state: "output-available",
+                    output: raw.output,
+                  });
+                }
+              }
+            };
+
+            const buildCollectedParts = (): Record<string, unknown>[] => {
+              const parts: Record<string, unknown>[] = [];
+              for (const ref of orderedPartRefs) {
+                if (ref.kind === "text") {
+                  const text = textPartsById.get(ref.id) ?? "";
+                  if (text.length > 0) {
+                    parts.push({ type: "text", text });
+                  }
+                } else {
+                  const toolPart = toolPartsByCallId.get(ref.id);
+                  if (toolPart) {
+                    parts.push(toolPart);
+                  }
+                }
+              }
+              return parts;
+            };
+
+            const resolvedMessages: ModelMessage[] = request.modelMessages
+              ? (request.modelMessages as ModelMessage[])
+              : (request.messages ?? []).map((m) => ({
+                  role: m.role,
+                  content: m.content,
+                }));
 
             const result = streamText({
               model: languageModel,
               instructions: request.instructions,
-              messages: request.messages.map((m) => ({
-                role: m.role,
-                content: m.content,
-              })),
+              messages: resolvedMessages,
               tools: request.tools as ToolSet | undefined,
+              ...(request.maxSteps && request.maxSteps > 1
+                ? { stopWhen: stepCountIs(request.maxSteps) }
+                : {}),
               maxOutputTokens:
                 request.maxOutputTokens ?? candidate.model.maxOutputTokens,
               temperature: request.temperature,
@@ -230,14 +306,17 @@ export class SmartModelRouter implements LlmGatewayPort {
                 streamError = error;
               },
               onEnd: async (event) => {
-                if (!request.onUsage) return;
                 const usage = event.totalUsage;
-                await request.onUsage({
-                  providerSlug: candidate.provider.slug,
-                  modelId: candidate.model.modelId,
-                  inputTokens: usage?.inputTokens ?? 0,
-                  outputTokens: usage?.outputTokens ?? 0,
-                });
+                capturedInputTokens = usage?.inputTokens ?? 0;
+                capturedOutputTokens = usage?.outputTokens ?? 0;
+                if (request.onUsage) {
+                  await request.onUsage({
+                    providerSlug: candidate.provider.slug,
+                    modelId: candidate.model.modelId,
+                    inputTokens: capturedInputTokens,
+                    outputTokens: capturedOutputTokens,
+                  });
+                }
               },
             });
 
@@ -260,6 +339,7 @@ export class SmartModelRouter implements LlmGatewayPort {
                   throw streamError;
                 }
                 for (const buffered of preVisibleBuffer) {
+                  trackChunk(buffered);
                   writer.write(buffered);
                 }
                 break;
@@ -272,16 +352,30 @@ export class SmartModelRouter implements LlmGatewayPort {
                 if (isUserVisibleChunk(value)) {
                   emittedVisibleChunk = true;
                   for (const buffered of preVisibleBuffer) {
+                    trackChunk(buffered);
                     writer.write(buffered);
                   }
                   preVisibleBuffer.length = 0;
+                  trackChunk(value);
                   writer.write(value);
                 } else {
                   preVisibleBuffer.push(value);
                 }
               } else {
+                trackChunk(value);
                 writer.write(value);
               }
+            }
+
+            if (request.onFinish) {
+              await request.onFinish({
+                providerSlug: candidate.provider.slug,
+                modelId: candidate.model.modelId,
+                inputTokens: capturedInputTokens,
+                outputTokens: capturedOutputTokens,
+                aborted: Boolean(request.abortSignal?.aborted),
+                parts: buildCollectedParts(),
+              });
             }
 
             return;
@@ -291,6 +385,20 @@ export class SmartModelRouter implements LlmGatewayPort {
             }
 
             if (request.abortSignal?.aborted) {
+              if (request.onFinish) {
+                try {
+                  await request.onFinish({
+                    providerSlug: candidate.provider.slug,
+                    modelId: candidate.model.modelId,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    aborted: true,
+                    parts: [],
+                  });
+                } catch {
+                  // Ignore persistence errors during request cancellation
+                }
+              }
               return;
             }
 
@@ -523,7 +631,7 @@ export class SmartModelRouter implements LlmGatewayPort {
               }),
             },
             toolChoice: { type: "tool", toolName: "ui_act" },
-            maxOutputTokens: 128,
+            maxOutputTokens: 512,
             temperature: 0,
             maxRetries: 0,
             abortSignal: probeSignal,

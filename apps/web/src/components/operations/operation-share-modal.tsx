@@ -487,6 +487,7 @@ export function OperationShareModal({
                   type="button"
                   size="sm"
                   disabled={!ackWarningsChecked || isPending}
+                  data-agent-confirm={`Publish this operation as ${pendingTargetVisibility}?`}
                   onClick={() =>
                     applyVisibility(pendingTargetVisibility, {
                       acknowledgeWarnings: true,
@@ -875,6 +876,7 @@ export function OperationShareModal({
                             size="sm"
                             variant="ghost"
                             disabled={isPending}
+                            data-agent-confirm={`Revoke collaborator access for ${member.name}?`}
                             onClick={() => handleRevokeMember(member.userId)}
                             aria-label={`Revoke ${member.name}`}
                             className="h-7 px-2 text-muted-foreground hover:text-overdue"
@@ -912,6 +914,7 @@ export function OperationShareModal({
                           size="sm"
                           variant="ghost"
                           disabled={isPending}
+                          data-agent-confirm={`Revoke invitation to ${inv.targetEmail}?`}
                           onClick={() => handleRevokeInvite(inv.id)}
                           className="h-7 px-2 text-[11px] text-muted-foreground hover:text-overdue"
                         >

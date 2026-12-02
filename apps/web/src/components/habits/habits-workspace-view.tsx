@@ -24,6 +24,7 @@ import {
   LockOpen,
   Plus,
   Repeat2,
+  Search,
   Settings2,
   TrendingUp,
   Upload,
@@ -36,6 +37,12 @@ import {
   logHabitDayAction,
   setHabitMissReasonAction,
 } from "@/actions/habits";
+import { useRegisterPageMetadata } from "@/components/agent/page-context-provider";
+import {
+  AgentInput,
+  AgentSelect,
+  AgentTabs,
+} from "@/components/ui-agent";
 import { isFeatureEnabled } from "@/config/features";
 import { HabitsMatrix } from "@/components/habits/habits-matrix";
 import { SavedViewsControl } from "@/components/habits/saved-views-control";
@@ -225,6 +232,7 @@ export function HabitsWorkspaceView({
     (s) => s.setHabitsScoringMode
   );
   const [modeTouched, setModeTouched] = useState(false);
+  const [habitSearchQuery, setHabitSearchQuery] = useState("");
   const savedViewsEnabled = isFeatureEnabled("savedViews");
   const missReasonEnabled = isFeatureEnabled("missReasonPrompt");
   const dayPageEnabled = isFeatureEnabled("dayPage");
@@ -372,16 +380,51 @@ export function HabitsWorkspaceView({
     workspace.todayDateKey,
   ]);
 
-  const matrixHabits = useMemo(
-    () =>
-      activeView
-        ? filterHabitsForView(workspace.habits, activeView, savedViewContext)
-        : workspace.habits,
-    [activeView, savedViewContext, workspace.habits]
-  );
+  const matrixHabits = useMemo(() => {
+    const viewFiltered = activeView
+      ? filterHabitsForView(workspace.habits, activeView, savedViewContext)
+      : workspace.habits;
+    const trimmedQuery = habitSearchQuery.trim().toLowerCase();
+    if (!trimmedQuery) {
+      return viewFiltered;
+    }
+    return viewFiltered.filter(
+      (habit) =>
+        habit.title.toLowerCase().includes(trimmedQuery) ||
+        (habit.description?.toLowerCase().includes(trimmedQuery) ?? false)
+    );
+  }, [activeView, habitSearchQuery, savedViewContext, workspace.habits]);
 
   const currentMonth = workspace.todayDateKey.slice(0, 7);
   const isAtCurrentMonth = workspace.yearMonth >= currentMonth;
+
+  const monthSelectOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const months: string[] = [];
+    for (let offset = 0; offset < 12; offset += 1) {
+      const ym = shiftYearMonth(currentMonth, -offset);
+      if (!seen.has(ym)) {
+        seen.add(ym);
+        months.push(ym);
+      }
+    }
+    if (!seen.has(workspace.yearMonth)) {
+      months.push(workspace.yearMonth);
+    }
+    months.sort((a, b) => b.localeCompare(a));
+    return months.map((ym) => {
+      const [yearStr, monthStr] = ym.split("-");
+      const labelDate = new Date(
+        Date.UTC(Number(yearStr), Number(monthStr) - 1, 15)
+      );
+      const label = new Intl.DateTimeFormat("en-US", {
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      }).format(labelDate);
+      return { value: ym, label };
+    });
+  }, [currentMonth, workspace.yearMonth]);
 
   const navigateMonth = (nextMonth: string) => {
     // Future months cannot be tracked until they begin
@@ -578,6 +621,19 @@ export function HabitsWorkspaceView({
     (h) => h.completionRate !== null
   ).length;
 
+  useRegisterPageMetadata({
+    dateKey: workspace.todayDateKey,
+    yearMonth: workspace.yearMonth,
+    selectedTab: activeScoringMode,
+    habitsMonthEmpty: workspace.habits.length === 0,
+    previousMonthLabel: workspace.previousRosterSource?.monthLabel ?? null,
+    previousMonthYearMonth: workspace.previousRosterSource?.yearMonth ?? null,
+    previousMonthHabitCount: workspace.previousRosterSource?.habitIds.length ?? 0,
+    onQuickImportPreviousMonth: workspace.previousRosterSource
+      ? handleCarryOverPreviousMonth
+      : null,
+  });
+
   return (
     <div className="min-w-0 space-y-4">
       {createOpen ? (
@@ -638,7 +694,7 @@ export function HabitsWorkspaceView({
       {/* Toolbar: Month Switcher, Scoring Mode Toggle, Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Month Switcher */}
+          {/* Month Switcher (UI SDK AgentSelect + prev/next chevrons) */}
           <div className="inline-flex items-center rounded-md border border-border bg-card">
             <Button
               type="button"
@@ -658,14 +714,21 @@ export function HabitsWorkspaceView({
             >
               <ChevronLeft className="size-3.5" />
             </Button>
-            <span
-              className={cn(
-                "mono-tabular min-w-[126px] px-2 text-center text-xs font-semibold text-foreground transition-opacity",
+            <AgentSelect
+              label="Habit Month"
+              hideLabel
+              value={workspace.yearMonth}
+              options={monthSelectOptions}
+              onValueChange={(nextMonth) => {
+                if (nextMonth && nextMonth !== workspace.yearMonth) {
+                  navigateMonth(nextMonth);
+                }
+              }}
+              triggerClassName={cn(
+                "mono-tabular min-w-[138px] justify-center border-0 bg-transparent px-2 text-xs font-semibold shadow-none hover:bg-muted/40",
                 isSwitchingMonth && "opacity-50"
               )}
-            >
-              {analytics.calendar.monthLabel}
-            </span>
+            />
             <Button
               type="button"
               variant="ghost"
@@ -715,39 +778,35 @@ export function HabitsWorkspaceView({
             </Button>
           ) : null}
 
-          {/* Elapsed-to-Date vs Full Month Scoring Toggle (0ms pure client recomputation) */}
-          <div
-            role="group"
-            aria-label="Scoring denominator mode"
-            className="inline-flex rounded-md border border-border bg-card p-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => handleSelectScoringMode("elapsed")}
-              aria-pressed={activeScoringMode === "elapsed"}
-              className={cn(
-                "min-h-9 rounded px-2.5 text-xs font-medium transition-colors md:min-h-6",
-                activeScoringMode === "elapsed"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              Elapsed-to-Date
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectScoringMode("full_month")}
-              aria-pressed={activeScoringMode === "full_month"}
-              className={cn(
-                "min-h-9 rounded px-2.5 text-xs font-medium transition-colors md:min-h-6",
-                activeScoringMode === "full_month"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              Full Month
-            </button>
-          </div>
+          {/* Elapsed-to-Date vs Full Month Scoring Mode (UI SDK AgentTabs, 0ms recomputation) */}
+          <AgentTabs
+            ariaLabel="Scoring Mode"
+            value={activeScoringMode}
+            onValueChange={(next) => {
+              if (next === "elapsed" || next === "full_month") {
+                handleSelectScoringMode(next);
+              }
+            }}
+            listClassName="bg-card"
+            tabClassName="data-selected:bg-primary data-selected:text-primary-foreground"
+            tabs={[
+              { value: "elapsed", label: "Elapsed-to-Date" },
+              { value: "full_month", label: "Full Month" },
+            ]}
+          />
+
+          {/* Search / Filter Habits (UI SDK AgentInput) */}
+          <AgentInput
+            label="Filter Habits"
+            hideLabel
+            clearable
+            leadingIcon={<Search className="size-3.5" />}
+            value={habitSearchQuery}
+            onValueChange={setHabitSearchQuery}
+            placeholder="Filter habits…"
+            wrapperClassName="w-40 sm:w-44"
+            className="bg-card text-xs"
+          />
 
           {savedViewsEnabled && savedViews.length > 0 ? (
             <SavedViewsControl

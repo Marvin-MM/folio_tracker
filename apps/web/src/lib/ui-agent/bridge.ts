@@ -177,9 +177,29 @@ export function createUiAgentBridge(options?: {
       return stageChanges(agent, changes);
     },
     enableWebMcpTools() {
-      // Bridge allow() already gates confirmed & destructive steps; pass through here to avoid double prompts.
+      // External browser agents via WebMCP require mandatory confirmation for ALL
+      // button presses and ALL data-agent-confirm controls.
       return registerTools(agent, {
-        allow: (step) => !step.confirm || Boolean(confirmHandler),
+        allow: (step, { signal }) => {
+          const needsConfirm =
+            step.action === "press" ||
+            Boolean(step.confirm && step.confirm.trim().length > 0);
+          if (!needsConfirm) {
+            return true;
+          }
+          if (signal.aborted || !confirmHandler) {
+            return false;
+          }
+          const prompt =
+            step.confirm?.trim() ||
+            `Allow external browser agent to press "${String(step.args?.[0] ?? step.label ?? step.ref)}"?`;
+          return confirmHandler({
+            title: "Confirm WebMCP browser agent action",
+            description: prompt,
+            step,
+            signal,
+          });
+        },
       });
     },
     stopObserving,

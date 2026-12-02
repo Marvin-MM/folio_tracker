@@ -1,3 +1,4 @@
+import "./bootstrap-env";
 import { and, eq } from "drizzle-orm";
 import { db, dbConnection, type AppDatabase } from "./index";
 import {
@@ -26,6 +27,7 @@ interface DefaultModelSeed {
   readonly supportsTools: boolean;
   readonly supportsStructuredOutput: boolean;
   readonly logsPromptsForTraining: boolean;
+  readonly isEnabled?: boolean;
 }
 
 interface DefaultRoutingRuleSeed {
@@ -35,6 +37,7 @@ interface DefaultRoutingRuleSeed {
   readonly priority: number;
   readonly maxEstimatedInputTokens: number | null;
   readonly allowPromptLoggingModels: boolean;
+  readonly isEnabled?: boolean;
 }
 
 export const DEFAULT_AI_PROVIDERS: readonly DefaultProviderSeed[] = [
@@ -111,8 +114,8 @@ export const DEFAULT_AI_MODELS: readonly DefaultModelSeed[] = [
   },
   {
     providerSlug: "nvidia_nim",
-    modelId: "meta/llama-3.3-70b-instruct",
-    displayName: "Llama 3.3 70B Instruct (NIM)",
+    modelId: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    displayName: "Nemotron 3.5 Lightning 30B (NIM)",
     contextWindow: 131_072,
     maxOutputTokens: 8_192,
     effectiveTpmCap: 60_000,
@@ -122,8 +125,8 @@ export const DEFAULT_AI_MODELS: readonly DefaultModelSeed[] = [
   },
   {
     providerSlug: "nvidia_nim",
-    modelId: "qwen/qwen2.5-72b-instruct",
-    displayName: "Qwen 2.5 72B Instruct (NIM)",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b",
+    displayName: "Nemotron 3 Ultra 550B (NIM)",
     contextWindow: 131_072,
     maxOutputTokens: 8_192,
     effectiveTpmCap: 60_000,
@@ -152,6 +155,73 @@ export const DEFAULT_AI_MODELS: readonly DefaultModelSeed[] = [
     supportsTools: true,
     supportsStructuredOutput: false,
     logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3.5-lightning:free",
+    displayName: "Nemotron 3.5 Lightning Free (OpenRouter)",
+    contextWindow: 131_072,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 60_000,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "google/gemma-4-26b-a4b-it:free",
+    displayName: "Gemma 4 26B A4B Free (OpenRouter)",
+    contextWindow: 262_144,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 60_000,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    displayName: "Nemotron 3 Ultra 550B Free (OpenRouter)",
+    contextWindow: 131_072,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 40_000,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "google/gemma-4-31b-it:free",
+    displayName: "Gemma 4 31B Free (OpenRouter)",
+    contextWindow: 262_144,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 40_000,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3.5-super-vl:free",
+    displayName: "Nemotron 3.5 Super VL Free (OpenRouter)",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 40_000,
+    supportsTools: true,
+    supportsStructuredOutput: true,
+    logsPromptsForTraining: true,
+  },
+  {
+    providerSlug: "openrouter",
+    modelId: "baidu/ernie-5.5-flash-preview:free",
+    displayName: "ERNIE 5.5 Flash Preview Free (OpenRouter)",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 8_192,
+    effectiveTpmCap: 40_000,
+    supportsTools: true,
+    supportsStructuredOutput: false,
+    logsPromptsForTraining: true,
+    isEnabled: false,
   },
   {
     providerSlug: "google_gemini",
@@ -206,7 +276,7 @@ export const DEFAULT_AI_ROUTING_RULES: readonly DefaultRoutingRuleSeed[] = [
   {
     taskProfile: "fast_router",
     providerSlug: "nvidia_nim",
-    modelId: "meta/llama-3.3-70b-instruct",
+    modelId: "nvidia/nemotron-3.5-lightning-30b-a3b",
     priority: 40,
     maxEstimatedInputTokens: 48_000,
     allowPromptLoggingModels: false,
@@ -219,30 +289,47 @@ export const DEFAULT_AI_ROUTING_RULES: readonly DefaultRoutingRuleSeed[] = [
     maxEstimatedInputTokens: 80_000,
     allowPromptLoggingModels: false,
   },
+  // Curated OpenRouter :free fallbacks (Option A privacy-first: allowPromptLoggingModels=false until explicitly enabled)
+  {
+    taskProfile: "fast_router",
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3.5-lightning:free",
+    priority: 60,
+    maxEstimatedInputTokens: 64_000,
+    allowPromptLoggingModels: false,
+  },
+  {
+    taskProfile: "fast_router",
+    providerSlug: "openrouter",
+    modelId: "google/gemma-4-26b-a4b-it:free",
+    priority: 70,
+    maxEstimatedInputTokens: 120_000,
+    allowPromptLoggingModels: false,
+  },
 
-  // reasoning_planner: Groq for concise planning, NIM/Gemini for medium-to-large workspaces
+  // reasoning_planner: Groq for concise planning, Gemini/NIM for medium-to-large workspaces
   {
     taskProfile: "reasoning_planner",
     providerSlug: "groq",
-    modelId: "openai/gpt-oss-120b",
+    modelId: "qwen/qwen3.8-27b",
     priority: 10,
     maxEstimatedInputTokens: 2_500,
     allowPromptLoggingModels: false,
   },
   {
     taskProfile: "reasoning_planner",
-    providerSlug: "nvidia_nim",
-    modelId: "meta/llama-3.3-70b-instruct",
+    providerSlug: "google_gemini",
+    modelId: "gemini-2.5-flash",
     priority: 20,
-    maxEstimatedInputTokens: 48_000,
+    maxEstimatedInputTokens: 120_000,
     allowPromptLoggingModels: false,
   },
   {
     taskProfile: "reasoning_planner",
-    providerSlug: "google_gemini",
-    modelId: "gemini-2.5-flash",
+    providerSlug: "nvidia_nim",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b",
     priority: 30,
-    maxEstimatedInputTokens: 120_000,
+    maxEstimatedInputTokens: 48_000,
     allowPromptLoggingModels: false,
   },
   {
@@ -251,6 +338,22 @@ export const DEFAULT_AI_ROUTING_RULES: readonly DefaultRoutingRuleSeed[] = [
     modelId: "openai/gpt-4.1-mini",
     priority: 40,
     maxEstimatedInputTokens: 100_000,
+    allowPromptLoggingModels: false,
+  },
+  {
+    taskProfile: "reasoning_planner",
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    priority: 50,
+    maxEstimatedInputTokens: 96_000,
+    allowPromptLoggingModels: false,
+  },
+  {
+    taskProfile: "reasoning_planner",
+    providerSlug: "openrouter",
+    modelId: "google/gemma-4-31b-it:free",
+    priority: 60,
+    maxEstimatedInputTokens: 120_000,
     allowPromptLoggingModels: false,
   },
 
@@ -266,7 +369,7 @@ export const DEFAULT_AI_ROUTING_RULES: readonly DefaultRoutingRuleSeed[] = [
   {
     taskProfile: "research_synthesizer",
     providerSlug: "nvidia_nim",
-    modelId: "meta/llama-3.3-70b-instruct",
+    modelId: "nvidia/nemotron-3-ultra-550b-a55b",
     priority: 20,
     maxEstimatedInputTokens: 56_000,
     allowPromptLoggingModels: false,
@@ -278,6 +381,23 @@ export const DEFAULT_AI_ROUTING_RULES: readonly DefaultRoutingRuleSeed[] = [
     priority: 30,
     maxEstimatedInputTokens: 100_000,
     allowPromptLoggingModels: false,
+  },
+  {
+    taskProfile: "research_synthesizer",
+    providerSlug: "openrouter",
+    modelId: "nvidia/nemotron-3.5-super-vl:free",
+    priority: 40,
+    maxEstimatedInputTokens: 200_000,
+    allowPromptLoggingModels: false,
+  },
+  {
+    taskProfile: "research_synthesizer",
+    providerSlug: "openrouter",
+    modelId: "baidu/ernie-5.5-flash-preview:free",
+    priority: 50,
+    maxEstimatedInputTokens: 200_000,
+    allowPromptLoggingModels: false,
+    isEnabled: false,
   },
 
   // prompt_guard: dedicated Groq Llama Prompt Guard 2 22M classifier
@@ -377,7 +497,7 @@ export async function seedAiDefaults(
           supportsTools: model.supportsTools,
           supportsStructuredOutput: model.supportsStructuredOutput,
           logsPromptsForTraining: model.logsPromptsForTraining,
-          isEnabled: true,
+          isEnabled: model.isEnabled ?? true,
         })
         .returning({ id: aiModels.id });
 
@@ -412,7 +532,7 @@ export async function seedAiDefaults(
         priority: rule.priority,
         maxEstimatedInputTokens: rule.maxEstimatedInputTokens,
         allowPromptLoggingModels: rule.allowPromptLoggingModels,
-        isEnabled: true,
+        isEnabled: rule.isEnabled ?? true,
       });
       routingRulesCreated += 1;
     }

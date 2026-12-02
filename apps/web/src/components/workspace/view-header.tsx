@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { Plus } from "lucide-react";
+import { Plus, Sparkles } from "lucide-react";
 import { NotificationBell } from "@/components/shell/notification-bell";
 import { useWorkspaceChrome } from "@/components/shell/workspace-chrome-context";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
 
 interface ViewHeaderProps {
   title: string;
@@ -23,6 +24,10 @@ export function ViewHeader({
   actions,
 }: ViewHeaderProps) {
   const { openQuickCapture, notifications, unreadCount, timezone } = useWorkspaceChrome();
+  const assistantDrawerOpen = useWorkspaceUIStore((s) => s.assistantDrawerOpen);
+  const toggleAssistantDrawer = useWorkspaceUIStore(
+    (s) => s.toggleAssistantDrawer
+  );
 
   return (
     <div className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6">
@@ -52,6 +57,27 @@ export function ViewHeader({
           </span>
         ) : null}
         {actions}
+        <Button
+          type="button"
+          variant={assistantDrawerOpen ? "default" : "outline"}
+          size="sm"
+          onClick={toggleAssistantDrawer}
+          aria-label="Toggle Folio Assistant"
+          aria-pressed={assistantDrawerOpen}
+          className="hidden h-7 gap-1 border-border px-2 text-xs font-normal md:inline-flex"
+        >
+          <Sparkles className="size-3" aria-hidden="true" />
+          <span>Assistant</span>
+          <kbd
+            className={
+              assistantDrawerOpen
+                ? "mono-tabular ml-0.5 text-[10px] opacity-80"
+                : "mono-tabular ml-0.5 text-[10px] text-muted-foreground"
+            }
+          >
+            ⌘J
+          </kbd>
+        </Button>
         <Button
           type="button"
           variant="outline"

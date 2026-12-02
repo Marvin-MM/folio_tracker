@@ -23,6 +23,10 @@ import {
   SecretVaultTamperError,
 } from "@repo/core/security/secret-vault";
 import { aiAdminService } from "@repo/core/services/ai-admin-service";
+import {
+  seedAiCredentialsFromEnv,
+  type SeedAiCredentialsFromEnvSummary,
+} from "@repo/core/services/ai-env-seeder";
 import type { SeedAiDefaultsSummary } from "@repo/db/seed-ai-defaults";
 import type {
   AiModelRecord,
@@ -63,6 +67,22 @@ export async function adminSeedAiDefaultsAction(): Promise<
   try {
     const { user } = await requireAdmin();
     const summary = await aiAdminService.seedDefaults(user.id);
+    const bust = await bustAgentRuntimeCache();
+    revalidatePath("/app/admin/ai");
+    return actionOk({ ...summary, cacheBusted: bust.busted });
+  } catch (error) {
+    return mapAdminAiError(error);
+  }
+}
+
+export async function adminImportEnvCredentialsAction(): Promise<
+  ActionResult<SeedAiCredentialsFromEnvSummary & { cacheBusted: boolean }>
+> {
+  try {
+    await requireAdmin();
+    const summary = await seedAiCredentialsFromEnv({
+      syncBootstrapSlot: true,
+    });
     const bust = await bustAgentRuntimeCache();
     revalidatePath("/app/admin/ai");
     return actionOk({ ...summary, cacheBusted: bust.busted });

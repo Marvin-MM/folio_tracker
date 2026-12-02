@@ -35,6 +35,12 @@ import {
   publishOperationVersionAction,
   rollbackOperationVersionAction,
 } from "@/actions/operations";
+import { useRegisterPageMetadata } from "@/components/agent/page-context-provider";
+import {
+  AgentButton,
+  AgentInput,
+  AgentSelect,
+} from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -570,8 +576,17 @@ export function OperationBuilderView({
     });
   };
 
+  useRegisterPageMetadata({
+    isOperationBuilder: true,
+    activeEntityId: existingOp?.id ?? null,
+    operationTitle: title.trim() || existingOp?.title || null,
+  });
+
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-5 pb-20 md:px-6">
+    <div
+      data-agent-stage-root=""
+      className="mx-auto w-full max-w-4xl space-y-5 px-4 py-5 pb-20 md:px-6"
+    >
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
@@ -602,10 +617,15 @@ export function OperationBuilderView({
             </Button>
           ) : null}
 
-          <Button
+          <AgentButton
             type="button"
-            size="sm"
+            variant="primary"
             disabled={isPending}
+            confirmPrompt={
+              visibility === "public"
+                ? "Publish this operation publicly? Anyone with the link can view it."
+                : "Save changes to this operation?"
+            }
             onClick={handleSubmit}
             className="h-9 gap-1.5 px-3 text-xs md:h-8"
           >
@@ -615,9 +635,9 @@ export function OperationBuilderView({
               <Save className="size-3.5" />
             )}
             {mode === "create"
-              ? "Create Operation"
-              : `Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
-          </Button>
+              ? "Save & Create Operation"
+              : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
+          </AgentButton>
         </div>
       </div>
 
@@ -758,41 +778,45 @@ export function OperationBuilderView({
           ) : null}
         </div>
 
-        {/* Domain Adaptive Selector */}
-        <div className="space-y-1.5">
-          <Label className="text-xs">Domain</Label>
-          <div className="flex flex-wrap gap-1.5">
-            {OPERATION_DOMAINS.map((d) => {
-              const p = getOperationDomainPreset(d);
-              const active = domain === d;
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDomain(d)}
-                  className={cn(
-                    "h-8 rounded-md border px-2.5 text-xs transition-colors md:h-7",
-                    active
-                      ? "border-foreground bg-foreground text-background"
-                      : "border-border bg-background text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
+        {/* Domain Adaptive Selector (UI SDK AgentSelect for stageChanges & ui_act) */}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <AgentSelect
+            label="Operation Domain"
+            value={domain}
+            onValueChange={(next) => {
+              if (next) setDomain(next as OperationDomain);
+            }}
+            options={OPERATION_DOMAINS.map((d) => ({
+              value: d,
+              label: getOperationDomainPreset(d).label,
+            }))}
+            triggerClassName="h-9 bg-background text-xs md:h-8"
+          />
+
+          <AgentSelect
+            label="Difficulty"
+            value={difficulty}
+            onValueChange={(v) => {
+              if (v) setDifficulty(v as OperationDifficulty | "none");
+            }}
+            options={[
+              { value: "none", label: "Unspecified" },
+              ...OPERATION_DIFFICULTIES.map((diff) => ({
+                value: diff,
+                label: diff.charAt(0).toUpperCase() + diff.slice(1),
+              })),
+            ]}
+            triggerClassName="h-9 bg-background text-xs md:h-8"
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="space-y-1.5 md:col-span-2">
-            <Label htmlFor="op-title" className="text-xs">
-              Title
-            </Label>
-            <Input
+          <div className="md:col-span-2">
+            <AgentInput
               id="op-title"
+              label="Operation Title"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onValueChange={setTitle}
               placeholder={
                 domain === "cooking"
                   ? "e.g., Sunday Sourdough Boule"
@@ -806,52 +830,21 @@ export function OperationBuilderView({
             />
           </div>
 
-          <div className="space-y-1.5 md:col-span-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="op-summary" className="text-xs">
-                Summary
-              </Label>
+          <div className="space-y-1 md:col-span-2">
+            <div className="flex items-center justify-end">
               <span className="mono-tabular text-[10px] text-muted-foreground">
                 {summary.length}/{MAX_OPERATION_SUMMARY_LENGTH}
               </span>
             </div>
-            <Textarea
+            <AgentInput
               id="op-summary"
-              rows={2}
+              label="Operation Summary"
               maxLength={MAX_OPERATION_SUMMARY_LENGTH}
               value={summary}
-              onChange={(e) => setSummary(e.target.value)}
+              onValueChange={setSummary}
               placeholder="When to use this blueprint and what outcome it guarantees…"
-              className="bg-background text-xs"
+              className="h-9 bg-background text-xs md:h-8"
             />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="op-difficulty" className="text-xs">
-              Difficulty
-            </Label>
-            <Select
-              value={difficulty}
-              onValueChange={(v) =>
-                setDifficulty(v as OperationDifficulty | "none")
-              }
-            >
-              <SelectTrigger id="op-difficulty" className="h-9 bg-background text-xs md:h-8">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none" className="text-xs">Unspecified</SelectItem>
-                {OPERATION_DIFFICULTIES.map((diff) => (
-                  <SelectItem
-                    key={diff}
-                    value={diff}
-                    className="text-xs capitalize"
-                  >
-                    {diff}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -1166,6 +1159,7 @@ export function OperationBuilderView({
               <Input
                 id="op-new-var-default"
                 name="newVarDefault"
+                data-agent-secret={newVarType === "secret" ? "" : undefined}
                 value={newVarType === "secret" ? "" : newVarDefault}
                 disabled={newVarType === "secret"}
                 onChange={(e) => setNewVarDefault(e.target.value)}
@@ -1317,19 +1311,21 @@ export function OperationBuilderView({
                     <span className="mono-tabular inline-flex size-6 shrink-0 items-center justify-center rounded border border-border bg-background text-[11px] font-semibold">
                       {index + 1}
                     </span>
-                    <Input
+                    <AgentInput
                       id={`op-step-${step.key}-title`}
                       name={`step-${step.key}-title`}
+                      label={`Step ${index + 1} Title`}
+                      hideLabel
                       value={step.title}
-                      onChange={(e) =>
+                      onValueChange={(nextVal) =>
                         updateStep(step.key, (prev) => ({
                           ...prev,
-                          title: e.target.value,
+                          title: nextVal,
                         }))
                       }
                       placeholder={`Step ${index + 1} title…`}
-                      aria-label={`Step ${index + 1} title`}
-                      className="h-9 flex-1 bg-background text-xs font-medium md:h-8"
+                      wrapperClassName="flex-1"
+                      className="h-9 bg-background text-xs font-medium md:h-8"
                     />
                   </div>
 
@@ -1777,10 +1773,15 @@ export function OperationBuilderView({
           />
         </div>
 
-        <Button
+        <AgentButton
           type="button"
-          size="sm"
+          variant="primary"
           disabled={isPending}
+          confirmPrompt={
+            visibility === "public"
+              ? "Publish this operation publicly? Anyone with the link can view it."
+              : "Save changes to this operation?"
+          }
           onClick={handleSubmit}
           className="h-9 gap-1.5 px-4 text-xs md:h-8"
         >
@@ -1790,9 +1791,9 @@ export function OperationBuilderView({
             <Save className="size-3.5" />
           )}
           {mode === "create"
-            ? "Create Operation"
-            : `Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
-        </Button>
+            ? "Save & Create Operation"
+            : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
+        </AgentButton>
       </section>
 
       {/* Version History Drawer in Edit Mode */}

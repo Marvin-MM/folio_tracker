@@ -37,9 +37,10 @@ import {
   declineOperationInviteAction,
 } from "@/actions/operations";
 import { ExploreDirectoryView } from "@/components/operations/explore-directory-view";
+import { useRegisterPageMetadata } from "@/components/agent/page-context-provider";
+import { AgentInput, AgentTabs } from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
 import { cn } from "@/lib/utils";
@@ -169,6 +170,10 @@ export function OperationsHubView({
       toast.success("Invitation declined.");
     });
   };
+
+  useRegisterPageMetadata({
+    selectedTab: activeTab,
+  });
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-5 px-4 py-5 md:px-6">
@@ -319,52 +324,37 @@ export function OperationsHubView({
       {activeTab === "operations" ? (
         <div className="space-y-4">
           <div className="space-y-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                id="operations-filter"
-                name="q"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by title, summary, or #tag…"
-                aria-label="Filter operations"
-                className="h-9 bg-card pl-8 text-xs md:h-8"
-              />
-            </div>
+            <AgentInput
+              id="operations-filter"
+              name="q"
+              label="Search Operations"
+              hideLabel
+              clearable
+              leadingIcon={<Search className="size-3.5" />}
+              value={searchQuery}
+              onValueChange={setSearchQuery}
+              placeholder="Filter by title, summary, or #tag…"
+              className="h-9 bg-card text-xs md:h-8"
+            />
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedDomain("all")}
-                className={cn(
-                  "h-8 rounded-md border px-2.5 text-xs transition-colors md:h-7",
-                  selectedDomain === "all"
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-card text-muted-foreground hover:text-foreground"
-                )}
-              >
-                All domains
-              </button>
-              {OPERATION_DOMAINS.map((domain) => {
-                const preset = getOperationDomainPreset(domain);
-                const selected = selectedDomain === domain;
-                return (
-                  <button
-                    key={domain}
-                    type="button"
-                    onClick={() => setSelectedDomain(domain)}
-                    className={cn(
-                      "h-8 rounded-md border px-2.5 text-xs transition-colors md:h-7",
-                      selected
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-card text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {preset.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
+            <AgentTabs
+              ariaLabel="Operation Domain"
+              value={selectedDomain}
+              onValueChange={(next) => {
+                if (next) {
+                  setSelectedDomain(next as OperationDomain | "all");
+                }
+              }}
+              listClassName="bg-card"
+              tabClassName="data-selected:bg-foreground data-selected:text-background"
+              tabs={[
+                { value: "all", label: "All domains" },
+                ...OPERATION_DOMAINS.map((domain) => ({
+                  value: domain,
+                  label: getOperationDomainPreset(domain).shortLabel,
+                })),
+              ]}
+            />
           </div>
 
           {filteredOperations.length === 0 ? (

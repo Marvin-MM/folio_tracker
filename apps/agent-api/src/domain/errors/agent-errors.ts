@@ -44,6 +44,24 @@ export class AgentValidationError extends AgentDomainError {
   }
 }
 
+export class AgentNotFoundError extends AgentDomainError {
+  constructor(message = "Requested resource was not found.") {
+    super("NOT_FOUND", message, 404);
+  }
+}
+
+export class AgentForbiddenError extends AgentDomainError {
+  constructor(message = "You do not have permission to access this resource.") {
+    super("FORBIDDEN", message, 403);
+  }
+}
+
+export class AgentConflictError extends AgentDomainError {
+  constructor(message: string) {
+    super("CONFLICT", message, 409);
+  }
+}
+
 export class EmbeddingDimensionError extends AgentDomainError {
   constructor(expected: number, actual: number) {
     super(

@@ -46,6 +46,7 @@ import {
 } from "@/actions/tasks";
 import { CaptureParsePreview } from "@/components/capture/capture-parse-preview";
 import { useDetailSheet } from "@/components/shell/detail-sheet-context";
+import { AgentInput, AgentTabs } from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -120,6 +121,9 @@ export function TaskListView({
   const [quickInput, setQuickInput] = useState("");
   const [ignoreQuickDate, setIgnoreQuickDate] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [taskFilterTab, setTaskFilterTab] = useState<
+    "all" | "overdue" | "today" | "completed"
+  >("all");
   const [isPending, startTransition] = useTransition();
   const deepLinkHandledRef = useRef<string | null>(null);
 
@@ -508,6 +512,7 @@ export function TaskListView({
             <button
               type="button"
               disabled={isPending}
+              data-agent-confirm={`Delete task "${task.title}"?`}
               onClick={() => handleDelete(task.id)}
               aria-label={`Delete "${task.title}"`}
               className="flex size-9 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-overdue md:size-5"
@@ -520,25 +525,40 @@ export function TaskListView({
     );
   };
 
+  const visibleGroups = useMemo(() => {
+    if (taskFilterTab === "overdue") {
+      return groups.filter((g) => g.key === "overdue");
+    }
+    if (taskFilterTab === "today") {
+      return groups.filter((g) => g.key === "today");
+    }
+    if (taskFilterTab === "completed") {
+      return [];
+    }
+    return groups;
+  }, [groups, taskFilterTab]);
+
   return (
     <div className="space-y-4">
-      {/* Inline natural-language quick-add bar */}
+      {/* Inline natural-language quick-add bar (UI SDK AgentInput) */}
       <form
         onSubmit={handleQuickAdd}
         className="space-y-1.5 rounded-md border border-border bg-card p-2"
       >
         <div className="flex items-center gap-2">
           <Plus className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
-          <Input
+          <AgentInput
             name="inlineTaskInput"
-            aria-label="Add a task"
+            label="Quick Capture"
+            hideLabel
             placeholder='Add a task… try "Pay Umeme bill halfway of tomorrow" or "mid-June"'
             value={quickInput}
-            onChange={(e) => {
-              setQuickInput(e.target.value);
+            onValueChange={(nextValue) => {
+              setQuickInput(nextValue);
               setIgnoreQuickDate(false);
             }}
-            className="h-7 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+            wrapperClassName="flex-1"
+            className="h-7 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:outline-none"
           />
           <Button
             type="submit"
@@ -558,14 +578,63 @@ export function TaskListView({
         />
       </form>
 
-      {groups.length === 0 ? (
+      {/* Filter Tabs (UI SDK AgentTabs for live agent & human filtering) */}
+      {optimisticTasks.length > 0 ? (
+        <AgentTabs
+          ariaLabel="Task Filter"
+          value={taskFilterTab}
+          onValueChange={(next) => {
+            if (
+              next === "all" ||
+              next === "overdue" ||
+              next === "today" ||
+              next === "completed"
+            ) {
+              setTaskFilterTab(next);
+              if (next === "completed") {
+                setShowCompleted(true);
+              }
+            }
+          }}
+          listClassName="bg-card"
+          tabs={
+            variant === "today"
+              ? [
+                  { value: "all", label: `All (${activeTasks.length})` },
+                  {
+                    value: "overdue",
+                    label: `Overdue (${groups.find((g) => g.key === "overdue")?.items.length ?? 0})`,
+                  },
+                  {
+                    value: "today",
+                    label: `Today (${groups.find((g) => g.key === "today")?.items.length ?? 0})`,
+                  },
+                  {
+                    value: "completed",
+                    label: `Done (${completedTasks.length})`,
+                  },
+                ]
+              : [
+                  { value: "all", label: `Active (${activeTasks.length})` },
+                  {
+                    value: "completed",
+                    label: `Completed (${completedTasks.length})`,
+                  },
+                ]
+          }
+        />
+      ) : null}
+
+      {taskFilterTab !== "completed" && visibleGroups.length === 0 ? (
         <div className="rounded-md border border-border bg-card px-5 py-8 text-center">
           <EmptyIcon className="mx-auto size-5 text-muted-foreground" />
           <p className="mt-2.5 text-xs font-medium text-foreground">
-            {emptyTitle}
+            {taskFilterTab === "all" ? emptyTitle : `No ${taskFilterTab} tasks`}
           </p>
           <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
-            {emptyDescription}
+            {taskFilterTab === "all"
+              ? emptyDescription
+              : "Switch back to All to see the rest of your tasks."}
           </p>
           <p className="mt-3 text-[11px] text-muted-foreground">
             Press{" "}
@@ -575,9 +644,9 @@ export function TaskListView({
             to capture your first task or note
           </p>
         </div>
-      ) : (
+      ) : visibleGroups.length > 0 ? (
         <div className="space-y-4">
-          {groups.map((group) => (
+          {visibleGroups.map((group) => (
             <section key={group.key} className="space-y-1.5">
               <div className="flex items-center justify-between px-0.5">
                 <h2
@@ -607,7 +676,7 @@ export function TaskListView({
             </section>
           ))}
         </div>
-      )}
+      ) : null}
 
       {completedTasks.length > 0 ? (
         <section className="space-y-1.5">

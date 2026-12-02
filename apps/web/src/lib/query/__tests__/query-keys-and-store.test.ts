@@ -118,6 +118,8 @@ describe("Zustand Workspace UI store", () => {
     store.setHabitsScoringMode("full_month");
     store.setHabitsShowArchived(true);
     store.setQuickCaptureOpen(true);
+    store.setAssistantDrawerOpen(true);
+    store.setActiveAgentThreadId("thread-123");
     store.setProjectActiveTab("proj-1", "notes");
     store.setSelectedHabitsMonth("2026-10");
     store.setNotesSearchQuery("invoice");
@@ -133,6 +135,8 @@ describe("Zustand Workspace UI store", () => {
 
     const afterReset = useWorkspaceUIStore.getState();
     expect(afterReset.quickCaptureOpen).toBe(false);
+    expect(afterReset.assistantDrawerOpen).toBe(false);
+    expect(afterReset.activeAgentThreadId).toBeNull();
     expect(afterReset.activeDetail).toBeNull();
     expect(afterReset.projectActiveTabs).toEqual({});
     expect(afterReset.selectedHabitsMonth).toBeNull();
@@ -147,6 +151,7 @@ describe("Zustand Workspace UI store", () => {
       "habitsScoringMode",
       "habitsShowArchived",
       "railCollapsed",
+      "webMcpEnabled",
     ]);
   });
 });

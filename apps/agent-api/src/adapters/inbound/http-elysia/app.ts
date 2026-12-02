@@ -6,10 +6,14 @@ import type { ManageCircuitBreakersUseCase } from "../../../application/ports/in
 import type { ProbeModelUseCase } from "../../../application/ports/inbound/probe-model-use-case";
 import type { SearchVectorsUseCase } from "../../../application/ports/inbound/search-vectors-use-case";
 import type { TokenVerifierPort } from "../../../application/ports/outbound/token-verifier-port";
+import type { ProposalLifecycleService } from "../../../application/services/proposal-lifecycle-service";
+import type { RunAgentTurnUseCase } from "../../../application/services/run-agent-turn-use-case";
+import type { ThreadService } from "../../../application/services/thread-service";
 import { AgentDomainError } from "../../../domain/errors/agent-errors";
 import { createCorsPlugin } from "./auth-plugin";
 import { createAdminRoutes } from "./routes/admin";
 import { createAuthenticatedRoutes } from "./routes/authenticated";
+import { createChatRoutes } from "./routes/chat";
 import { createHealthRoute } from "./routes/health";
 import { createInternalCacheRoute } from "./routes/internal-cache";
 import { createInternalIndexRoute } from "./routes/internal-index";
@@ -22,6 +26,9 @@ export interface AgentHttpAppDeps {
   readonly probeModel?: ProbeModelUseCase;
   readonly manageCircuitBreakers?: ManageCircuitBreakersUseCase;
   readonly bustRegistryCache?: BustRegistryCacheUseCase;
+  readonly runAgentTurn?: RunAgentTurnUseCase;
+  readonly proposals?: ProposalLifecycleService;
+  readonly threads?: ThreadService;
   readonly webAppOrigin?: string;
   readonly internalSecret?: string;
 }
@@ -92,6 +99,17 @@ export function createAgentApp(deps: AgentHttpAppDeps) {
         tokenVerifier: deps.tokenVerifier,
         probeModel: deps.probeModel,
         manageCircuitBreakers: deps.manageCircuitBreakers,
+      })
+    );
+  }
+
+  if (deps.runAgentTurn && deps.proposals && deps.threads) {
+    app.use(
+      createChatRoutes({
+        tokenVerifier: deps.tokenVerifier,
+        runAgentTurn: deps.runAgentTurn,
+        proposals: deps.proposals,
+        threads: deps.threads,
       })
     );
   }

@@ -622,6 +622,7 @@ export function OperationDetailView({
                     variant="ghost"
                     size="sm"
                     disabled={isPending}
+                    data-agent-confirm="Delete this operation permanently?"
                     onClick={() => setDeleteDialogOpen(true)}
                     className="h-8 gap-1 px-2 text-[11px] text-overdue hover:text-overdue md:h-7"
                   >

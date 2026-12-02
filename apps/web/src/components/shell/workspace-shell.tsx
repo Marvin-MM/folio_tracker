@@ -10,7 +10,9 @@ import {
 } from "react";
 import dynamic from "next/dynamic";
 import { useQueryClient } from "@tanstack/react-query";
-import { Menu, Plus, WifiOff } from "lucide-react";
+import { Menu, Plus, Sparkles, WifiOff } from "lucide-react";
+import { PageContextProvider } from "@/components/agent/page-context-provider";
+import { WebMcpBridgeEffect } from "@/components/agent/webmcp-bridge-effect";
 import { BrandMark } from "@/components/brand-mark";
 import { DetailSheetProvider } from "@/components/shell/detail-sheet-context";
 import { LeftRail, type ShellUser } from "@/components/shell/left-rail";
@@ -49,6 +51,14 @@ const QuickCaptureDialog = dynamic(
   { ssr: false }
 );
 
+const AssistantDrawer = dynamic(
+  () =>
+    import("@/components/agent/assistant-drawer").then(
+      (mod) => mod.AssistantDrawer
+    ),
+  { ssr: false }
+);
+
 interface WorkspaceShellProps {
   user: ShellUser;
   summary: SidebarSummary;
@@ -80,9 +90,14 @@ export function WorkspaceShell({
   const setMobileMenuOpen = useWorkspaceUIStore((s) => s.setMobileMenuOpen);
   const quickCaptureOpen = useWorkspaceUIStore((s) => s.quickCaptureOpen);
   const setQuickCaptureOpen = useWorkspaceUIStore((s) => s.setQuickCaptureOpen);
+  const assistantDrawerOpen = useWorkspaceUIStore((s) => s.assistantDrawerOpen);
+  const setAssistantDrawerOpen = useWorkspaceUIStore(
+    (s) => s.setAssistantDrawerOpen
+  );
   const hasActiveDetail = useWorkspaceUIStore((s) => s.activeDetail !== null);
   const isOnline = useWorkspaceUIStore((s) => s.isOnline);
   const [quickCaptureMounted, setQuickCaptureMounted] = useState(false);
+  const [assistantMounted, setAssistantMounted] = useState(false);
   const [railHydrated, setRailHydrated] = useState(false);
 
   // Align client Zustand rail state with SSR cookie without triggering 220px -> 52px CLS
@@ -184,13 +199,20 @@ export function WorkspaceShell({
     [setQuickCaptureOpen]
   );
 
-  // Global ⌘K / Ctrl+K shortcut for Quick Capture
+  // Global ⌘K (Quick Capture) & ⌘J (Folio Assistant) shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setQuickCaptureMounted(true);
         useWorkspaceUIStore.getState().toggleQuickCapture();
+      } else if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "j"
+      ) {
+        event.preventDefault();
+        setAssistantMounted(true);
+        useWorkspaceUIStore.getState().toggleAssistantDrawer();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -222,8 +244,10 @@ export function WorkspaceShell({
 
   return (
     <WorkspaceChromeProvider actionsValue={actionsValue} dataValue={dataValue}>
-      <DetailSheetProvider>
-        <TimezoneSync currentTimezone={liveTimezone} />
+      <PageContextProvider timezone={liveTimezone}>
+        <DetailSheetProvider>
+          <TimezoneSync currentTimezone={liveTimezone} />
+          <WebMcpBridgeEffect />
         {quickCaptureMounted || quickCaptureOpen ? (
           <QuickCaptureDialog
             open={quickCaptureOpen}
@@ -259,6 +283,19 @@ export function WorkspaceShell({
               </span>
             </div>
             <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant={assistantDrawerOpen ? "secondary" : "ghost"}
+                size="icon"
+                onClick={() => {
+                  setAssistantMounted(true);
+                  useWorkspaceUIStore.getState().toggleAssistantDrawer();
+                }}
+                aria-label="Toggle Folio Assistant"
+                className="mira-icon-btn text-foreground"
+              >
+                <Sparkles className="size-4" />
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -351,9 +388,19 @@ export function WorkspaceShell({
 
           {/* Zone 3: Right Slide-Over Detail Sheet (440px, lazy-loaded on first inspect) */}
           {hasActiveDetail ? <DetailSheet timezone={liveTimezone} /> : null}
+          {/* Collapsible Mira Paper & Ink AI Assistant Drawer (⌘J) */}
+          {assistantMounted || assistantDrawerOpen ? (
+            <AssistantDrawer
+              open={assistantDrawerOpen}
+              onClose={() => setAssistantDrawerOpen(false)}
+              userId={user.id}
+              timezone={liveTimezone}
+            />
+          ) : null}
           <AgentConfirmHost />
         </div>
-      </DetailSheetProvider>
+        </DetailSheetProvider>
+      </PageContextProvider>
     </WorkspaceChromeProvider>
   );
 }

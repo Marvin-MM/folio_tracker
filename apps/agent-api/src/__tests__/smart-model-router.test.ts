@@ -4,7 +4,10 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { describe, expect, it } from "vitest";
 import { createDbConnection } from "@repo/db";
 import { MIGRATIONS_DIR } from "@repo/db/migrations";
-import { seedAiDefaults } from "@repo/db/seed-ai-defaults";
+import {
+  DEFAULT_AI_MODELS,
+  seedAiDefaults,
+} from "@repo/db/seed-ai-defaults";
 import {
   createRateLimitAwareFetch,
   DynamicLlmProviderFactory,
@@ -576,7 +579,7 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
 
     const first = await seedAiDefaults(conn.db);
     expect(first.providersCreated).toBe(4);
-    expect(first.modelsCreated).toBe(10);
+    expect(first.modelsCreated).toBe(DEFAULT_AI_MODELS.length);
     expect(first.routingRulesCreated).toBeGreaterThanOrEqual(10);
     expect(first.quotaSettingsCreated).toBe(true);
 

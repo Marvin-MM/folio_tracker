@@ -19,11 +19,14 @@ interface PersistedWorkspaceUIPrefs {
   railCollapsed: boolean;
   habitsScoringMode: ScoringMode;
   habitsShowArchived: boolean;
+  webMcpEnabled: boolean;
 }
 
 export interface WorkspaceUIState extends PersistedWorkspaceUIPrefs {
   mobileMenuOpen: boolean;
   quickCaptureOpen: boolean;
+  assistantDrawerOpen: boolean;
+  activeAgentThreadId: string | null;
   activeDetail: DetailSheetItem | null;
   selectedHabitsMonth: string | null;
   projectActiveTabs: Record<string, ProjectTabKey>;
@@ -35,6 +38,10 @@ export interface WorkspaceUIState extends PersistedWorkspaceUIPrefs {
   setMobileMenuOpen: (open: boolean) => void;
   setQuickCaptureOpen: (open: boolean) => void;
   toggleQuickCapture: () => void;
+  setAssistantDrawerOpen: (open: boolean) => void;
+  toggleAssistantDrawer: () => void;
+  setActiveAgentThreadId: (threadId: string | null) => void;
+  setWebMcpEnabled: (enabled: boolean) => void;
   openDetail: (item: DetailSheetItem) => void;
   updateActiveDetail: (
     updater: (prev: DetailSheetItem | null) => DetailSheetItem | null
@@ -52,6 +59,8 @@ export interface WorkspaceUIState extends PersistedWorkspaceUIPrefs {
 const EPHEMERAL_INITIAL_STATE = {
   mobileMenuOpen: false,
   quickCaptureOpen: false,
+  assistantDrawerOpen: false,
+  activeAgentThreadId: null as string | null,
   activeDetail: null as DetailSheetItem | null,
   selectedHabitsMonth: null as string | null,
   projectActiveTabs: {} as Record<string, ProjectTabKey>,
@@ -84,6 +93,7 @@ export const useWorkspaceUIStore = create<WorkspaceUIState>()(
       railCollapsed: false,
       habitsScoringMode: "elapsed",
       habitsShowArchived: false,
+      webMcpEnabled: false,
       ...EPHEMERAL_INITIAL_STATE,
       isOnline: true,
 
@@ -101,6 +111,13 @@ export const useWorkspaceUIStore = create<WorkspaceUIState>()(
       setQuickCaptureOpen: (quickCaptureOpen) => set({ quickCaptureOpen }),
       toggleQuickCapture: () =>
         set((state) => ({ quickCaptureOpen: !state.quickCaptureOpen })),
+      setAssistantDrawerOpen: (assistantDrawerOpen) =>
+        set({ assistantDrawerOpen }),
+      toggleAssistantDrawer: () =>
+        set((state) => ({ assistantDrawerOpen: !state.assistantDrawerOpen })),
+      setActiveAgentThreadId: (activeAgentThreadId) =>
+        set({ activeAgentThreadId }),
+      setWebMcpEnabled: (webMcpEnabled) => set({ webMcpEnabled }),
       openDetail: (activeDetail) => set({ activeDetail }),
       updateActiveDetail: (updater) =>
         set((state) => ({ activeDetail: updater(state.activeDetail) })),
@@ -134,6 +151,7 @@ export const useWorkspaceUIStore = create<WorkspaceUIState>()(
         railCollapsed: state.railCollapsed,
         habitsScoringMode: state.habitsScoringMode,
         habitsShowArchived: state.habitsShowArchived,
+        webMcpEnabled: state.webMcpEnabled,
       }),
     }
   )

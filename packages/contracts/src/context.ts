@@ -12,6 +12,7 @@ export const PageViewKindSchema = z.enum([
   "project",
   "operations",
   "operation_detail",
+  "operation_edit",
   "operation_run",
   "explore",
   "settings",

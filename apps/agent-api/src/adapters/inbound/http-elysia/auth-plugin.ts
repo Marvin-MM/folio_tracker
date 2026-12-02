@@ -30,9 +30,9 @@ export function createCorsPlugin(rawOrigin?: string) {
   const allowedOrigins = parseAllowedOrigins(rawOrigin);
   return cors({
     origin: allowedOrigins,
-    methods: ["GET", "POST", "OPTIONS"],
+    methods: ["GET", "POST", "DELETE", "OPTIONS"],
     allowedHeaders: ["Authorization", "Content-Type"],
-    exposeHeaders: ["X-Request-Id"],
+    exposeHeaders: ["X-Request-Id", "X-Agent-Thread-Id"],
     credentials: false,
     maxAge: 600,
   });

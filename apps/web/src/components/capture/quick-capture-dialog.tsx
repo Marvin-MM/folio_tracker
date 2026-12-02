@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import { createNoteAction } from "@/actions/notes";
 import { createTaskAction } from "@/actions/tasks";
+import { AgentInput } from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -316,18 +317,19 @@ export function QuickCaptureDialog({
         </DialogHeader>
 
         <div className="space-y-2.5">
-          <Input
+          <AgentInput
             autoFocus
             name="quickCaptureInput"
-            aria-label="Quick capture input"
+            label="Quick Capture"
+            hideLabel
             placeholder={
               parsed.kind === "task"
                 ? "Pay Umeme bill tomorrow 9am · or mid-June"
                 : "n: Renewal PIN or meeting note (optional future date)"
             }
             value={rawInput}
-            onChange={(e) => {
-              setRawInput(e.target.value);
+            onValueChange={(nextValue) => {
+              setRawInput(nextValue);
               setIgnoreDetectedDate(false);
             }}
             onKeyDown={handleKeyDown}

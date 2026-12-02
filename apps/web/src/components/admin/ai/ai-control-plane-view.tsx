@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import type { ProbeModelResult } from "@repo/contracts";
 import {
   adminBustAgentCacheAction,
+  adminImportEnvCredentialsAction,
   adminSeedAiDefaultsAction,
 } from "@/actions/admin-ai";
 import { Badge } from "@/components/ui/badge";
@@ -74,6 +75,17 @@ export function AiControlPlaneView({
     });
   };
 
+  const handleImportEnvKeys = () => {
+    startTransition(async () => {
+      const res = await adminImportEnvCredentialsAction();
+      if (!res.ok) return void toast.error(res.error.message);
+      await refreshAll();
+      toast.success(
+        `Env import: ${res.data.createdCount} created, ${res.data.updatedCount} updated, ${res.data.unchangedCount} unchanged.`
+      );
+    });
+  };
+
   const handleBustCache = () => {
     startTransition(async () => {
       const res = await adminBustAgentCacheAction();
@@ -120,6 +132,17 @@ export function AiControlPlaneView({
             >
               <Sparkles className="size-3" aria-hidden="true" />
               <span className="hidden sm:inline">Seed Defaults</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isPending || !vaultConfigured}
+              onClick={handleImportEnvKeys}
+              className="mira-row gap-1 border-border bg-card px-2.5 text-xs"
+            >
+              <KeyRound className="size-3" aria-hidden="true" />
+              <span className="hidden lg:inline">Import Env Keys</span>
             </Button>
             <Button
               type="button"

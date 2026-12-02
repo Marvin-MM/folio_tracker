@@ -9,10 +9,26 @@ export interface LlmTextMessage {
   readonly content: string;
 }
 
+export interface LlmStreamFinishSummary {
+  readonly providerSlug: string;
+  readonly modelId: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly aborted: boolean;
+  readonly parts: readonly Record<string, unknown>[];
+}
+
 export interface LlmStreamRequest extends CandidateSelectionInput {
   readonly instructions: string;
-  readonly messages: readonly LlmTextMessage[];
+  /** Simple text messages (legacy / direct callers). */
+  readonly messages?: readonly LlmTextMessage[];
+  /**
+   * Rich AI SDK `ModelMessage[]` (including tool calls & client tool outputs),
+   * typed neutrally in the port so `application/` keeps zero AI SDK dependency.
+   */
+  readonly modelMessages?: readonly unknown[];
   readonly tools?: Record<string, unknown>;
+  readonly maxSteps?: number;
   readonly maxOutputTokens?: number;
   readonly temperature?: number;
   readonly abortSignal?: AbortSignal;
@@ -22,6 +38,9 @@ export interface LlmStreamRequest extends CandidateSelectionInput {
     inputTokens: number;
     outputTokens: number;
   }) => Promise<void> | void;
+  readonly onFinish?: (
+    summary: LlmStreamFinishSummary
+  ) => Promise<void> | void;
 }
 
 export interface LlmGenerateRequest extends CandidateSelectionInput {

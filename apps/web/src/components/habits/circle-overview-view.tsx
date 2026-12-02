@@ -384,6 +384,7 @@ export function CircleOverviewView({
                             variant="destructive"
                             size="sm"
                             disabled={isPending}
+                            data-agent-confirm={`Revoke accountability access for ${monitor.monitorName}?`}
                             onClick={() => handleRevokeMonitor(monitor.id)}
                             className="mira-row px-2.5 text-xs"
                           >

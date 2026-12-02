@@ -1,0 +1,382 @@
+// @vitest-environment jsdom
+
+import { useState } from "react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createUiAgentBridge } from "@/lib/ui-agent/bridge";
+import {
+  AgentButton,
+  AgentConfirmHost,
+  AgentInput,
+  AgentSelect,
+  AgentTabs,
+} from "@/components/ui-agent";
+import { HabitCheckInCard } from "../cards/habit-check-in-card";
+import {
+  PageContextProvider,
+  usePageContext,
+  useRegisterPageMetadata,
+} from "../page-context-provider";
+import { getPageAwareSuggestions } from "../page-suggestions";
+import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/app/habits",
+}));
+
+declare global {
+  var __UI_SDK_STRICT__: boolean | undefined;
+}
+
+beforeAll(() => {
+  globalThis.__UI_SDK_STRICT__ = true;
+  HTMLElement.prototype.showPopover = function () {};
+  HTMLElement.prototype.hidePopover = function () {};
+  Element.prototype.getAnimations = () => [];
+  Element.prototype.scrollIntoView = function () {};
+  Element.prototype.checkVisibility = () => true;
+  Element.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  document.elementFromPoint = () => null;
+  document.elementsFromPoint = () => [];
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  document.head.append(
+    Object.assign(document.createElement("style"), {
+      textContent: "[popover] { display: block !important }",
+    })
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  useWorkspaceUIStore.getState().setWebMcpEnabled(false);
+});
+
+describe("Phase 3 — UI SDK Bridge, Security Marks, Stage/Revert & Generative UI Cards", () => {
+  it("executes ui_snapshot, ui_query, and ui_act while enforcing data-agent-hidden, data-agent-secret, and data-agent-confirm", async () => {
+    const bridge = createUiAgentBridge();
+    const saveSpy = vi.fn();
+
+    function OperationBuilderHarness() {
+      const [title, setTitle] = useState("Initial Sourdough");
+      const [domain, setDomain] = useState("cooking");
+      const [mode, setMode] = useState("elapsed");
+      const [apiSecret, setApiSecret] = useState("sk_live_top_secret");
+      const [hiddenNote, setHiddenNote] = useState("admin-vault-only");
+
+      return (
+        <div>
+          <div data-agent-stage-root="">
+            <AgentInput
+              label="Operation Title"
+              value={title}
+              onValueChange={setTitle}
+            />
+            <AgentSelect
+              label="Operation Domain"
+              value={domain}
+              onValueChange={(next) => next && setDomain(next)}
+              options={[
+                { value: "cooking", label: "Cooking" },
+                { value: "tech", label: "Tech" },
+                { value: "fitness", label: "Fitness" },
+              ]}
+            />
+            <AgentTabs
+              ariaLabel="Scoring Mode"
+              value={mode}
+              onValueChange={(next) => next && setMode(next)}
+              tabs={[
+                { value: "elapsed", label: "Elapsed-to-Date" },
+                { value: "full_month", label: "Full Month" },
+              ]}
+            />
+            <AgentInput
+              label="Runtime API Secret"
+              secret
+              value={apiSecret}
+              onValueChange={setApiSecret}
+            />
+            <AgentButton
+              type="button"
+              confirmPrompt="Save changes to this operation?"
+              onClick={saveSpy}
+            >
+              Save Operation
+            </AgentButton>
+          </div>
+          <div data-agent-hidden="">
+            <AgentInput
+              label="Hidden Admin Secret"
+              value={hiddenNote}
+              onValueChange={setHiddenNote}
+            />
+          </div>
+          <AgentConfirmHost bridge={bridge} />
+        </div>
+      );
+    }
+
+    render(<OperationBuilderHarness />);
+
+    // 1. ui_snapshot excludes data-agent-hidden and redacts data-agent-secret as "[redacted]"
+    const snapshot = bridge.agent.snapshot();
+    const labels = snapshot.map((c) => c.label);
+    expect(labels).toContain("Operation Title");
+    expect(labels).not.toContain("Hidden Admin Secret");
+
+    const secretComp = snapshot.find((c) => c.label === "Runtime API Secret");
+    expect(secretComp?.value).toBe("[redacted]");
+    expect(JSON.stringify(snapshot)).not.toContain("sk_live_top_secret");
+    expect(JSON.stringify(snapshot)).not.toContain("admin-vault-only");
+
+    // 2. ui_query locates select options cleanly
+    const queried = await bridge.agent.query({ text: "Operation Domain" });
+    expect(Array.isArray(queried)).toBe(true);
+    if (Array.isArray(queried)) {
+      expect(queried.some((c) => c.label === "Operation Domain")).toBe(true);
+    }
+
+    // 3. Stage edits via stageChanges inside data-agent-stage-root and revert cleanly without calling saveSpy
+    const history = bridge.getStageHistory();
+    await bridge.stageChanges([
+      { ref: "Operation Title", value: "Sunday Artisan Sourdough v2" },
+    ]);
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Operation Title") as HTMLInputElement).value
+      ).toBe("Sunday Artisan Sourdough v2");
+    });
+    expect(history.entries().some((e) => e.source === "agent")).toBe(true);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Agent-initiated changes are excluded from human recentUiChanges
+    expect(bridge.drainRecentUiChanges()).toHaveLength(0);
+
+    // Revert staged changes restores original title cleanly without DB mutation
+    await history.undoSource("agent");
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Operation Title") as HTMLInputElement).value
+      ).toBe("Initial Sourdough");
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 4. Human edit captured by agent.subscribe() while secret human edit stays "[redacted]"
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText("Operation Title"));
+    await user.type(screen.getByLabelText("Operation Title"), "Human Edit");
+    await user.type(screen.getByLabelText("Runtime API Secret"), "X");
+
+    const observed = bridge.drainRecentUiChanges();
+    expect(
+      observed.some(
+        (c) => c.label === "Operation Title" && c.valuePreview === "Human Edit"
+      )
+    ).toBe(true);
+    const secretEvent = observed.find((c) => c.label === "Runtime API Secret");
+    if (secretEvent) {
+      expect(secretEvent.valuePreview).toBe("[redacted]");
+    }
+    expect(JSON.stringify(observed)).not.toContain("sk_live_top_secret");
+
+    // 5. data-agent-confirm pauses ui_act on Save until user clicks Approve action in AgentConfirmHost
+    const pressPromise = bridge.agent.act({
+      steps: [{ ref: "Save Operation", action: "press" }],
+    });
+
+    const approveButton = await screen.findByRole("button", {
+      name: "Approve action",
+    });
+    expect(
+      screen.getByText("Save changes to this operation?")
+    ).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    await user.click(approveButton);
+    const pressResult = await pressPromise;
+    expect(pressResult.ok).toBe(true);
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+
+    bridge.stopObserving();
+  });
+
+  it("renders HabitCheckInCard with editable HabitStatusPicker & micro-note, then transitions to Sage Applied + Undo", async () => {
+    const user = userEvent.setup();
+    const approveSpy = vi.fn();
+    const undoSpy = vi.fn();
+
+    const { rerender } = render(
+      <HabitCheckInCard
+        proposalId="prop-habit-1"
+        summary="Log today's habits"
+        initialPayload={{
+          proposalType: "habit.check_in",
+          dateKey: "2026-12-02",
+          timezone: "UTC",
+          entries: [
+            {
+              habitId: "h-vocab",
+              habitTitle: "Learn a new word",
+              status: "remind_later",
+              note: "Learned meaning of 'Polyglot'",
+              reasoning: "Before 19:00 cutoff",
+            },
+          ],
+        }}
+        state={{
+          status: "pending",
+          actionLogId: null,
+          summary: null,
+          createdEntityUrl: null,
+          error: null,
+        }}
+        onApprove={approveSpy}
+        onReject={vi.fn()}
+        onUndo={undoSpy}
+      />
+    );
+
+    // Adjust status to Done via our custom HabitStatusPicker
+    await user.click(screen.getByRole("radio", { name: "Done" }));
+    await user.click(screen.getByRole("button", { name: "Approve Check-In" }));
+
+    expect(approveSpy).toHaveBeenCalledTimes(1);
+    expect(approveSpy.mock.calls[0]?.[0]).toMatchObject({
+      proposalType: "habit.check_in",
+      entries: [
+        {
+          habitId: "h-vocab",
+          status: "done",
+          note: "Learned meaning of 'Polyglot'",
+        },
+      ],
+    });
+
+    // Deterministic Applied + 1-click Undo state
+    rerender(
+      <HabitCheckInCard
+        proposalId="prop-habit-1"
+        summary="Log today's habits"
+        initialPayload={{
+          proposalType: "habit.check_in",
+          dateKey: "2026-12-02",
+          timezone: "UTC",
+          entries: [
+            {
+              habitId: "h-vocab",
+              habitTitle: "Learn a new word",
+              status: "done",
+              note: "Learned meaning of 'Polyglot'",
+            },
+          ],
+        }}
+        state={{
+          status: "executed",
+          actionLogId: "log-123",
+          summary: "Habit check-in applied (logged 1 habit).",
+          createdEntityUrl: null,
+          error: null,
+        }}
+        onApprove={approveSpy}
+        onReject={vi.fn()}
+        onUndo={undoSpy}
+      />
+    );
+
+    expect(screen.getByText("Applied")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(undoSpy).toHaveBeenCalledWith("log-123");
+  });
+
+  it("generates zero-token page-aware idle suggestions and keeps WebMCP disabled by default", () => {
+    expect(useWorkspaceUIStore.getState().webMcpEnabled).toBe(false);
+
+    const habitsEmpty = getPageAwareSuggestions(
+      { route: "/app/habits", viewKind: "habits", timezone: "UTC" },
+      {
+        yearMonth: "2026-12",
+        habitsMonthEmpty: true,
+        previousMonthLabel: "November 2026",
+        previousMonthYearMonth: "2026-11",
+        previousMonthHabitCount: 5,
+      }
+    );
+    expect(habitsEmpty.featuredCard?.kind).toBe("empty_habits_month");
+    expect(habitsEmpty.featuredCard?.previousMonthHabitCount).toBe(5);
+
+    const todaySuggestions = getPageAwareSuggestions(
+      { route: "/app/today", viewKind: "today", timezone: "UTC" },
+      { overdueTasksCount: 3, unloggedHabitsTodayCount: 4 }
+    );
+    expect(todaySuggestions.chips.some((c) => c.label.includes("3 overdue"))).toBe(
+      true
+    );
+    expect(
+      todaySuggestions.chips.some((c) => c.label.includes("4 unlogged"))
+    ).toBe(true);
+  });
+
+  it("registers live page metadata via useRegisterPageMetadata without causing an infinite re-render loop", async () => {
+    const user = userEvent.setup();
+    const importSpy = vi.fn();
+    let producerRenders = 0;
+
+    function HabitsMetadataProducer() {
+      producerRenders += 1;
+      // Inline arrow recreates every render; stable register context + ref must prevent loops.
+      useRegisterPageMetadata({
+        yearMonth: "2026-12",
+        selectedTab: "elapsed",
+        habitsMonthEmpty: true,
+        previousMonthLabel: "November 2026",
+        previousMonthYearMonth: "2026-11",
+        previousMonthHabitCount: 5,
+        onQuickImportPreviousMonth: () => importSpy("2026-11"),
+      });
+      return <div data-testid="producer-mounted">Producer</div>;
+    }
+
+    function DrawerConsumer() {
+      const { pageContext, metadata } = usePageContext();
+      return (
+        <div>
+          <span data-testid="ctx-view">{pageContext.viewKind}</span>
+          <span data-testid="ctx-tab">{pageContext.selectedTab ?? ""}</span>
+          <span data-testid="ctx-month">{metadata.yearMonth ?? ""}</span>
+          <button
+            type="button"
+            onClick={() => metadata.onQuickImportPreviousMonth?.()}
+          >
+            Trigger Quick Import
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <PageContextProvider timezone="Africa/Nairobi">
+        <HabitsMetadataProducer />
+        <DrawerConsumer />
+      </PageContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ctx-view").textContent).toBe("habits");
+      expect(screen.getByTestId("ctx-tab").textContent).toBe("elapsed");
+      expect(screen.getByTestId("ctx-month").textContent).toBe("2026-12");
+    });
+
+    // Producer should NOT re-render endlessly when metadata updates
+    expect(producerRenders).toBeLessThanOrEqual(2);
+
+    await user.click(
+      screen.getByRole("button", { name: "Trigger Quick Import" })
+    );
+    expect(importSpy).toHaveBeenCalledWith("2026-11");
+  });
+});

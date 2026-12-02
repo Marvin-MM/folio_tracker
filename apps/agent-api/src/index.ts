@@ -1,3 +1,5 @@
+import "@repo/db/bootstrap-env";
+import { convertToModelMessages, type UIMessage } from "ai";
 import { db, dbConnection } from "@repo/db";
 import { createAgentApp } from "./adapters/inbound/http-elysia/app";
 import { JoseJwtVerifier } from "./adapters/outbound/auth/jose-jwt-verifier";
@@ -7,6 +9,7 @@ import {
   DynamicLlmProviderFactory,
   SmartModelRouter,
 } from "./adapters/outbound/llm";
+import { TursoAgentThreadRepository } from "./adapters/outbound/persistence/turso-agent-thread-repository";
 import { TursoAiRegistryAdapter } from "./adapters/outbound/persistence/turso-ai-registry-adapter";
 import { TursoVectorSearchAdapter } from "./adapters/outbound/persistence/turso-vector-search-adapter";
 import {
@@ -17,12 +20,18 @@ import {
   GroqPromptGuardAdapter,
   SearxngWebResearchAdapter,
 } from "./adapters/outbound/research";
+import { WorkspaceToolFactory } from "./adapters/outbound/workspace/tool-factory";
+import { WorkspaceAcidAdapter } from "./adapters/outbound/workspace/workspace-acid-adapter";
 import { BustRegistryCacheService } from "./application/services/bust-registry-cache-service";
+import { ContextCompactorService } from "./application/services/context-compactor-service";
 import { HealthService } from "./application/services/health-service";
 import { IndexEntityService } from "./application/services/index-entity-service";
 import { ManageCircuitBreakersService } from "./application/services/manage-circuit-breakers-service";
 import { ProbeModelService } from "./application/services/probe-model-service";
+import { ProposalLifecycleService } from "./application/services/proposal-lifecycle-service";
+import { RunAgentTurnUseCase } from "./application/services/run-agent-turn-use-case";
 import { SearchVectorsService } from "./application/services/search-vectors-service";
+import { ThreadService } from "./application/services/thread-service";
 
 export function buildProductionAgentApp() {
   const embeddings = new LocalOnnxEmbeddingAdapter();
@@ -31,6 +40,8 @@ export function buildProductionAgentApp() {
   const tokenVerifier = new JoseJwtVerifier();
 
   const aiRegistry = new TursoAiRegistryAdapter({ database: db });
+  const threadRepo = new TursoAgentThreadRepository(db);
+  const workspace = new WorkspaceAcidAdapter({ database: db });
   const circuitBreaker = new RedisCircuitBreakerAdapter();
   const quota = new RedisQuotaAdapter();
   const providerFactory = new DynamicLlmProviderFactory({ circuitBreaker });
@@ -67,6 +78,37 @@ export function buildProductionAgentApp() {
     llmGateway,
   });
 
+  const toolFactory = new WorkspaceToolFactory({
+    workspace,
+    threadRepo,
+    searchVectors,
+    webResearch,
+    promptGuard,
+    quota,
+    aiRegistry,
+  });
+  const compactor = new ContextCompactorService({
+    threadRepo,
+    llmGateway,
+  });
+  const runAgentTurn = new RunAgentTurnUseCase({
+    threadRepo,
+    aiRegistry,
+    quota,
+    llmGateway,
+    promptGuard,
+    toolFactory,
+    compactor,
+    convertMessages: async (uiMessages) =>
+      convertToModelMessages(uiMessages as unknown as Array<Omit<UIMessage, "id">>),
+  });
+  const proposals = new ProposalLifecycleService({
+    threadRepo,
+    workspace,
+    indexEntity,
+  });
+  const threads = new ThreadService(threadRepo);
+
   const app = createAgentApp({
     tokenVerifier,
     indexEntity,
@@ -75,6 +117,9 @@ export function buildProductionAgentApp() {
     probeModel,
     manageCircuitBreakers,
     bustRegistryCache,
+    runAgentTurn,
+    proposals,
+    threads,
   });
 
   return {
@@ -85,6 +130,11 @@ export function buildProductionAgentApp() {
     webResearch,
     quota,
     circuitBreaker,
+    runAgentTurn,
+    proposals,
+    threads,
+    toolFactory,
+    workspace,
   };
 }
 
