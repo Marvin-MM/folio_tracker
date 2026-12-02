@@ -1,5 +1,2 @@
-export {
-  createRateLimiter,
-  defaultRateLimiter,
-  type RateLimiter,
-} from "@repo/core/providers/redis/rate-limiter";
+export { RedisCircuitBreakerAdapter } from "./redis-circuit-breaker-adapter";
+export { RedisQuotaAdapter } from "./redis-quota-adapter";

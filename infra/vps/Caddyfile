@@ -1,0 +1,27 @@
+{
+  email {$CADDY_ACME_EMAIL:ops@folio.renult.xyz}
+}
+
+{$AGENT_API_DOMAIN} {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    -Server
+  }
+
+  # Unbuffered streaming for AI SDK 7 SSE responses (keepAliveMs: 15000)
+  reverse_proxy agent-api:4000 {
+    flush_interval -1
+    transport http {
+      read_timeout 5m
+      write_timeout 5m
+      dial_timeout 10s
+    }
+    header_up X-Real-IP {remote_host}
+    header_up X-Forwarded-Proto {scheme}
+  }
+}

@@ -1,12 +1,17 @@
 import { Elysia } from "elysia";
+import type { BustRegistryCacheUseCase } from "../../../application/ports/inbound/bust-registry-cache-use-case";
 import type { HealthCheckUseCase } from "../../../application/ports/inbound/health-check-use-case";
 import type { IndexEntityUseCase } from "../../../application/ports/inbound/index-entity-use-case";
+import type { ManageCircuitBreakersUseCase } from "../../../application/ports/inbound/manage-circuit-breakers-use-case";
+import type { ProbeModelUseCase } from "../../../application/ports/inbound/probe-model-use-case";
 import type { SearchVectorsUseCase } from "../../../application/ports/inbound/search-vectors-use-case";
 import type { TokenVerifierPort } from "../../../application/ports/outbound/token-verifier-port";
 import { AgentDomainError } from "../../../domain/errors/agent-errors";
 import { createCorsPlugin } from "./auth-plugin";
+import { createAdminRoutes } from "./routes/admin";
 import { createAuthenticatedRoutes } from "./routes/authenticated";
 import { createHealthRoute } from "./routes/health";
+import { createInternalCacheRoute } from "./routes/internal-cache";
 import { createInternalIndexRoute } from "./routes/internal-index";
 
 export interface AgentHttpAppDeps {
@@ -14,12 +19,15 @@ export interface AgentHttpAppDeps {
   readonly indexEntity: IndexEntityUseCase;
   readonly searchVectors: SearchVectorsUseCase;
   readonly healthCheck: HealthCheckUseCase;
+  readonly probeModel?: ProbeModelUseCase;
+  readonly manageCircuitBreakers?: ManageCircuitBreakersUseCase;
+  readonly bustRegistryCache?: BustRegistryCacheUseCase;
   readonly webAppOrigin?: string;
   readonly internalSecret?: string;
 }
 
 export function createAgentApp(deps: AgentHttpAppDeps) {
-  return new Elysia({ name: "folio-agent-api" })
+  const app = new Elysia({ name: "folio-agent-api" })
     .use(createCorsPlugin(deps.webAppOrigin))
     .onError(({ code, error, set }) => {
       set.headers["cache-control"] = "private, no-store";
@@ -30,6 +38,7 @@ export function createAgentApp(deps: AgentHttpAppDeps) {
           error: {
             code: error.code,
             message: error.message,
+            ...(error.details ? { details: error.details } : {}),
           },
         };
       }
@@ -70,6 +79,24 @@ export function createAgentApp(deps: AgentHttpAppDeps) {
         searchVectors: deps.searchVectors,
       })
     );
+
+  if (deps.bustRegistryCache) {
+    app.use(
+      createInternalCacheRoute(deps.bustRegistryCache, deps.internalSecret)
+    );
+  }
+
+  if (deps.probeModel && deps.manageCircuitBreakers) {
+    app.use(
+      createAdminRoutes({
+        tokenVerifier: deps.tokenVerifier,
+        probeModel: deps.probeModel,
+        manageCircuitBreakers: deps.manageCircuitBreakers,
+      })
+    );
+  }
+
+  return app;
 }
 
 export type AgentHttpApp = ReturnType<typeof createAgentApp>;

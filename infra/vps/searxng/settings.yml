@@ -1,0 +1,60 @@
+# Private internal-only SearXNG configuration for Folio apps/agent-api.
+# Never publish port 8080 publicly; keep bound strictly to the Docker internal network.
+
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Folio Internal Research"
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  default_lang: "en"
+  formats:
+    - html
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  # Overridden at runtime by SEARXNG_SECRET env variable in docker-compose.yml
+  secret_key: "replace-via-SEARXNG_SECRET-env-var"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  request_timeout: 4.5
+  max_request_timeout: 8.0
+  pool_connections: 32
+  pool_maxsize: 16
+  enable_http2: true
+
+engines:
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+  - name: wikipedia
+    engine: wikipedia
+    shortcut: wp
+    disabled: false
+  - name: github
+    engine: github
+    shortcut: gh
+    disabled: false
+  - name: mdn
+    engine: mdn
+    shortcut: mdn
+    disabled: false
+  - name: stackoverflow
+    engine: stackoverflow
+    shortcut: so
+    disabled: false
+  - name: arxiv
+    engine: arxiv
+    shortcut: arx
+    disabled: false

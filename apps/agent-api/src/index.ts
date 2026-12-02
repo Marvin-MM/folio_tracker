@@ -1,11 +1,27 @@
-import { dbConnection } from "@repo/db";
+import { db, dbConnection } from "@repo/db";
 import { createAgentApp } from "./adapters/inbound/http-elysia/app";
 import { JoseJwtVerifier } from "./adapters/outbound/auth/jose-jwt-verifier";
 import { NodeSha256Hasher } from "./adapters/outbound/crypto/node-sha256-hasher";
 import { LocalOnnxEmbeddingAdapter } from "./adapters/outbound/embeddings/local-onnx-embedding-adapter";
+import {
+  DynamicLlmProviderFactory,
+  SmartModelRouter,
+} from "./adapters/outbound/llm";
+import { TursoAiRegistryAdapter } from "./adapters/outbound/persistence/turso-ai-registry-adapter";
 import { TursoVectorSearchAdapter } from "./adapters/outbound/persistence/turso-vector-search-adapter";
+import {
+  RedisCircuitBreakerAdapter,
+  RedisQuotaAdapter,
+} from "./adapters/outbound/redis";
+import {
+  GroqPromptGuardAdapter,
+  SearxngWebResearchAdapter,
+} from "./adapters/outbound/research";
+import { BustRegistryCacheService } from "./application/services/bust-registry-cache-service";
 import { HealthService } from "./application/services/health-service";
 import { IndexEntityService } from "./application/services/index-entity-service";
+import { ManageCircuitBreakersService } from "./application/services/manage-circuit-breakers-service";
+import { ProbeModelService } from "./application/services/probe-model-service";
 import { SearchVectorsService } from "./application/services/search-vectors-service";
 
 export function buildProductionAgentApp() {
@@ -13,6 +29,18 @@ export function buildProductionAgentApp() {
   const vectorStore = new TursoVectorSearchAdapter(dbConnection.client);
   const hasher = new NodeSha256Hasher();
   const tokenVerifier = new JoseJwtVerifier();
+
+  const aiRegistry = new TursoAiRegistryAdapter({ database: db });
+  const circuitBreaker = new RedisCircuitBreakerAdapter();
+  const quota = new RedisQuotaAdapter();
+  const providerFactory = new DynamicLlmProviderFactory({ circuitBreaker });
+  const llmGateway = new SmartModelRouter({
+    aiRegistry,
+    circuitBreaker,
+    providerFactory,
+  });
+  const promptGuard = new GroqPromptGuardAdapter({ llmGateway });
+  const webResearch = new SearxngWebResearchAdapter({ promptGuard });
 
   const indexEntity = new IndexEntityService({
     embeddings,
@@ -27,15 +55,37 @@ export function buildProductionAgentApp() {
     vectorStore,
     embeddings,
   });
+  const probeModel = new ProbeModelService({
+    llmGateway,
+    aiRegistry,
+  });
+  const manageCircuitBreakers = new ManageCircuitBreakersService(
+    circuitBreaker
+  );
+  const bustRegistryCache = new BustRegistryCacheService({
+    aiRegistry,
+    llmGateway,
+  });
 
   const app = createAgentApp({
     tokenVerifier,
     indexEntity,
     searchVectors,
     healthCheck,
+    probeModel,
+    manageCircuitBreakers,
+    bustRegistryCache,
   });
 
-  return { app, embeddings };
+  return {
+    app,
+    embeddings,
+    llmGateway,
+    promptGuard,
+    webResearch,
+    quota,
+    circuitBreaker,
+  };
 }
 
 if (import.meta.main) {

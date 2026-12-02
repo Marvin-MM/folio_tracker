@@ -1,0 +1,91 @@
+name: folio-agent-vps
+
+services:
+  agent-api:
+    build:
+      context: ../..
+      dockerfile: apps/agent-api/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.vps
+    environment:
+      NODE_ENV: production
+      AGENT_API_PORT: "4000"
+      EMBEDDING_CACHE_DIR: /var/cache/folio-embeddings
+      SEARXNG_BASE_URL: http://searxng:8080
+    expose:
+      - "4000"
+    volumes:
+      - embeddings_cache:/var/cache/folio-embeddings
+    depends_on:
+      searxng:
+        condition: service_started
+    networks:
+      - folio_internal
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    # Strictly internal: zero published host ports — reachable ONLY from agent-api
+    expose:
+      - "8080"
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?SEARXNG_SECRET must be set in .env.vps}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng_data:/etc/searxng/data
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    networks:
+      - folio_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      AGENT_API_DOMAIN: ${AGENT_API_DOMAIN:?AGENT_API_DOMAIN must be set in .env.vps}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      agent-api:
+        condition: service_healthy
+    networks:
+      - folio_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  folio_internal:
+    driver: bridge
+
+volumes:
+  embeddings_cache:
+  searxng_data:
+  caddy_data:
+  caddy_config:

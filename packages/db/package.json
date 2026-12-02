@@ -9,7 +9,8 @@
     "./migrations": "./src/migrations.ts",
     "./retry": "./src/retry.ts",
     "./schema": "./src/schema/index.ts",
-    "./schema/*": "./src/schema/*.ts"
+    "./schema/*": "./src/schema/*.ts",
+    "./seed-ai-defaults": "./src/seed-ai-defaults.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
@@ -18,6 +19,7 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:seed-ai": "bun src/seed-ai-defaults.ts",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
