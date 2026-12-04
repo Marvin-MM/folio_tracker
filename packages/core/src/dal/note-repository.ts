@@ -18,6 +18,7 @@ export interface NoteWithReminders {
 }
 
 export interface NoteAuthMetadata {
+  updatedAt: number;
   id: string;
   userId: string;
   projectId: string | null;
@@ -35,6 +36,7 @@ export interface CreateNoteRowInput {
 }
 
 export interface UpdateNoteRowInput {
+  expectedUpdatedAt?: number;
   title?: string;
   content?: string;
   tags?: string[];
@@ -112,9 +114,7 @@ export function normalizeNoteTags(tags: string[] | undefined): string[] {
 function buildNoteUpdates(
   patch: UpdateNoteRowInput
 ): Partial<typeof notes.$inferInsert> {
-  const updates: Partial<typeof notes.$inferInsert> = {
-    updatedAt: Date.now(),
-  };
+  const updates: Partial<typeof notes.$inferInsert> = {};
   if (patch.title !== undefined) updates.title = patch.title;
   if (patch.content !== undefined) updates.content = patch.content;
   if (patch.tags !== undefined) {
@@ -169,7 +169,7 @@ export class DrizzleNoteRepository implements NoteRepository {
       );
     const [updated] = await this.database
       .update(notes)
-      .set({ isPinned: sql`NOT ${notes.isPinned}`, updatedAt: Date.now() })
+      .set({ isPinned: sql`NOT ${notes.isPinned}`, updatedAt: sql`max(${notes.updatedAt} + 1, ${Date.now()})` })
       .where(
         and(
           eq(notes.id, noteId),
@@ -190,6 +190,7 @@ export class DrizzleNoteRepository implements NoteRepository {
     const [row] = await executor
       .select({
         id: notes.id,
+        updatedAt: notes.updatedAt,
         userId: notes.userId,
         projectId: notes.projectId,
         title: notes.title,
@@ -226,9 +227,10 @@ export class DrizzleNoteRepository implements NoteRepository {
   ): Promise<NoteRecord | null> {
     const [updated] = await executor
       .update(notes)
-      .set(buildNoteUpdates(patch))
+      .set({ ...buildNoteUpdates(patch), updatedAt: sql`max(${notes.updatedAt} + 1, ${Date.now()})` })
       .where(
-        and(eq(notes.id, noteId), eq(notes.userId, userId), isNull(notes.projectId))
+        and(eq(notes.id, noteId), eq(notes.userId, userId), isNull(notes.projectId),
+          patch.expectedUpdatedAt !== undefined ? eq(notes.updatedAt, patch.expectedUpdatedAt) : undefined)
       )
       .returning();
 
@@ -243,8 +245,9 @@ export class DrizzleNoteRepository implements NoteRepository {
   ): Promise<NoteRecord | null> {
     const [updated] = await executor
       .update(notes)
-      .set(buildNoteUpdates(patch))
-      .where(and(eq(notes.id, noteId), eq(notes.projectId, projectId)))
+      .set({ ...buildNoteUpdates(patch), updatedAt: sql`max(${notes.updatedAt} + 1, ${Date.now()})` })
+      .where(and(eq(notes.id, noteId), eq(notes.projectId, projectId),
+        patch.expectedUpdatedAt !== undefined ? eq(notes.updatedAt, patch.expectedUpdatedAt) : undefined))
       .returning();
 
     return updated ?? null;

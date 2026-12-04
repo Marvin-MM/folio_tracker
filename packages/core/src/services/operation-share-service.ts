@@ -76,6 +76,7 @@ export interface OperationShareDashboardPayload {
   operationId: string;
   operationTitle: string;
   operationSlug: string;
+  editVersion: number;
   visibility: "private" | "unlisted" | "public";
   allowForking: boolean;
   shareWithProject: boolean;
@@ -199,6 +200,7 @@ export class OperationShareService {
       operationId: operation.id,
       operationTitle: operation.title,
       operationSlug: operation.slug,
+      editVersion: operation.editVersion,
       visibility: operation.visibility,
       allowForking: operation.allowForking,
       shareWithProject: operation.shareWithProject,

@@ -6,6 +6,7 @@ import {
 import {
   ForbiddenError,
   NotFoundError,
+  ConcurrencyConflictError,
   ValidationError,
 } from "@repo/core/dal/errors";
 import type { NoteWithReminders } from "@repo/core/dal/note-repository";
@@ -59,6 +60,7 @@ export interface ProjectServiceDeps {
   reminders?: ReminderRepository;
   membershipLookup?: ProjectMembershipLookup;
   eventBus?: EventBus;
+  reminderService?: ReminderService;
 }
 
 export class ProjectService {
@@ -74,7 +76,7 @@ export class ProjectService {
     this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
     this.membershipLookup =
       deps.membershipLookup ?? createDrizzleMembershipLookup(this.database);
-    this.reminderService = new ReminderService({
+    this.reminderService = deps.reminderService ?? new ReminderService({
       database: this.database,
       reminders: this.reminders,
       eventBus: deps.eventBus ?? defaultEventBus,
@@ -176,6 +178,7 @@ export class ProjectService {
       description?: string | null;
       colorToken?: ProjectColorToken;
       isArchived?: boolean;
+      expectedUpdatedAt?: number;
     }
   ): Promise<ProjectRecord> {
     if (patch.name !== undefined && !patch.name.trim()) {
@@ -185,9 +188,16 @@ export class ProjectService {
     return withDbRetry(() =>
       this.database.transaction(async (tx) => {
         await assertProjectRole(projectId, actorId, ["owner"], this.membershipLookup, tx);
+        if (patch.expectedUpdatedAt !== undefined) {
+          const latest = await this.projects.getProjectById(projectId, tx);
+          if (latest?.updatedAt !== patch.expectedUpdatedAt) {
+            throw new ConcurrencyConflictError("The project changed. Reopen settings to review the latest version.");
+          }
+        }
         const updated = await this.projects.updateProject(
           projectId,
           {
+            expectedUpdatedAt: patch.expectedUpdatedAt,
             ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
             ...(patch.description !== undefined
               ? { description: patch.description?.trim() || null }
@@ -203,6 +213,7 @@ export class ProjectService {
         );
 
         if (!updated) {
+          if (patch.expectedUpdatedAt !== undefined) throw new ConcurrencyConflictError("The project changed. Reopen settings to review the latest version.");
           throw new NotFoundError("Project not found.");
         }
 

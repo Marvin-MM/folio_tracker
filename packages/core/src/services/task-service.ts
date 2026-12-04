@@ -11,6 +11,7 @@ import {
   ForbiddenError,
   MonthLockedError,
   NotFoundError,
+  ConcurrencyConflictError,
   ValidationError,
 } from "@repo/core/dal/errors";
 import {
@@ -70,6 +71,7 @@ export interface CreateTaskInput {
 }
 
 export interface UpdateTaskInput {
+  expectedUpdatedAt?: number;
   title?: string;
   description?: string | null;
   status?: TaskStatus;
@@ -89,6 +91,7 @@ export interface TaskServiceDeps {
   membershipLookup?: ProjectMembershipLookup;
   reminderService?: ReminderService;
   eventBus?: EventBus;
+  now?: () => number;
 }
 
 export class TaskService {
@@ -101,9 +104,11 @@ export class TaskService {
   private readonly membershipLookup: ProjectMembershipLookup;
   private readonly reminderService: ReminderService;
   private readonly eventBus: EventBus;
+  private readonly now: () => number;
 
   constructor(deps: TaskServiceDeps = {}) {
     this.database = deps.database ?? db;
+    this.now = deps.now ?? (() => Date.now());
     this.tasks = deps.tasks ?? new DrizzleTaskRepository(this.database);
     this.reminders = deps.reminders ?? new DrizzleReminderRepository(this.database);
     this.projects = deps.projects ?? new DrizzleProjectRepository(this.database);
@@ -381,7 +386,7 @@ export class TaskService {
         }
         await this.assertCanMutateTask(existing, userId, tx);
 
-        const nowMs = Date.now();
+        const nowMs = this.now();
         const completedAt = nextStatus === "done" ? nowMs : null;
         const updated = existing.projectId
           ? await this.tasks.updateProjectTask(
@@ -481,6 +486,9 @@ export class TaskService {
           throw new NotFoundError("Task not found.");
         }
         await this.assertCanMutateTask(existing, userId, tx);
+        if (input.expectedUpdatedAt !== undefined && existing.updatedAt !== input.expectedUpdatedAt) {
+          throw new ConcurrencyConflictError("The task changed. Reopen it to review the latest version.");
+        }
 
         const targetProjectId =
           input.projectId !== undefined ? input.projectId : existing.projectId;
@@ -497,7 +505,7 @@ export class TaskService {
           await this.validateAssignee(targetProjectId, input.assigneeId, tx);
         }
 
-        const nowMs = Date.now();
+        const nowMs = this.now();
         const completedAt =
           input.status !== undefined
             ? input.status === "done"
@@ -506,6 +514,7 @@ export class TaskService {
             : undefined;
 
         const patch = {
+          expectedUpdatedAt: input.expectedUpdatedAt,
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           ...(input.description !== undefined
             ? { description: input.description }
@@ -533,6 +542,7 @@ export class TaskService {
           : await this.tasks.updatePersonalTask(taskId, userId, patch, tx);
 
         if (!updated) {
+          if (input.expectedUpdatedAt !== undefined) throw new ConcurrencyConflictError("The task changed. Reopen it to review the latest version.");
           throw new NotFoundError("Task not found.");
         }
 

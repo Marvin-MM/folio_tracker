@@ -120,7 +120,6 @@ export function zonedWallClockToUtcMs(
     return null;
   }
 
-  const year = Number(dateMatch[1]);
   const month = Number(dateMatch[2]);
   const day = Number(dateMatch[3]);
   const hours = Number(timeMatch[1]);
@@ -140,8 +139,8 @@ export function zonedWallClockToUtcMs(
   }
 
   const tz = safeTimezone(timezone);
-  const localWallClock = new Date(year, month - 1, day, hours, minutes, 0, 0);
-  const utcDate = fromZonedTime(localWallClock, tz);
+  const localIso = `${dateStr.trim()}T${timeStr.trim()}:00`;
+  const utcDate = fromZonedTime(localIso, tz);
   const ms = utcDate.getTime();
   return Number.isNaN(ms) ? null : ms;
 }

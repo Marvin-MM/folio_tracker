@@ -602,7 +602,7 @@ export class DrizzleOperationRepository implements OperationRepository {
     const setPayload: Record<string, unknown> = {
       ...input.patch,
       editVersion: sql`${operations.editVersion} + 1`,
-      updatedAt: input.nowMs,
+      updatedAt: sql`max(${operations.updatedAt} + 1, ${input.nowMs})`,
     };
 
     if (input.incrementCurrentVersion) {
@@ -649,7 +649,7 @@ export class DrizzleOperationRepository implements OperationRepository {
       .set({
         ...patch,
         editVersion: sql`${operations.editVersion} + 1`,
-        updatedAt: patch.updatedAt ?? Date.now(),
+        updatedAt: sql`max(${operations.updatedAt} + 1, ${patch.updatedAt ?? Date.now()})`,
       })
       .where(
         and(eq(operations.id, operationId), eq(operations.ownerId, ownerId))

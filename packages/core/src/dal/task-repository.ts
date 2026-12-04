@@ -37,6 +37,7 @@ export interface TaskListQueryResult {
 }
 
 export interface TaskAuthMetadata {
+  updatedAt: number;
   id: string;
   userId: string;
   projectId: string | null;
@@ -69,6 +70,7 @@ export interface CreateTaskRowInput {
 }
 
 export interface UpdateTaskRowInput {
+  expectedUpdatedAt?: number;
   title?: string;
   description?: string | null;
   status?: TaskStatus;
@@ -213,6 +215,7 @@ export class DrizzleTaskRepository implements TaskRepository {
     const [row] = await executor
       .select({
         id: tasks.id,
+        updatedAt: tasks.updatedAt,
         userId: tasks.userId,
         projectId: tasks.projectId,
         assigneeId: tasks.assigneeId,
@@ -274,14 +277,16 @@ export class DrizzleTaskRepository implements TaskRepository {
     patch: UpdateTaskRowInput,
     executor: DbExecutor = this.database
   ): Promise<TaskRecord | null> {
+    const { expectedUpdatedAt, ...changes } = patch;
     const [updated] = await executor
       .update(tasks)
       .set({
-        ...patch,
-        updatedAt: Date.now(),
+        ...changes,
+        updatedAt: sql`max(${tasks.updatedAt} + 1, ${Date.now()})`,
       })
       .where(
-        and(eq(tasks.id, taskId), eq(tasks.userId, userId), isNull(tasks.projectId))
+        and(eq(tasks.id, taskId), eq(tasks.userId, userId), isNull(tasks.projectId),
+          expectedUpdatedAt !== undefined ? eq(tasks.updatedAt, expectedUpdatedAt) : undefined)
       )
       .returning();
 
@@ -294,13 +299,15 @@ export class DrizzleTaskRepository implements TaskRepository {
     patch: UpdateTaskRowInput,
     executor: DbExecutor = this.database
   ): Promise<TaskRecord | null> {
+    const { expectedUpdatedAt, ...changes } = patch;
     const [updated] = await executor
       .update(tasks)
       .set({
-        ...patch,
-        updatedAt: Date.now(),
+        ...changes,
+        updatedAt: sql`max(${tasks.updatedAt} + 1, ${Date.now()})`,
       })
-      .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)))
+      .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId),
+        expectedUpdatedAt !== undefined ? eq(tasks.updatedAt, expectedUpdatedAt) : undefined))
       .returning();
 
     return updated ?? null;
@@ -357,7 +364,6 @@ export class DrizzleTaskRepository implements TaskRepository {
     if (ordered.length === 0) return 0;
 
     const freshKeys = generateEvenPositions(ordered.length);
-    const now = Date.now();
     const chunkSize = 200;
 
     for (let start = 0; start < ordered.length; start += chunkSize) {
@@ -377,7 +383,7 @@ export class DrizzleTaskRepository implements TaskRepository {
             );
       await executor
         .update(tasks)
-        .set({ position: caseExpr, updatedAt: now })
+        .set({ position: caseExpr })
         .where(chunkPredicate);
     }
 
@@ -399,7 +405,7 @@ export class DrizzleTaskRepository implements TaskRepository {
       .set({
         status: params.completed ? "done" : "todo",
         completedAt: params.completed ? params.nowMs : null,
-        updatedAt: params.nowMs,
+        updatedAt: sql`max(${tasks.updatedAt} + 1, ${params.nowMs})`,
       })
       .where(
         and(
@@ -484,7 +490,7 @@ export class DrizzleTaskRepository implements TaskRepository {
         .set({
           status: "done",
           completedAt: params.nowMs,
-          updatedAt: params.nowMs,
+          updatedAt: sql`max(${tasks.updatedAt} + 1, ${params.nowMs})`,
         })
         .where(and(eq(tasks.userId, params.userId), inArray(tasks.id, ids)))
         .returning({ id: tasks.id });
@@ -498,7 +504,7 @@ export class DrizzleTaskRepository implements TaskRepository {
         .set({
           status: "todo",
           completedAt: null,
-          updatedAt: params.nowMs,
+          updatedAt: sql`max(${tasks.updatedAt} + 1, ${params.nowMs})`,
         })
         .where(and(eq(tasks.userId, params.userId), inArray(tasks.id, ids)))
         .returning({ id: tasks.id });

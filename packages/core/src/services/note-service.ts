@@ -6,6 +6,7 @@ import {
 import {
   ForbiddenError,
   NotFoundError,
+  ConcurrencyConflictError,
   ValidationError,
 } from "@repo/core/dal/errors";
 import {
@@ -40,6 +41,7 @@ export interface CreateNoteInput {
 }
 
 export interface UpdateNoteInput {
+  expectedUpdatedAt?: number;
   title?: string;
   content?: string;
   tags?: string[];
@@ -200,6 +202,9 @@ export class NoteService {
           throw new NotFoundError("Note not found.");
         }
         await this.assertCanMutateNote(existing, userId, tx);
+        if (input.expectedUpdatedAt !== undefined && existing.updatedAt !== input.expectedUpdatedAt) {
+          throw new ConcurrencyConflictError("The note changed. Reopen it to review the latest version.");
+        }
 
         if (input.projectId && input.projectId !== existing.projectId) {
           await assertProjectRole(
@@ -212,6 +217,7 @@ export class NoteService {
         }
 
         const patch = {
+          expectedUpdatedAt: input.expectedUpdatedAt,
           ...(input.title !== undefined ? { title: input.title.trim() } : {}),
           ...(input.content !== undefined ? { content: input.content } : {}),
           ...(input.tags !== undefined ? { tags: input.tags } : {}),
@@ -231,6 +237,7 @@ export class NoteService {
           : await this.notes.updatePersonalNote(noteId, userId, patch, tx);
 
         if (!updated) {
+          if (input.expectedUpdatedAt !== undefined) throw new ConcurrencyConflictError("The note changed. Reopen it to review the latest version.");
           throw new NotFoundError("Note not found.");
         }
 

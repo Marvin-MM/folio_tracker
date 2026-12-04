@@ -1,4 +1,4 @@
-import { type SQL, and, asc, count, desc, eq, gt, inArray } from "drizzle-orm";
+import { type SQL, and, asc, count, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, type AppDatabase, type DbExecutor } from "@repo/db";
 import {
   notes,
@@ -71,6 +71,7 @@ export interface ProjectRepository {
   updateProject(
     projectId: string,
     patch: {
+      expectedUpdatedAt?: number;
       name?: string;
       description?: string | null;
       colorToken?: string;
@@ -243,6 +244,7 @@ export class DrizzleProjectRepository implements ProjectRepository {
   async updateProject(
     projectId: string,
     patch: {
+      expectedUpdatedAt?: number;
       name?: string;
       description?: string | null;
       colorToken?: string;
@@ -250,13 +252,14 @@ export class DrizzleProjectRepository implements ProjectRepository {
     },
     executor: DbExecutor = this.database
   ): Promise<ProjectRecord | null> {
+    const { expectedUpdatedAt, ...changes } = patch;
     const [updated] = await executor
       .update(projects)
       .set({
-        ...patch,
-        updatedAt: Date.now(),
+        ...changes,
+        updatedAt: sql`max(${projects.updatedAt} + 1, ${Date.now()})`,
       })
-      .where(eq(projects.id, projectId))
+      .where(and(eq(projects.id, projectId), expectedUpdatedAt !== undefined ? eq(projects.updatedAt, expectedUpdatedAt) : undefined))
       .returning();
     return updated ?? null;
   }
@@ -440,7 +443,7 @@ export class DrizzleProjectRepository implements ProjectRepository {
     for (const [projectId, nextOwnerId] of replacementByProject) {
       await executor
         .update(projects)
-        .set({ ownerId: nextOwnerId, updatedAt: now })
+        .set({ ownerId: nextOwnerId, updatedAt: sql`max(${projects.updatedAt} + 1, ${now})` })
         .where(and(eq(projects.id, projectId), eq(projects.ownerId, userId)));
       reassigned += 1;
     }
@@ -516,7 +519,7 @@ export class DrizzleProjectRepository implements ProjectRepository {
   ): Promise<number> {
     const updated = await executor
       .update(tasks)
-      .set({ assigneeId: null, updatedAt: Date.now() })
+      .set({ assigneeId: null, updatedAt: sql`max(${tasks.updatedAt} + 1, ${Date.now()})` })
       .where(and(eq(tasks.projectId, projectId), eq(tasks.assigneeId, userId)))
       .returning({ id: tasks.id });
     return updated.length;

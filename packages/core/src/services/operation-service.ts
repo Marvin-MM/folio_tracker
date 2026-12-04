@@ -199,6 +199,7 @@ export interface RollbackOperationVersionInput {
 }
 
 export interface UpdateOperationVisibilityInput {
+  expectedEditVersion?: number;
   visibility: OperationVisibility;
   allowForking?: boolean;
   acknowledgeWarnings?: boolean;
@@ -879,6 +880,9 @@ export class OperationService {
         );
 
         const existing = access.operation;
+        if (input.expectedEditVersion !== undefined && existing.editVersion !== input.expectedEditVersion) {
+          throw new ConcurrencyConflictError();
+        }
         const latestVersion = await this.operations.getLatestVersion(
           existing.id,
           tx
@@ -909,21 +913,22 @@ export class OperationService {
           nextHash = null;
         }
 
-        const updated = await this.operations.updateOperationSimple(
-          existing.id,
-          existing.ownerId,
+        const updated = await this.operations.updateOperationWithOptimisticLock(
           {
-            visibility: input.visibility,
-            unlistedTokenHash: nextHash,
-            ...(input.allowForking !== undefined
-              ? { allowForking: input.allowForking }
-              : {}),
-            updatedAt: nowMs,
+            operationId: existing.id,
+            expectedEditVersion: existing.editVersion,
+            incrementCurrentVersion: false,
+            patch: {
+              visibility: input.visibility,
+              unlistedTokenHash: nextHash,
+              ...(input.allowForking !== undefined ? { allowForking: input.allowForking } : {}),
+            },
+            nowMs,
           },
           tx
         );
         if (!updated) {
-          throw new NotFoundError("Operation not found.");
+          throw new ConcurrencyConflictError();
         }
 
         const ownerRow = await this.users.getById(existing.ownerId, tx);

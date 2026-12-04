@@ -622,7 +622,7 @@ export class DrizzleHabitRepository implements HabitRepository {
       .update(habits)
       .set({
         ...patch,
-        updatedAt: Date.now(),
+        updatedAt: sql`max(${habits.updatedAt} + 1, ${Date.now()})`,
       })
       .where(and(eq(habits.id, habitId), eq(habits.userId, userId)))
       .returning();
@@ -647,7 +647,7 @@ export class DrizzleHabitRepository implements HabitRepository {
         .set({
           ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
           ...(patch.isArchived !== undefined ? { isArchived: patch.isArchived } : {}),
-          updatedAt: now,
+          updatedAt: sql`max(${habits.updatedAt} + 1, ${now})`,
         })
         .where(and(eq(habits.id, patch.habitId), eq(habits.userId, userId)));
 
@@ -903,7 +903,7 @@ export class DrizzleHabitRepository implements HabitRepository {
       const caseExpr = sql`CASE ${sql.join(caseParts, sql` `)} ELSE ${habits.position} END`;
       await executor
         .update(habits)
-        .set({ position: caseExpr, updatedAt: now })
+        .set({ position: caseExpr, updatedAt: sql`max(${habits.updatedAt} + 1, ${now})` })
         .where(and(inArray(habits.id, ids), eq(habits.userId, userId)));
     }
 
