@@ -2,6 +2,7 @@ import {
   APICallError,
   createUIMessageStream,
   generateText,
+  ToolChoiceViolationError,
   stepCountIs,
   streamText,
   tool,
@@ -16,6 +17,7 @@ import {
   type ProbeStatus,
 } from "@repo/contracts";
 import { z } from "zod";
+import { DalError } from "@repo/core/dal/errors";
 import type { AiRegistryPort } from "../../../application/ports/outbound/ai-registry-port";
 import type { CircuitBreakerPort } from "../../../application/ports/outbound/circuit-breaker-port";
 import type {
@@ -30,6 +32,7 @@ import type {
   RoutedCandidate,
 } from "../../../domain/entities/routing";
 import {
+  AgentDomainError,
   AgentValidationError,
   NoHealthyModelError,
 } from "../../../domain/errors/agent-errors";
@@ -87,16 +90,26 @@ function extractErrorMeta(error: unknown): {
   return { message: String(error) };
 }
 
-function isUserVisibleChunk(chunk: UIMessageChunk): boolean {
-  return (
-    chunk.type === "text-delta" ||
-    chunk.type === "reasoning-delta" ||
-    chunk.type === "tool-input-start" ||
-    chunk.type === "tool-input-delta" ||
-    chunk.type === "tool-input-available" ||
-    chunk.type === "tool-output-available" ||
-    chunk.type === "file"
-  );
+// Retry after local reads only. UI continuations, external research and proposals
+// can have observable effects and must never be run again by failover.
+const RETRYABLE_LOOKUP_TOOLS = new Set([
+  "getWorkspaceSnapshot", "findWritableProjects", "findWritableNotes", "findAssignableMembers",
+  "resolveLocalTimes", "getTasks", "findWritableTasks", "getHabitsForDate", "getHabitMonthSummary",
+  "semanticSearchWorkspace", "findOwnedOperations",
+]);
+
+function safeModelError(error: unknown): string {
+  return error instanceof AgentDomainError || error instanceof DalError
+    ? error.message
+    : "The model could not complete the request.";
+}
+
+function safeProbeError(error: unknown): string {
+  const { statusCode } = extractErrorMeta(error);
+  if (statusCode !== undefined) return `The provider returned HTTP ${statusCode}.`;
+  if (ToolChoiceViolationError.isInstance(error)) return "The model did not make the required tool call.";
+  if (error instanceof Error && error.name === "TimeoutError") return "The provider probe timed out.";
+  return safeModelError(error);
 }
 
 function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
@@ -200,6 +213,9 @@ export class SmartModelRouter implements LlmGatewayPort {
           }
 
           const candidate = failoverPlan[attempt]!;
+          const attemptController = new AbortController();
+          const attemptSignal = request.abortSignal
+            ? AbortSignal.any([request.abortSignal, attemptController.signal]) : attemptController.signal;
           await this.circuitBreaker.recordTelemetry(
             candidate.provider.slug,
             candidate.model.modelId,
@@ -207,15 +223,34 @@ export class SmartModelRouter implements LlmGatewayPort {
           );
 
           let emittedVisibleChunk = false;
+          let finished = false;
+          let inputTokens = 0;
+          let outputTokens = 0;
+          let collectParts: () => Record<string, unknown>[] = () => [];
           let activeReader: {
             cancel: (reason?: unknown) => Promise<void>;
           } | null = null;
+          const finishAttempt = async (failed: boolean, aborted: boolean) => {
+            if (finished) return;
+            finished = true;
+            try {
+              await request.onFinish?.({
+                providerSlug: candidate.provider.slug,
+                modelId: candidate.model.modelId,
+                inputTokens,
+                outputTokens,
+                aborted,
+                failed,
+                parts: collectParts(),
+              });
+            } catch {
+              console.warn("Agent stream completion could not be recorded.");
+            }
+          };
 
           try {
             const languageModel = await this.resolveModel(candidate);
             let streamError: unknown = null;
-            let capturedInputTokens = 0;
-            let capturedOutputTokens = 0;
             const textPartsById = new Map<string, string>();
             const toolPartsByCallId = new Map<
               string,
@@ -237,7 +272,7 @@ export class SmartModelRouter implements LlmGatewayPort {
                   id,
                   (textPartsById.get(id) ?? "") + String(raw.delta ?? "")
                 );
-              } else if (chunk.type === "tool-input-available") {
+              } else if (chunk.type === "tool-input-available" || chunk.type === "tool-input-error") {
                 const callId = String(raw.toolCallId ?? "");
                 const toolName = String(raw.toolName ?? "");
                 if (callId && toolName) {
@@ -247,24 +282,26 @@ export class SmartModelRouter implements LlmGatewayPort {
                   toolPartsByCallId.set(callId, {
                     type: `tool-${toolName}`,
                     toolCallId: callId,
-                    state: "input-available",
+                    state: chunk.type === "tool-input-error" ? "output-error" : "input-available",
                     input: raw.input,
+                    ...(chunk.type === "tool-input-error" ? { errorText: raw.errorText } : {}),
                   });
                 }
-              } else if (chunk.type === "tool-output-available") {
+              } else if (chunk.type === "tool-output-available" || chunk.type === "tool-output-error") {
                 const callId = String(raw.toolCallId ?? "");
                 const existing = toolPartsByCallId.get(callId);
                 if (existing) {
                   toolPartsByCallId.set(callId, {
                     ...existing,
-                    state: "output-available",
-                    output: raw.output,
+                    ...(chunk.type === "tool-output-error"
+                      ? { state: "output-error", errorText: raw.errorText }
+                      : { state: "output-available", output: raw.output }),
                   });
                 }
               }
             };
 
-            const buildCollectedParts = (): Record<string, unknown>[] => {
+            collectParts = (): Record<string, unknown>[] => {
               const parts: Record<string, unknown>[] = [];
               for (const ref of orderedPartRefs) {
                 if (ref.kind === "text") {
@@ -294,43 +331,46 @@ export class SmartModelRouter implements LlmGatewayPort {
               instructions: request.instructions,
               messages: resolvedMessages,
               tools: request.tools as ToolSet | undefined,
-              ...(request.maxSteps && request.maxSteps > 1
-                ? { stopWhen: stepCountIs(request.maxSteps) }
-                : {}),
+              prepareStep: ({ stepNumber }) => stepNumber === 0 && request.firstTool
+                ? { toolChoice: { type: "tool", toolName: request.firstTool } } : undefined,
+              stopWhen: [
+                stepCountIs(request.maxSteps ?? 1),
+                ({ steps }) => steps.at(-1)?.toolResults.some(({ output }) =>
+                  output != null && typeof output === "object" && "proposalId" in output) ?? false,
+              ],
               maxOutputTokens:
                 request.maxOutputTokens ?? candidate.model.maxOutputTokens,
               temperature: request.temperature,
               maxRetries: 0,
-              abortSignal: request.abortSignal,
+              abortSignal: attemptSignal,
+              timeout: { totalMs: 90_000, chunkMs: 35_000 },
               onError: ({ error }) => {
                 streamError = error;
               },
               onEnd: async (event) => {
                 const usage = event.totalUsage;
-                capturedInputTokens = usage?.inputTokens ?? 0;
-                capturedOutputTokens = usage?.outputTokens ?? 0;
+                inputTokens = usage?.inputTokens ?? 0;
+                outputTokens = usage?.outputTokens ?? 0;
                 if (request.onUsage) {
                   await request.onUsage({
                     providerSlug: candidate.provider.slug,
                     modelId: candidate.model.modelId,
-                    inputTokens: capturedInputTokens,
-                    outputTokens: capturedOutputTokens,
+                    inputTokens,
+                    outputTokens,
                   });
                 }
               },
             });
 
             const uiStream = result.toUIMessageStream({
-              sendReasoning: true,
-              onError: (err) => {
-                streamError = err;
-                return err instanceof Error ? err.message : "Model stream error";
-              },
+              sendReasoning: false,
+              onError: safeModelError,
             });
 
             const streamReader = uiStream.getReader();
             activeReader = streamReader;
             const preVisibleBuffer: UIMessageChunk[] = [];
+            const lookupCalls = new Set<string>();
 
             while (true) {
               const { value, done } = await streamReader.read();
@@ -344,12 +384,19 @@ export class SmartModelRouter implements LlmGatewayPort {
                 }
                 break;
               }
+              if (value.type === "error") streamError ??= new Error(value.errorText);
 
               if (!emittedVisibleChunk) {
                 if (value.type === "error") {
                   throw streamError ?? new Error(value.errorText);
                 }
-                if (isUserVisibleChunk(value)) {
+                if (value.type === "tool-input-available" && RETRYABLE_LOOKUP_TOOLS.has(value.toolName)) {
+                  lookupCalls.add(value.toolCallId);
+                }
+                const commitsResponse = value.type === "text-delta" && value.delta.length > 0 || value.type === "file" ||
+                  ((value.type === "tool-input-available" || value.type === "tool-output-available") &&
+                    !lookupCalls.has(value.toolCallId));
+                if (commitsResponse) {
                   emittedVisibleChunk = true;
                   for (const buffered of preVisibleBuffer) {
                     trackChunk(buffered);
@@ -367,38 +414,27 @@ export class SmartModelRouter implements LlmGatewayPort {
               }
             }
 
-            if (request.onFinish) {
-              await request.onFinish({
-                providerSlug: candidate.provider.slug,
+            if (streamError && !request.abortSignal?.aborted) {
+              const meta = extractErrorMeta(streamError);
+              await this.circuitBreaker.recordFailure({
+                credentialId: candidate.credential.id,
                 modelId: candidate.model.modelId,
-                inputTokens: capturedInputTokens,
-                outputTokens: capturedOutputTokens,
-                aborted: Boolean(request.abortSignal?.aborted),
-                parts: buildCollectedParts(),
-              });
+                providerSlug: candidate.provider.slug,
+                statusCode: meta.statusCode,
+                retryAfterSec: meta.retryAfterSec,
+              }).catch(() => {});
             }
+            await finishAttempt(Boolean(streamError), Boolean(request.abortSignal?.aborted));
 
             return;
           } catch (error) {
+            attemptController.abort();
             if (activeReader) {
               await activeReader.cancel().catch(() => {});
             }
 
             if (request.abortSignal?.aborted) {
-              if (request.onFinish) {
-                try {
-                  await request.onFinish({
-                    providerSlug: candidate.provider.slug,
-                    modelId: candidate.model.modelId,
-                    inputTokens: 0,
-                    outputTokens: 0,
-                    aborted: true,
-                    parts: [],
-                  });
-                } catch {
-                  // Ignore persistence errors during request cancellation
-                }
-              }
+              await finishAttempt(false, true);
               return;
             }
 
@@ -410,10 +446,11 @@ export class SmartModelRouter implements LlmGatewayPort {
               providerSlug: candidate.provider.slug,
               statusCode: meta.statusCode,
               retryAfterSec: meta.retryAfterSec,
-            });
+            }).catch(() => {});
 
             // Once user-visible output has been written, never failover mid-sentence
             if (emittedVisibleChunk) {
+              await finishAttempt(true, false);
               throw error;
             }
 
@@ -426,6 +463,7 @@ export class SmartModelRouter implements LlmGatewayPort {
               );
               writer.write({
                 type: "data-status",
+                transient: true,
                 data: {
                   message: "Switching to fallback model...",
                   fromProvider: candidate.provider.slug,
@@ -435,6 +473,7 @@ export class SmartModelRouter implements LlmGatewayPort {
               continue;
             }
 
+            await finishAttempt(true, false);
             throw error;
           }
         }
@@ -443,10 +482,7 @@ export class SmartModelRouter implements LlmGatewayPort {
           throw lastError;
         }
       },
-      onError: (error) =>
-        error instanceof Error
-          ? error.message
-          : "All configured AI model candidates failed.",
+      onError: safeModelError,
     });
 
     return {
@@ -588,7 +624,9 @@ export class SmartModelRouter implements LlmGatewayPort {
     try {
       const languageModel = await this.resolveModel(candidate);
       const probeSignal =
-        params.abortSignal ?? AbortSignal.timeout(20_000);
+        params.abortSignal
+          ? AbortSignal.any([params.abortSignal, AbortSignal.timeout(20_000)])
+          : AbortSignal.timeout(20_000);
 
       // Stage 1 & 2: HTTP 200 latency + Structured JSON compliance
       const jsonCheck = await generateText({
@@ -596,7 +634,7 @@ export class SmartModelRouter implements LlmGatewayPort {
         instructions:
           'Reply with valid JSON only matching {"ok":true,"echo":"folio-probe"} and nothing else.',
         prompt: "Return the probe confirmation JSON.",
-        maxOutputTokens: 64,
+        maxOutputTokens: 256,
         temperature: 0,
         maxRetries: 0,
         abortSignal: probeSignal,
@@ -653,13 +691,13 @@ export class SmartModelRouter implements LlmGatewayPort {
         } catch (toolErr) {
           errorSummary =
             toolErr instanceof Error
-              ? `Tool probe failed: ${toolErr.message}`
+              ? `Tool probe failed: ${safeProbeError(toolErr)}`
               : "Tool probe failed.";
         }
       }
     } catch (err) {
       errorSummary =
-        err instanceof Error ? err.message : "Provider request failed.";
+        safeProbeError(err);
     }
 
     const latencyMs = Math.max(1, Date.now() - startMs);
@@ -668,6 +706,9 @@ export class SmartModelRouter implements LlmGatewayPort {
       status = "failed";
     } else if (target.model.supportsTools && (!toolCallingOk || !clientToolSchemaOk)) {
       status = "no_tools";
+    } else if (target.model.supportsStructuredOutput && !structuredJsonOk) {
+      status = "failed";
+      errorSummary ??= "The model did not return the expected JSON confirmation.";
     } else {
       status = "healthy";
     }

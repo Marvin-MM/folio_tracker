@@ -6,6 +6,7 @@ import {
 export const REQUIRED_EMBEDDING_DIMENSIONS = 384;
 export const MAX_SNIPPET_CHARS = 400;
 export const MAX_EMBEDDING_TEXT_CHARS = 12_000;
+export const OPERATION_STEP_HASH_PREFIX = "steps-v1:";
 
 export function sanitizeControlChars(input: string): string {
   return input.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ");

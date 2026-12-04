@@ -1,7 +1,8 @@
-import { APICallError, type LanguageModel } from "ai";
+import { APICallError, tool, type LanguageModel, type UIMessageChunk } from "ai";
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createDbConnection } from "@repo/db";
 import { MIGRATIONS_DIR } from "@repo/db/migrations";
 import {
@@ -19,7 +20,7 @@ import {
 } from "../adapters/outbound/redis";
 import type { AiRegistryPort } from "../application/ports/outbound/ai-registry-port";
 import type { AiRegistrySnapshot } from "../domain/entities/routing";
-import { QuotaExceededError } from "../domain/errors/agent-errors";
+import { AgentValidationError, QuotaExceededError } from "../domain/errors/agent-errors";
 
 function createTestSnapshot(): AiRegistrySnapshot {
   return {
@@ -463,7 +464,7 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
 
     // Emitted data-status fallback notification before Candidate 2's text chunks
     const statusChunk = chunks.find((c) => c.type === "data-status");
-    expect(statusChunk).toBeDefined();
+    expect(statusChunk).toMatchObject({ transient: true });
     expect(statusChunk?.data).toMatchObject({
       message: "Switching to fallback model...",
       fromProvider: "groq",
@@ -483,6 +484,115 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
     );
     expect(groqCooldown).toBeDefined();
     expect(groqCooldown?.cooldownRemainingSec).toBeGreaterThanOrEqual(85);
+  });
+
+  it("can recover after a read-only lookup without leaking the failed attempt or replaying a write", async () => {
+    const rejectsSecondStep = (toolName: string) => new MockLanguageModelV3({
+      provider: "groq",
+      modelId: "qwen/qwen3.8-27b",
+      doStream: [
+        { stream: simulateReadableStream({ chunks: [
+          { type: "tool-call", toolCallId: "first-call", toolName, input: "{}" },
+          { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage: ZERO_USAGE },
+        ] }) },
+        { stream: simulateReadableStream({ chunks: [{ type: "error", error: new Error("Provider failed after tool step") }] }) },
+      ],
+    });
+    for (const readOnly of [true, false]) {
+      const circuitBreaker = new RedisCircuitBreakerAdapter({ kind: "memory" });
+      const toolName = readOnly ? "findWritableNotes" : "proposeNoteUpdate";
+      let calls = 0;
+      let fallbackCalls = 0;
+      const primary = rejectsSecondStep(toolName);
+      const fallback = new MockLanguageModelV3({
+        provider: "nvidia_nim", modelId: "meta/llama-3.3-70b-instruct",
+        doStream: async () => {
+          fallbackCalls++;
+          return { stream: simulateReadableStream({ chunks: [
+            { type: "text-start", id: "fallback" },
+            { type: "text-delta", id: "fallback", delta: "Ready after fallback." },
+            { type: "text-end", id: "fallback" },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: ZERO_USAGE },
+          ] }) };
+        },
+      });
+      const router = new SmartModelRouter({
+        aiRegistry: createStubRegistry(createTestSnapshot()),
+        circuitBreaker,
+        providerFactory: new DynamicLlmProviderFactory({ circuitBreaker }),
+        resolveModel: async (candidate) => candidate.provider.slug === "groq" ? primary : fallback,
+      });
+      const finishes: boolean[] = [];
+      const { uiChunkStream } = await router.streamWithFailover({
+        taskProfile: "reasoning_planner", estimatedInputTokens: 1000, requireTools: true,
+        allowPromptLogging: false, instructions: "Be helpful.", maxSteps: 3,
+        messages: [{ role: "user", content: "Update my note." }],
+        tools: { [toolName]: tool({
+          inputSchema: z.object({}),
+          execute: async () => {
+            calls++;
+            return { result: "Tool finished" };
+          },
+        }) },
+        onFinish: async ({ failed }) => { finishes.push(Boolean(failed)); },
+      });
+      const chunks: UIMessageChunk[] = [];
+      for await (const chunk of uiChunkStream) chunks.push(chunk as UIMessageChunk);
+      expect(calls).toBe(1);
+      expect(fallbackCalls).toBe(Number(readOnly));
+      expect(chunks.some(({ type }) => type === "tool-output-available")).toBe(!readOnly);
+      expect(chunks.some(({ type }) => type === "error")).toBe(!readOnly);
+      expect(finishes).toEqual([!readOnly]);
+    }
+  });
+
+  it("keeps a recovered tool validation error out of provider failure state", async () => {
+    const circuitBreaker = new RedisCircuitBreakerAdapter({ kind: "memory" });
+    const model = new MockLanguageModelV3({
+      provider: "groq", modelId: "qwen/qwen3.8-27b",
+      doStream: [
+        { stream: simulateReadableStream({ chunks: [
+          { type: "tool-call", toolCallId: "validation", toolName: "resolveLocalTimes", input: "{}" },
+          { type: "tool-call", toolCallId: "bad-input", toolName: "resolveLocalTimes", input: '{"time":false}' },
+          { type: "tool-call", toolCallId: "second-validation", toolName: "resolveLocalTimes", input: '{"time":"9:30"}' },
+          { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage: ZERO_USAGE },
+        ] }) },
+        { stream: simulateReadableStream({ chunks: [
+          { type: "text-start", id: "text" },
+          { type: "text-delta", id: "text", delta: "Please choose another time." },
+          { type: "text-end", id: "text" },
+          { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: ZERO_USAGE },
+        ] }) },
+      ],
+    });
+    const router = new SmartModelRouter({
+      aiRegistry: createStubRegistry(createTestSnapshot()), circuitBreaker,
+      providerFactory: new DynamicLlmProviderFactory({ circuitBreaker }), resolveModel: async () => model,
+    });
+    const finishes: unknown[] = [];
+    const { uiChunkStream } = await router.streamWithFailover({
+      taskProfile: "reasoning_planner", estimatedInputTokens: 1_000, requireTools: true,
+      allowPromptLogging: false, instructions: "Help with task reminders.", maxSteps: 3,
+      messages: [{ role: "user", content: "Schedule my reminder." }],
+      tools: { resolveLocalTimes: tool({
+        inputSchema: z.object({ time: z.string().optional() }),
+        execute: async (): Promise<{ success: boolean }> => { throw new AgentValidationError("Choose another local time."); },
+      }) },
+      onFinish: async (summary) => { finishes.push(summary); },
+    });
+    const chunks: UIMessageChunk[] = [];
+    for await (const chunk of uiChunkStream) chunks.push(chunk as UIMessageChunk);
+    expect(chunks.map(({ type }) => type)).toContain("tool-input-error");
+    expect(finishes).toHaveLength(1);
+    expect(finishes[0]).toMatchObject({
+      failed: false, parts: [
+        { type: "tool-resolveLocalTimes", state: "output-error", toolCallId: "validation" },
+        { type: "tool-resolveLocalTimes", state: "output-error", toolCallId: "bad-input" },
+        { type: "tool-resolveLocalTimes", state: "output-error", toolCallId: "second-validation" },
+        { type: "text", text: "Please choose another time." },
+      ],
+    });
+    expect((await circuitBreaker.getSnapshot()).cooldowns).toEqual([]);
   });
 
   it("enforces per-user sliding daily quotas via RedisQuotaAdapter", async () => {

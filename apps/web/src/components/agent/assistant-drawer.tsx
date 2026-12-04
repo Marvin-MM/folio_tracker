@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { UIMessage } from "ai";
+import { toast } from "sonner";
 import {
   ArrowUp,
   History,
@@ -18,13 +19,18 @@ import {
   AgentProposalPayloadSchema,
   ProposalToolOutputSchema,
   type AgentProposalPayload,
+  type AgentApprovalMode,
 } from "@repo/contracts";
 import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { AgentSwitch } from "@/components/ui-agent";
 import { cn } from "@/lib/utils";
 import { HabitCheckInCard } from "./cards/habit-check-in-card";
 import { HabitRolloverDiffCard } from "./cards/habit-rollover-diff-card";
 import { OperationDraftCard } from "./cards/operation-draft-card";
+import { WorkspaceChangeCard } from "./cards/workspace-change-card";
 import { TaskAndNoteProposalCard } from "./cards/task-and-note-proposal-card";
+import { ProposalCardFooter } from "./cards/proposal-card-footer";
 import { getPageAwareSuggestions } from "./page-suggestions";
 import { StagedChangesBanner } from "./staged-changes-banner";
 import {
@@ -35,9 +41,19 @@ import {
 export interface AssistantDrawerProps {
   readonly open: boolean;
   readonly onClose: () => void;
+  readonly onMobileCloseAutoFocus?: () => void;
   readonly userId: string;
   readonly timezone: string;
 }
+
+const MOBILE_ASSISTANT_QUERY = "(max-width: 767px)";
+const subscribeMobile = (listener: () => void) => {
+  const media = window.matchMedia(MOBILE_ASSISTANT_QUERY);
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+};
+const readMobile = () => window.matchMedia(MOBILE_ASSISTANT_QUERY).matches;
+const readServerMobile = () => false;
 
 const TOOL_LABELS: Record<string, string> = {
   ui_snapshot: "Reading visible page controls",
@@ -45,6 +61,10 @@ const TOOL_LABELS: Record<string, string> = {
   ui_act: "Updating visible controls",
   getWorkspaceSnapshot: "Reading workspace overview",
   getTasks: "Checking tasks",
+  findWritableProjects: "Finding the project",
+  findWritableTasks: "Finding the task",
+  findAssignableMembers: "Finding the assignee",
+  resolveLocalTimes: "Resolving dates and times",
   getHabitsForDate: "Loading today's habits",
   getHabitMonthSummary: "Reading monthly habit history",
   semanticSearchWorkspace: "Searching notes & operations",
@@ -52,6 +72,11 @@ const TOOL_LABELS: Record<string, string> = {
   researchOperationTopic: "Researching web sources",
   proposeTaskActions: "Preparing task proposal",
   proposeNoteCreate: "Drafting note proposal",
+  proposeNoteUpdate: "Preparing note update",
+  proposeProjectChange: "Preparing project change",
+  proposeOperationRevision: "Preparing private operation revision",
+  findOwnedOperations: "Finding the operation",
+  findWritableNotes: "Finding the note",
   proposeHabitCheckIn: "Preparing habit check-in",
   proposeHabitMonthRollover: "Computing monthly rollover diff",
   proposeOperationDraft: "Drafting private operation",
@@ -92,24 +117,38 @@ function renderInlineMarkdown(text: string): React.ReactNode {
 export function AssistantDrawer({
   open,
   onClose,
+  onMobileCloseAutoFocus,
   userId,
   timezone,
 }: AssistantDrawerProps) {
   const router = useRouter();
+  const mobile = useSyncExternalStore(subscribeMobile, readMobile, readServerMobile);
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [approvalMode, setApprovalMode] = useState<AgentApprovalMode>("review");
+  const followTranscript = useRef(true);
+  const wasOpen = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [input, setInput] = useState<HTMLTextAreaElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachComposer = useCallback((element: HTMLTextAreaElement | null) => {
+    inputRef.current = element;
+    setInput(element);
+  }, []);
 
   const {
     messages,
+    historyRevision,
     status,
+    uiToolsPending,
+    streamNotice,
     error,
     stop,
     sendPrompt,
     activeThreadId,
     threads,
     threadsLoading,
+    threadLoading,
     refreshThreads,
     startNewThread,
     selectThread,
@@ -122,39 +161,70 @@ export function AssistantDrawer({
     metadata,
   } = useAgentChat({ userId, timezone });
 
-  const isStreaming = status === "submitted" || status === "streaming";
+  const isStreaming = status === "submitted" || status === "streaming" || uiToolsPending;
 
   useEffect(() => {
-    if (open) {
-      void refreshThreads();
-      const timer = setTimeout(() => {
-        inputRef.current?.focus();
-      }, 60);
-      return () => clearTimeout(timer);
-    }
+    if (open) void refreshThreads();
   }, [open, refreshThreads]);
 
   useEffect(() => {
+    if (!open || mobile || !input) return;
+    const timer = setTimeout(() => input.focus({ preventScroll: true }), 60);
+    return () => clearTimeout(timer);
+  }, [open, mobile, input]);
+
+  useEffect(() => {
+    if (open && !wasOpen.current) followTranscript.current = true;
+    wasOpen.current = open;
     const container = scrollContainerRef.current;
-    if (open && container) {
+    if (open && container && followTranscript.current) {
       container.scrollTop = container.scrollHeight;
     }
-  }, [messages, open]);
+  }, [messages, open, status, uiToolsPending, error, streamNotice]);
+
+  useLayoutEffect(() => {
+    const element = inputRef.current;
+    if (!input || !element || globalThis.CSS?.supports?.("field-sizing", "content")) return;
+    const resize = () => {
+      element.style.height = "auto";
+      element.style.height = `${element.scrollHeight}px`;
+    };
+    resize();
+    if (!element.parentElement || typeof ResizeObserver === "undefined") return;
+    let width = element.parentElement.clientWidth;
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry?.target.clientWidth;
+      if (nextWidth === undefined || nextWidth === width) return;
+      width = nextWidth;
+      resize();
+    });
+    observer.observe(element.parentElement);
+    return () => observer.disconnect();
+  }, [draft, input]);
 
   if (!open) {
     return null;
   }
 
   const suggestions = getPageAwareSuggestions(pageContext, metadata);
+  const focusComposer = () => inputRef.current?.focus({ preventScroll: true });
+
+  const submitPrompt = async (prompt: string, mode = approvalMode) => {
+    if (isStreaming || threadLoading) return;
+    focusComposer();
+    followTranscript.current = true;
+    await sendPrompt(prompt, mode);
+  };
 
   const handleSubmit = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || isStreaming) return;
+    if (!trimmed || isStreaming || threadLoading) return;
     setDraft("");
-    await sendPrompt(trimmed);
+    await submitPrompt(trimmed);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void handleSubmit();
@@ -174,21 +244,30 @@ export function AssistantDrawer({
       return null;
     }
 
-    const { proposalId, summary, payload, status: initialStatus } =
+    const { proposalId, summary, payload, execution, reviewReason, status: initialStatus } =
       parsedOutput.data;
     const runtimeState: ClientProposalRuntimeState = proposalStates[
       proposalId
     ] ?? {
       status: initialStatus,
-      actionLogId: null,
-      summary: null,
-      createdEntityUrl: null,
+      actionLogId: execution?.actionLogId ?? null,
+      summary: execution?.summary ?? null,
+      createdEntityUrl: execution?.createdEntityUrl ?? null,
       error: null,
+      automatic: Boolean(execution),
+    };
+    const displayState = {
+      ...runtimeState,
+      automatic: runtimeState.automatic ?? Boolean(execution),
+      reviewReason,
     };
 
     const handleApprove = async (editedPayload: AgentProposalPayload) => {
       const checked = AgentProposalPayloadSchema.safeParse(editedPayload);
-      if (!checked.success) return;
+      if (!checked.success) {
+        toast.error(checked.error.issues[0]?.message ?? "Review the selected changes.");
+        return;
+      }
       const result = await executeProposal(proposalId, checked.data);
       if (
         result?.createdEntityUrl &&
@@ -203,7 +282,7 @@ export function AssistantDrawer({
     };
 
     const handleUndo = (actionLogId: string) => {
-      void undoAction(actionLogId, proposalId);
+      void undoAction(actionLogId, proposalId, displayState);
     };
 
     if (payload.proposalType === "habit.check_in") {
@@ -213,7 +292,7 @@ export function AssistantDrawer({
           proposalId={proposalId}
           summary={summary}
           initialPayload={payload}
-          state={runtimeState}
+          state={displayState}
           onApprove={(edited) => void handleApprove(edited)}
           onReject={handleReject}
           onUndo={handleUndo}
@@ -228,7 +307,7 @@ export function AssistantDrawer({
           proposalId={proposalId}
           summary={summary}
           initialPayload={payload}
-          state={runtimeState}
+          state={displayState}
           onApprove={(edited) => void handleApprove(edited)}
           onReject={handleReject}
           onUndo={handleUndo}
@@ -242,7 +321,7 @@ export function AssistantDrawer({
           key={key}
           proposalId={proposalId}
           initialPayload={payload}
-          state={runtimeState}
+          state={displayState}
           onApprove={(edited) => void handleApprove(edited)}
           onReject={handleReject}
           onUndo={handleUndo}
@@ -262,7 +341,7 @@ export function AssistantDrawer({
           summary={summary}
           initialPayload={payload}
           timezone={timezone}
-          state={runtimeState}
+          state={displayState}
           onApprove={(edited) => void handleApprove(edited)}
           onReject={handleReject}
           onUndo={handleUndo}
@@ -270,7 +349,20 @@ export function AssistantDrawer({
       );
     }
 
-    return null;
+    if (payload.proposalType === "operation.revise_draft" || payload.proposalType === "note.update" ||
+      payload.proposalType === "project.create" || payload.proposalType === "project.update") {
+      return <WorkspaceChangeCard key={key} proposalId={proposalId} payload={payload}
+        state={displayState} onApprove={(edited) => void handleApprove(edited)}
+        onReject={handleReject} onUndo={handleUndo} />;
+    }
+
+    return (
+      <div key={key} className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
+        <p>{summary}</p>
+        <ProposalCardFooter state={displayState} approveLabel="Apply change" confirmPrompt="Apply this workspace change?"
+          onApprove={() => void handleApprove(payload)} onReject={handleReject} onUndo={handleUndo} />
+      </div>
+    );
   };
 
   const renderMessage = (message: UIMessage) => {
@@ -287,7 +379,7 @@ export function AssistantDrawer({
         {message.parts.map((rawPart, partIndex) => {
           const part = rawPart as Record<string, unknown>;
           const partType = String(part.type ?? "");
-          const key = `${message.id}-${partIndex}`;
+          const key = `${historyRevision}-${message.id}-${partIndex}`;
 
           if (partType === "text" && typeof part.text === "string") {
             const text = part.text.trim();
@@ -296,7 +388,7 @@ export function AssistantDrawer({
               <div
                 key={key}
                 className={cn(
-                  "rounded-lg px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap",
+                  "rounded-lg px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]",
                   isUser
                     ? "max-w-[88%] bg-primary text-primary-foreground"
                     : "border border-border bg-card text-foreground"
@@ -331,6 +423,8 @@ export function AssistantDrawer({
             }
 
             const isDone = state === "output-available";
+            const activeMessage = isStreaming && messages.at(-1)?.id === message.id;
+            const stopped = state === "output-error" || (!isDone && !activeMessage);
             return (
               <div
                 key={key}
@@ -338,13 +432,13 @@ export function AssistantDrawer({
               >
                 {isDone ? (
                   <Wrench className="size-3 text-done" aria-hidden="true" />
-                ) : (
+                ) : stopped ? null : (
                   <Loader2
                     className="size-3 animate-spin text-reminder"
                     aria-hidden="true"
                   />
                 )}
-                <span>{formatToolLabel(partType)}</span>
+                <span>{formatToolLabel(partType)}{stopped ? state === "output-error" ? " · Failed" : " · Cancelled" : ""}</span>
               </div>
             );
           }
@@ -355,12 +449,13 @@ export function AssistantDrawer({
     );
   };
 
-  return (
+  const content = (
     <aside
       aria-label="Folio Assistant"
       data-agent-hidden=""
       data-testid="assistant-drawer"
-      className="fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-border bg-background text-foreground shadow-lg sm:w-[420px] lg:static lg:z-auto lg:h-full lg:shrink-0 lg:shadow-none"
+      className={cn("flex min-h-0 w-full flex-col overflow-hidden border-border bg-background text-foreground",
+        mobile ? "h-full" : "fixed inset-y-0 right-0 z-40 border-l shadow-lg md:w-[420px] lg:static lg:z-auto lg:h-full lg:shrink-0 lg:shadow-none")}
     >
       {/* Header */}
       <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3">
@@ -372,6 +467,7 @@ export function AssistantDrawer({
             <h2 className="truncate text-xs font-semibold tracking-tight text-foreground">
               Folio Assistant
             </h2>
+            {approvalMode === "auto" ? <span className="text-[10px] text-muted-foreground">Auto</span> : null}
           </div>
           <kbd className="mono-tabular hidden rounded border border-border bg-background px-1 py-0.5 text-[10px] text-muted-foreground sm:inline">
             ⌘J
@@ -399,6 +495,7 @@ export function AssistantDrawer({
             size="icon"
             onClick={() => {
               setHistoryOpen(false);
+              followTranscript.current = true;
               startNewThread();
             }}
             aria-label="New thread"
@@ -425,7 +522,7 @@ export function AssistantDrawer({
 
       {/* Collapsible Thread History Panel */}
       {historyOpen ? (
-        <div className="max-h-56 shrink-0 overflow-y-auto border-b border-border bg-card/70 p-2.5">
+        <div className="max-h-[min(14rem,35dvh)] shrink-0 overflow-y-auto overscroll-contain border-b border-border bg-card/70 p-2.5">
           <div className="mb-1.5 flex items-center justify-between px-1">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Recent Threads
@@ -453,7 +550,9 @@ export function AssistantDrawer({
                   <button
                     type="button"
                     onClick={() => {
+                      focusComposer();
                       setHistoryOpen(false);
+                      followTranscript.current = true;
                       void selectThread(thread.id);
                     }}
                     className="min-w-0 flex-1 truncate text-left"
@@ -462,7 +561,10 @@ export function AssistantDrawer({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void deleteThread(thread.id)}
+                    onClick={() => {
+                      focusComposer();
+                      void deleteThread(thread.id);
+                    }}
                     aria-label={`Delete thread ${thread.title}`}
                     className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-overdue"
                   >
@@ -478,7 +580,11 @@ export function AssistantDrawer({
       {/* Conversation Stream or Zero-Token Page-Aware Idle State */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto px-3 py-3"
+        onScroll={(event) => {
+          const region = event.currentTarget;
+          followTranscript.current = region.scrollHeight - region.scrollTop - region.clientHeight < 48;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3"
       >
         {messages.length === 0 ? (
           <div className="space-y-3 py-2">
@@ -523,7 +629,7 @@ export function AssistantDrawer({
                     size="sm"
                     variant="outline"
                     onClick={() =>
-                      void sendPrompt(suggestions.featuredCard!.customizePrompt)
+                      void submitPrompt(suggestions.featuredCard!.customizePrompt, "review")
                     }
                     className="h-8 border-border bg-background px-2.5 text-xs"
                   >
@@ -542,7 +648,7 @@ export function AssistantDrawer({
                   <button
                     key={chip.id}
                     type="button"
-                    onClick={() => void sendPrompt(chip.prompt)}
+                    onClick={() => void submitPrompt(chip.prompt)}
                     className="mira-row flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/40"
                   >
                     <span className="truncate">{chip.label}</span>
@@ -577,48 +683,73 @@ export function AssistantDrawer({
       </div>
 
       {/* Composer Footer */}
+      {isStreaming && streamNotice ? <p role="status" className="px-3 py-1 text-[11px] text-muted-foreground">{streamNotice}</p> : null}
       <footer className="shrink-0 border-t border-border bg-card p-2.5">
         <div className="flex items-end gap-1.5 rounded-md border border-input bg-background p-1.5 focus-within:ring-1 focus-within:ring-ring">
           <textarea
-            ref={inputRef}
-            rows={2}
+            ref={attachComposer}
+            rows={1}
+            maxLength={8000}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
             aria-label="Message Folio Assistant"
-            placeholder="Ask anything about your tasks, habits, notes, or operations…"
-            className="max-h-32 min-h-[38px] flex-1 resize-none bg-transparent px-1.5 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            placeholder="Ask Folio…"
+            className="max-h-[min(9rem,28dvh)] min-h-9 min-w-0 flex-1 field-sizing-content resize-none overflow-y-auto overscroll-contain bg-transparent px-1.5 py-1 text-base md:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          {isStreaming ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => stop()}
-              aria-label="Stop generating"
-              className="h-9 shrink-0 gap-1 border-overdue/40 bg-overdue/10 px-2.5 text-xs text-overdue hover:bg-overdue/15 md:h-8"
-            >
+          <Button
+            type="button"
+            size={isStreaming ? "sm" : "icon"}
+            variant={isStreaming ? "outline" : "default"}
+            aria-label={isStreaming ? "Stop generating" : "Send message"}
+            aria-disabled={!isStreaming && (!draft.trim() || threadLoading)}
+            onClick={() => {
+              if (isStreaming) {
+                focusComposer();
+                void stop();
+              } else {
+                void handleSubmit();
+              }
+            }}
+            className={isStreaming
+              ? "h-9 shrink-0 gap-1 border-overdue/40 bg-overdue/10 px-2.5 text-xs text-overdue hover:bg-overdue/15 md:h-8"
+              : "size-9 shrink-0 aria-disabled:opacity-50 md:size-8"}
+          >
+            {isStreaming ? <>
               <Square className="size-3 fill-current" aria-hidden="true" />
               Stop
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="icon"
-              disabled={!draft.trim()}
-              onClick={() => void handleSubmit()}
-              aria-label="Send message"
-              className="size-9 shrink-0 md:size-8"
-            >
-              <ArrowUp className="size-3.5" aria-hidden="true" />
-            </Button>
-          )}
+            </> : <ArrowUp className="size-3.5" aria-hidden="true" />}
+          </Button>
         </div>
-        <p className="mt-1.5 text-[10px] text-muted-foreground">
-          Proposals always wait for your approval · Applied changes have 24h
-          Undo
-        </p>
+        <AgentSwitch
+          label="Auto apply clear requests"
+          description={approvalMode === "auto"
+            ? "Ambiguous changes still need review. Applied changes have 24h Undo."
+            : "Review changes before applying them."}
+          checked={approvalMode === "auto"}
+          onCheckedChange={(checked) => setApprovalMode(checked ? "auto" : "review")}
+          disabled={isStreaming || threadLoading}
+          className="mt-1.5 border-0 bg-transparent px-1 py-1"
+        />
       </footer>
     </aside>
   );
+  return mobile ? (
+    <Sheet open modal={false} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <SheetContent
+        data-agent-hidden
+        showCloseButton={false}
+        className="overscroll-none p-0"
+        onInteractOutside={(event) => event.preventDefault()}
+        onCloseAutoFocus={onMobileCloseAutoFocus ? (event) => {
+          event.preventDefault();
+          onMobileCloseAutoFocus();
+        } : undefined}
+      >
+        <SheetTitle className="sr-only">Folio Assistant</SheetTitle>
+        <SheetDescription className="sr-only">Conversation and workspace change review</SheetDescription>
+        {content}
+      </SheetContent>
+    </Sheet>
+  ) : content;
 }

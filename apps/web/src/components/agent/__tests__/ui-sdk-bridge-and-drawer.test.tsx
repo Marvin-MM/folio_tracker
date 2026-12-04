@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { useState } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createUiAgentBridge } from "@/lib/ui-agent/bridge";
@@ -13,6 +13,9 @@ import {
   AgentTabs,
 } from "@/components/ui-agent";
 import { HabitCheckInCard } from "../cards/habit-check-in-card";
+import { TaskAndNoteProposalCard } from "../cards/task-and-note-proposal-card";
+import { WorkspaceChangeCard } from "../cards/workspace-change-card";
+import type { ReviseOperationDraftProposal } from "@repo/contracts";
 import {
   PageContextProvider,
   usePageContext,
@@ -57,6 +60,88 @@ afterEach(() => {
 });
 
 describe("Phase 3 — UI SDK Bridge, Security Marks, Stage/Revert & Generative UI Cards", () => {
+  it("shows step details and hides changes excluded from an applied draft revision", async () => {
+    const user = userEvent.setup();
+    const approve = vi.fn();
+    const payload: ReviseOperationDraftProposal = {
+      proposalType: "operation.revise_draft", operationId: "operation", operationTitle: "Rehearsal",
+      expectedEditVersion: 1, saveAsCopy: false, changes: [
+        { kind: "update", stepKey: "prep", patch: { title: "Prepare", timerSeconds: 15 } },
+        { kind: "move", stepKey: "finish", afterStepKey: "prep" },
+      ],
+    };
+    const state = { status: "pending" as const, actionLogId: null, summary: null, createdEntityUrl: null, error: null };
+    const handlers = { onApprove: approve, onReject: vi.fn(), onUndo: vi.fn() };
+    const { rerender } = render(<WorkspaceChangeCard proposalId="revision" payload={payload} state={state} {...handlers} />);
+    expect(screen.getByText("After step prep")).toBeTruthy();
+    expect(screen.getByText("timer seconds ·")).toBeTruthy();
+    await user.click(screen.getByRole("checkbox", { name: "Move · step finish" }));
+    await user.click(screen.getByRole("button", { name: "Save selected (1) as draft" }));
+    expect(approve.mock.lastCall?.[0].changes).toEqual([payload.changes[0]]);
+    rerender(<WorkspaceChangeCard proposalId="revision" payload={payload}
+      state={{ ...state, status: "executed", actionLogId: "done" }} {...handlers} />);
+    expect(screen.queryByText("After step prep")).toBeNull();
+  });
+  it("approves two, three, or all related changes without retaining deselected fields", async () => {
+    const user = userEvent.setup();
+    const approve = vi.fn();
+    render(<TaskAndNoteProposalCard proposalId="group" summary="Prepare handoff" timezone="UTC"
+      initialPayload={{ proposalType: "task.actions", timezone: "UTC", actions: [{
+        id: "handoff", kind: "create", selected: true, title: "Prepare handoff", assigneeId: "mira",
+        assigneeName: "Mira", projectId: "project", dueAtUtcMs: Date.UTC(2026, 11, 10, 22),
+        note: { title: "Handoff instructions", content: "Bring slides.", remindAtUtcMs: Date.UTC(2026, 11, 10, 21) },
+      }] }}
+      state={{ status: "pending", actionLogId: null, summary: null, createdEntityUrl: null, error: null }}
+      onApprove={approve} onReject={vi.fn()} onUndo={vi.fn()} />);
+    const approveCount = (n: number) => screen.getByRole("button", { name: `Approve selected (${n})` });
+    await user.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect((approveCount(0) as HTMLButtonElement).disabled).toBe(true);
+    const note = screen.getByRole("checkbox", { name: "Note · Handoff instructions" });
+    await user.click(note);
+    await user.click(approveCount(2));
+    expect(approve.mock.lastCall?.[0].actions[0]).toMatchObject({
+      includeTask: false, assigneeId: undefined, dueAtUtcMs: undefined,
+      note: { title: "Handoff instructions", remindAtUtcMs: Date.UTC(2026, 11, 10, 21) },
+    });
+    await user.click(screen.getByRole("checkbox", { name: /^Prepare handoff$/ }));
+    await user.click(screen.getByRole("checkbox", { name: /^Due/ }));
+    await user.click(screen.getByRole("checkbox", { name: /^Note reminder/ }));
+    await user.click(approveCount(3));
+    expect(approve.mock.lastCall?.[0].actions[0]).toMatchObject({
+      includeTask: true, assigneeId: "mira", dueAtUtcMs: undefined,
+      note: { title: "Handoff instructions", remindAtUtcMs: undefined },
+    });
+    await user.click(screen.getByRole("button", { name: "Select all" }));
+    await user.click(approveCount(5));
+    expect(approve.mock.lastCall?.[0].actions[0]).toMatchObject({
+      includeTask: true, assigneeId: "mira", dueAtUtcMs: Date.UTC(2026, 11, 10, 22),
+      note: { remindAtUtcMs: Date.UTC(2026, 11, 10, 21) },
+    });
+  });
+
+  it("keeps navigation out of staged edits when no builder is mounted", async () => {
+    const bridge = createUiAgentBridge();
+    const history = bridge.getStageHistory();
+    render(<AgentTabs ariaLabel="Project sections" defaultValue="tasks" tabs={[
+      { value: "tasks", label: "Tasks", content: "Task list" },
+      { value: "notes", label: "Notes", content: "Note list" },
+    ]} />);
+    const control = bridge.agent.snapshot().find(({ label }) => label === "Project sections");
+    expect(control?.actions).toContain("setValue");
+
+    await act(async () => {
+      const result = await bridge.agent.act({ steps: [
+        { ref: control!.ref, action: "setValue", args: ["notes"] },
+      ] });
+      expect(result.ok).toBe(true);
+    });
+
+    expect(screen.getByRole("tab", { name: "Notes" }).getAttribute("aria-selected")).toBe("true");
+    expect(history.entries()).toHaveLength(0);
+    history.destroy();
+    bridge.stopObserving();
+  });
+
   it("executes ui_snapshot, ui_query, and ui_act while enforcing data-agent-hidden, data-agent-secret, and data-agent-confirm", async () => {
     const bridge = createUiAgentBridge();
     const saveSpy = vi.fn();

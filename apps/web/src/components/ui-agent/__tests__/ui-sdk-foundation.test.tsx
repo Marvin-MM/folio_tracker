@@ -10,6 +10,7 @@ import {
 } from "@ui-sdk/core/testing";
 import { Button } from "@ui-sdk/react/button";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { createUiAgentBridge } from "@/lib/ui-agent/bridge";
 import { AgentCheckbox } from "../agent-checkbox";
 import { AgentConfirmHost } from "../agent-confirm-host";
@@ -122,6 +123,52 @@ describe("HabitStatusPicker core primitive (keyboard, focus, ARIA, SSR, RTL)", (
 
 describe("UI SDK Agent Bridge, Mira primitives, and security marks", () => {
   const bridge = createUiAgentBridge();
+
+  it.each([
+    { outcome: "approval", button: "Approve action", approved: true },
+    { outcome: "decline", button: "Decline", approved: false },
+    { outcome: "Escape", button: null, approved: false },
+  ])("handles $outcome inside the assistant sheet", async ({ button, approved }) => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const onSheetOpenChange = vi.fn();
+    render(
+      <>
+        <Button data-agent-confirm="Save the fixture?" onClick={onSave}>
+          Save fixture
+        </Button>
+        <Sheet open modal={false} onOpenChange={onSheetOpenChange}>
+          <SheetContent data-agent-hidden onInteractOutside={(event) => event.preventDefault()}>
+            <SheetTitle>Assistant fixture</SheetTitle>
+            <SheetDescription>Check a confirmation above the sheet.</SheetDescription>
+            <button type="button">Assistant input</button>
+          </SheetContent>
+        </Sheet>
+        <AgentConfirmHost bridge={bridge} />
+      </>
+    );
+
+    const input = screen.getByRole("button", { name: "Assistant input" });
+    input.focus();
+    const completion = bridge.agent.act({ steps: [{ ref: "Save fixture", action: "press" }] });
+    const confirmation = await screen.findByRole("alertdialog", { name: "Confirm action on Save fixture" });
+    const decline = screen.getByRole("button", { name: "Decline" });
+    const approve = screen.getByRole("button", { name: "Approve action" });
+    expect(confirmation.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(decline);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(approve);
+    expect(onSave).not.toHaveBeenCalled();
+
+    if (button) await user.click(screen.getByRole("button", { name: button }));
+    else await user.keyboard("{Escape}");
+
+    expect((await completion).ok).toBe(approved);
+    expect(onSave).toHaveBeenCalledTimes(approved ? 1 : 0);
+    expect(onSheetOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Assistant fixture" })).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
 
   it("exposes HabitStatusPicker and Mira controls, masks secrets, hides data-agent-hidden, gates data-agent-confirm, and records human changes", async () => {
     const user = userEvent.setup();

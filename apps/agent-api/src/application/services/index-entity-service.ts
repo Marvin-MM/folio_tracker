@@ -7,6 +7,7 @@ import {
   buildBoundedSnippet,
   l2NormalizeVector,
   normalizeTextForEmbedding,
+  OPERATION_STEP_HASH_PREFIX,
 } from "../../domain/policies/indexing-policy";
 import type {
   IndexEntityResult,
@@ -46,18 +47,25 @@ export class IndexEntityService implements IndexEntityUseCase {
       };
     }
 
+    const source = await this.deps.vectorStore.resolveIndexSource?.(request.userId, request.entityType, request.entityId);
+    if (source === null) return { status: "unchanged", entityType: request.entityType, entityId: request.entityId };
+    const ownerId = source?.ownerId ?? request.userId;
+    const updatedAt = source?.updatedAt ?? this.nowMs();
+    const title = source?.title ?? request.title;
+    const content = source?.content ?? request.content;
     const embeddingModel =
       request.embeddingModel ??
       this.deps.embeddings.modelName ??
       DEFAULT_EMBEDDING_MODEL;
     const normalizedText = normalizeTextForEmbedding(
-      request.title,
-      request.content
+      title,
+      content
     );
-    const contentHash = this.deps.hasher.sha256Hex(normalizedText);
+    const prefix = source && request.entityType === "operation" ? OPERATION_STEP_HASH_PREFIX : "";
+    const contentHash = prefix + this.deps.hasher.sha256Hex(normalizedText);
 
     const existing = await this.deps.vectorStore.getExistingMeta(
-      request.userId,
+      ownerId,
       request.entityType,
       request.entityId
     );
@@ -66,6 +74,12 @@ export class IndexEntityService implements IndexEntityUseCase {
       existing.contentHash === contentHash &&
       existing.embeddingModel === embeddingModel
     ) {
+      if (source && existing.updatedAt !== updatedAt) {
+        await this.deps.vectorStore.markContentCurrent?.({
+          userId: ownerId, entityType: request.entityType, entityId: request.entityId,
+          updatedAt, contentHash, embeddingModel,
+        });
+      }
       return {
         status: "unchanged",
         entityType: request.entityType,
@@ -77,17 +91,17 @@ export class IndexEntityService implements IndexEntityUseCase {
     const rawVector = await this.deps.embeddings.embed(normalizedText);
     assertValidEmbeddingVector(rawVector, this.deps.embeddings.dimensions);
     const normalizedVector = l2NormalizeVector(rawVector);
-    const snippet = buildBoundedSnippet(request.title, request.content);
+    const snippet = buildBoundedSnippet(title, content);
 
     await this.deps.vectorStore.upsertDocument({
-      userId: request.userId,
+      userId: ownerId,
       entityType: request.entityType,
       entityId: request.entityId,
       contentHash,
       embeddingModel,
       embedding: normalizedVector,
       snippet,
-      updatedAt: this.nowMs(),
+      updatedAt,
     });
 
     return {

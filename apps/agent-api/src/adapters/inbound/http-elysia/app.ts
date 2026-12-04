@@ -1,3 +1,4 @@
+import { DalError } from "@repo/core/dal/errors";
 import { Elysia } from "elysia";
 import type { BustRegistryCacheUseCase } from "../../../application/ports/inbound/bust-registry-cache-use-case";
 import type { HealthCheckUseCase } from "../../../application/ports/inbound/health-check-use-case";
@@ -38,14 +39,14 @@ export function createAgentApp(deps: AgentHttpAppDeps) {
     .use(createCorsPlugin(deps.webAppOrigin))
     .onError(({ code, error, set }) => {
       set.headers["cache-control"] = "private, no-store";
-      if (error instanceof AgentDomainError) {
+      if (error instanceof AgentDomainError || error instanceof DalError) {
         set.status = error.statusCode;
         return {
           ok: false,
           error: {
             code: error.code,
             message: error.message,
-            ...(error.details ? { details: error.details } : {}),
+            ...(error instanceof AgentDomainError && error.details ? { details: error.details } : {}),
           },
         };
       }

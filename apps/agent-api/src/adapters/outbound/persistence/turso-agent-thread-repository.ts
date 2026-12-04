@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { AgentProposalPayload } from "@repo/contracts";
 import { db, type AppDatabase } from "@repo/db";
 import {
@@ -81,7 +81,7 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
     compactedUpToMessageId?: string | null;
   }): Promise<void> {
     const patch: Record<string, unknown> = {
-      updatedAt: Date.now(),
+      updatedAt: sql`max(${agentThreads.updatedAt}, ${Date.now()})`,
     };
     if (input.title !== undefined) {
       patch.title = input.title.trim().slice(0, 120);
@@ -144,7 +144,12 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
         inputTokens: input.inputTokens ?? null,
         outputTokens: input.outputTokens ?? null,
         status: input.status ?? "completed",
-        createdAt: now,
+        // Assign order in the insert so concurrent writers cannot share a timestamp.
+        createdAt: sql`max(${now}, coalesce((
+          select ${agentMessages.createdAt} + 1 from ${agentMessages}
+          where ${agentMessages.threadId} = ${input.threadId}
+          order by ${agentMessages.createdAt} desc limit 1
+        ), ${now}))`,
       })
       .returning();
 
@@ -154,7 +159,7 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
 
     await this.database
       .update(agentThreads)
-      .set({ updatedAt: now })
+      .set({ updatedAt: sql`max(${agentThreads.updatedAt}, ${now})` })
       .where(
         and(
           eq(agentThreads.id, input.threadId),
@@ -179,8 +184,28 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
           eq(agentMessages.userId, userId)
         )
       )
-      .orderBy(asc(agentMessages.createdAt))
-      .limit(limit);
+      .orderBy(desc(agentMessages.createdAt), desc(agentMessages.id))
+      .limit(limit)
+      .then((rows) => rows.reverse());
+  }
+
+  async completeUiToolMessage(input: {
+    userId: string;
+    threadId: string;
+    messageId: string;
+    previousPartsJson: string;
+    parts: readonly Record<string, unknown>[];
+  }): Promise<boolean> {
+    const rows = await this.database.update(agentMessages)
+      .set({ partsJson: JSON.stringify(input.parts) })
+      .where(and(
+        eq(agentMessages.id, input.messageId),
+        eq(agentMessages.threadId, input.threadId),
+        eq(agentMessages.userId, input.userId),
+        eq(agentMessages.partsJson, input.previousPartsJson),
+      ))
+      .returning({ id: agentMessages.id });
+    return rows.length === 1;
   }
 
   async createProposal(input: {
@@ -242,14 +267,16 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
           eq(agentProposals.userId, userId)
         )
       )
-      .orderBy(asc(agentProposals.createdAt));
+      // Keep the history read and action-log lookup bounded for long-lived threads.
+      .orderBy(desc(agentProposals.createdAt), desc(agentProposals.id))
+      .limit(150);
 
     if (proposals.length === 0) return [];
 
     const logs = await this.database
       .select()
       .from(agentActionLogs)
-      .where(eq(agentActionLogs.userId, userId))
+      .where(and(eq(agentActionLogs.userId, userId), inArray(agentActionLogs.proposalId, proposals.map((p) => p.id))))
       .orderBy(desc(agentActionLogs.createdAt));
 
     const logByProposalId = new Map<string, ActionLogEntity>();
@@ -259,7 +286,7 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
       }
     }
 
-    return proposals.map((p) => ({
+    return proposals.reverse().map((p) => ({
       ...p,
       actionLog: logByProposalId.get(p.id) ?? null,
     }));
@@ -291,25 +318,6 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
       .returning();
 
     return claimed ?? null;
-  }
-
-  async revertClaimedProposalToPending(input: {
-    userId: string;
-    proposalId: string;
-  }): Promise<void> {
-    await this.database
-      .update(agentProposals)
-      .set({
-        status: "pending",
-        executedAt: null,
-      })
-      .where(
-        and(
-          eq(agentProposals.id, input.proposalId),
-          eq(agentProposals.userId, input.userId),
-          eq(agentProposals.status, "executed")
-        )
-      );
   }
 
   async rejectProposal(input: {
@@ -411,18 +419,4 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
     return claimed ?? null;
   }
 
-  async revertClaimedActionLogUndo(input: {
-    userId: string;
-    actionLogId: string;
-  }): Promise<void> {
-    await this.database
-      .update(agentActionLogs)
-      .set({ undoneAt: null })
-      .where(
-        and(
-          eq(agentActionLogs.id, input.actionLogId),
-          eq(agentActionLogs.userId, input.userId)
-        )
-      );
-  }
 }

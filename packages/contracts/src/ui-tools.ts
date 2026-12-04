@@ -22,22 +22,22 @@ export const uiQueryInputSchema = z.object({
 export type UiQueryInput = z.infer<typeof uiQueryInputSchema>;
 
 export const uiActArgValueSchema = z.union([
-  z.string(),
+  z.string().max(4_000),
   z.number(),
   z.boolean(),
   z.null(),
 ]);
 
 export const uiActStepSchema = z.object({
-  ref: z.string().min(1),
-  action: z.string().min(1),
-  args: z.array(uiActArgValueSchema).optional(),
+  ref: z.string().min(1).max(240),
+  action: z.string().min(1).max(80),
+  args: z.array(uiActArgValueSchema).max(12).optional(),
 });
 
 export type UiActStep = z.infer<typeof uiActStepSchema>;
 
 export const uiActInputSchema = z.object({
-  steps: z.array(uiActStepSchema).min(1),
+  steps: z.array(uiActStepSchema).min(1).max(12),
 });
 
 export type UiActInput = z.infer<typeof uiActInputSchema>;

@@ -1,8 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { convertToModelMessages, type UIMessage } from "ai";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { SignJWT } from "jose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER } from "@repo/contracts";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER, type ProposalToolOutput } from "@repo/contracts";
 import { HabitService } from "@repo/core/services/habit-service";
 import { NoteService } from "@repo/core/services/note-service";
 import { OperationService } from "@repo/core/services/operation-service";
@@ -12,6 +16,7 @@ import { createDbConnection, type DbConnection } from "@repo/db";
 import { MIGRATIONS_DIR } from "@repo/db/migrations";
 import {
   habitLogs,
+  habitMonthRosters,
   habits,
   operations,
   tasks,
@@ -28,9 +33,10 @@ import {
   REGISTERED_AGENT_TOOL_NAMES,
   WorkspaceToolFactory,
 } from "../adapters/outbound/workspace/tool-factory";
+import { TursoProposalUnitOfWork } from "../adapters/outbound/workspace/proposal-unit-of-work";
 import { WorkspaceAcidAdapter } from "../adapters/outbound/workspace/workspace-acid-adapter";
 import type { AiRegistryPort } from "../application/ports/outbound/ai-registry-port";
-import type { LlmGatewayPort } from "../application/ports/outbound/llm-gateway-port";
+import type { LlmGatewayPort, LlmStreamRequest } from "../application/ports/outbound/llm-gateway-port";
 import type { PromptGuardPort } from "../application/ports/outbound/prompt-guard-port";
 import type { WebResearchPort } from "../application/ports/outbound/web-research-port";
 import { ContextCompactorService } from "../application/services/context-compactor-service";
@@ -40,7 +46,9 @@ import { ProposalLifecycleService } from "../application/services/proposal-lifec
 import { RunAgentTurnUseCase } from "../application/services/run-agent-turn-use-case";
 import { SearchVectorsService } from "../application/services/search-vectors-service";
 import { ThreadService } from "../application/services/thread-service";
-import { estimateToolDefinitionsTokens } from "../domain/policies/prompt-policy";
+import { selectToolsForTurn } from "../domain/policies/prompt-policy";
+import { isClearAutoApproval } from "../domain/policies/auto-approval-policy";
+import { wrapUntrustedData } from "../domain/policies/prompt-guard-policy";
 import { suggestUncompletedHabitStatus } from "../domain/policies/semantic-habit-policy";
 
 const SECRET = "phase3-security-concurrency-jwt-secret-32-chars-min";
@@ -77,6 +85,7 @@ async function mintJwt(userId: string, timezone = "UTC"): Promise<string> {
 }
 
 describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operations, Concurrency & Prompt Guard", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "folio-proposals-"));
   let conn: DbConnection;
   let threadRepo: TursoAgentThreadRepository;
   let workspace: WorkspaceAcidAdapter;
@@ -89,6 +98,8 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
   let app: ReturnType<typeof createAgentApp>;
   let habitService: HabitService;
   let operationService: OperationService;
+  let runAgentTurn: RunAgentTurnUseCase;
+  let streamedRequest: LlmStreamRequest | undefined;
 
   let userAWakeHabitId: string;
   let userAVocabHabitId: string;
@@ -105,7 +116,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
   })();
 
   beforeAll(async () => {
-    conn = createDbConnection({ url: ":memory:" });
+    conn = createDbConnection({ url: `file:${join(tempDir, "qa.db")}` });
     await conn.enableForeignKeys();
     await migrate(conn.db, { migrationsFolder: MIGRATIONS_DIR });
 
@@ -149,7 +160,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     threadRepo = new TursoAgentThreadRepository(conn.db);
 
     const embeddings = new DeterministicTestEmbeddingAdapter();
-    const vectorStore = new TursoVectorSearchAdapter(conn.client);
+    const vectorStore = new TursoVectorSearchAdapter(conn.client, false);
     const hasher = new NodeSha256Hasher();
     indexEntity = new IndexEntityService({ embeddings, vectorStore, hasher });
     searchVectors = new SearchVectorsService({ embeddings, vectorStore });
@@ -166,7 +177,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
           reason: malicious
             ? "Prompt injection pattern detected"
             : "Benign text",
-          safeContent: malicious ? "[QUARANTINED]" : rawText,
+          safeContent: malicious ? "[QUARANTINED]" : wrapUntrustedData(rawText, sourceLabel),
           quarantined: malicious,
         };
       },
@@ -244,8 +255,9 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       async selectCandidates() {
         return [];
       },
-      async streamWithFailover() {
-        throw new Error("not used in unit suite");
+      async streamWithFailover(request) {
+        streamedRequest = request;
+        return { uiChunkStream: new ReadableStream({ start: (controller) => controller.close() }), selectedCandidates: [] };
       },
       async generateWithFailover() {
         return {
@@ -265,6 +277,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     };
 
     const quota = new RedisQuotaAdapter({ kind: "memory" });
+    proposalService = new ProposalLifecycleService(new TursoProposalUnitOfWork(conn.db), indexEntity);
 
     toolFactory = new WorkspaceToolFactory({
       workspace,
@@ -274,16 +287,12 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       promptGuard,
       quota,
       aiRegistry,
+      proposals: proposalService,
     });
     compactor = new ContextCompactorService({ threadRepo, llmGateway });
-    proposalService = new ProposalLifecycleService({
-      threadRepo,
-      workspace,
-      indexEntity,
-    });
     threadService = new ThreadService(threadRepo);
 
-    const runAgentTurn = new RunAgentTurnUseCase({
+    runAgentTurn = new RunAgentTurnUseCase({
       threadRepo,
       aiRegistry,
       quota,
@@ -291,7 +300,8 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       promptGuard,
       toolFactory,
       compactor,
-      convertMessages: async () => [],
+      estimateToolTokens: async () => 0,
+      convertMessages: (messages) => convertToModelMessages(messages as unknown as Array<Omit<UIMessage, "id">>),
     });
 
     app = createAgentApp({
@@ -310,26 +320,30 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       description: "Early morning alarm before 5:00",
       cadenceType: "daily",
       preferredTime: "05:00",
-      targetYearMonth: prevYearMonth,
+      startDate: `${prevYearMonth}-01`,
     });
     const h2 = await habitService.createHabit("user-a", "UTC", {
       title: "Learn a new word",
       description: "Vocabulary builder daily",
       cadenceType: "daily",
       preferredTime: "20:00",
-      targetYearMonth: prevYearMonth,
+      startDate: `${prevYearMonth}-01`,
     });
     const h3 = await habitService.createHabit("user-a", "UTC", {
       title: "Evening stretching",
       cadenceType: "daily",
-      targetYearMonth: prevYearMonth,
+      startDate: `${prevYearMonth}-01`,
     });
     userAWakeHabitId = h1.id;
     userAVocabHabitId = h2.id;
     userAOldHabitId = h3.id;
 
-    // Seed a historical log on h3 so we verify archiving preserves past logs
-    await habitService.logHabitDay("user-a", "UTC", {
+    // The previous month may already be locked when this suite runs.
+    await conn.db.insert(habitMonthRosters).values([h1, h2, h3].map(({ id }) => ({
+      userId: "user-a", habitId: id, yearMonth: prevYearMonth,
+    })));
+    await conn.db.insert(habitLogs).values({
+      userId: "user-a",
       habitId: userAOldHabitId,
       dateKey: `${prevYearMonth}-10`,
       status: "done",
@@ -390,6 +404,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
 
   afterAll(() => {
     conn.client.close();
+    rmSync(tempDir, { recursive: true, force: true });
   });
 
   it("registers zero forbidden tools and zero Zod tool schemas accepting userId", () => {
@@ -413,9 +428,35 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     expect((tools.ui_query as { execute?: unknown }).execute).toBeUndefined();
     expect((tools.ui_act as { execute?: unknown }).execute).toBeUndefined();
 
-    // Verify tool-schema token estimator accounts for full 15-tool footprint (>4,500 tok)
-    // so multi-tool turns bypass low-TPM free-tier ceilings like Groq's 2,500-token rule.
-    expect(estimateToolDefinitionsTokens(tools)).toBeGreaterThan(4_500);
+    const projectPage = { route: "/app/projects/sample", viewKind: "project" as const };
+    const navigation = selectToolsForTurn(tools, "Switch the current project to its Notes tab", projectPage);
+    expect(Object.keys(navigation)).toEqual(["ui_snapshot", "ui_query", "ui_act"]);
+    const grouped = selectToolsForTurn(tools, "Create a project task and assign it to Mira, with a related note", projectPage);
+    expect(grouped).toHaveProperty("proposeTaskActions");
+    expect(grouped).not.toHaveProperty("proposeNoteCreate");
+    expect(grouped).not.toHaveProperty("getHabitMonthSummary");
+    expect(grouped).not.toHaveProperty("researchOperationTopic");
+    const revise = selectToolsForTurn(tools, "Rename a step in the morning workflow");
+    expect(revise).toHaveProperty("proposeOperationRevision");
+    expect(revise).not.toHaveProperty("proposeOperationDraft");
+    expect(selectToolsForTurn(tools, "Create a workflow to update inventory"))
+      .toHaveProperty("proposeOperationDraft");
+    expect(selectToolsForTurn(tools, "Create a note in the Website project about launch copy"))
+      .toHaveProperty("proposeNoteCreate");
+    expect(selectToolsForTurn(tools, "I meditated and ran today")).toHaveProperty("getHabitsForDate");
+    expect(selectToolsForTurn(tools, "Research best practices for sourdough and give me steps"))
+      .toHaveProperty("researchOperationTopic");
+    expect(selectToolsForTurn(tools, "Finish the report by 5pm")).toHaveProperty("resolveLocalTimes");
+    expect(selectToolsForTurn(tools, "I am working on the report")).not.toHaveProperty("resolveLocalTimes");
+    expect(selectToolsForTurn(tools, "For the Website project, rename it")).toHaveProperty("proposeProjectChange");
+    expect(selectToolsForTurn(tools, "Add 'buy milk' to my Shopping note")).toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "Change my Meeting note to say Tuesday")).toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "Rewrite my Scratchpad note")).toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "Delete the last sentence from my Meeting note")).toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "Delete my Meeting note")).not.toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "We ran the migration")).not.toHaveProperty("getHabitsForDate");
+    expect(selectToolsForTurn(tools, "Open the Tasks tab and tell me what's overdue", projectPage))
+      .toHaveProperty("getTasks");
 
     // Verify ZERO tool input schemas expose a `userId` property
     for (const [toolName, def] of Object.entries(tools)) {
@@ -426,6 +467,185 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
         "userId"
       );
     }
+  });
+
+  it("keeps the latest long user prompt and previous UI results across continuations", async () => {
+    const userId = "user-a";
+    const thread = await threadRepo.createThread({ userId, title: "Multiple UI rounds" });
+    const text = `Open the builder tab. ${"Keep the checklist in order. ".repeat(70)}END_OF_REQUEST`;
+    await threadRepo.appendMessage({ userId, threadId: thread.id, role: "user", parts: [{ type: "text", text }] });
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant", parts: [{
+        type: "tool-ui_snapshot", toolCallId: "snapshot", state: "output-available", input: {}, output: "Builder ref: ready",
+      }],
+    });
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant", parts: [{
+        type: "tool-ui_query", toolCallId: "query", state: "input-available", input: {},
+      }],
+    });
+    await runAgentTurn.execute({
+      userId, userTimezone: "UTC", request: {
+        threadId: thread.id, approvalMode: "auto",
+        pageContext: { route: "/app/operations/1/edit", viewKind: "operation_edit" },
+        messages: [{ role: "assistant", parts: [{
+          type: "tool-ui_query", toolCallId: "query", state: "output-available", output: { ref: "selected-step" },
+        }] }],
+      },
+    });
+    const model = JSON.stringify(streamedRequest?.modelMessages);
+    expect(model).toContain("END_OF_REQUEST");
+    expect(model).toContain("Builder ref: ready");
+    expect(model).toContain("selected-step");
+    expect(model).not.toContain("[untrusted_data]");
+    expect(streamedRequest?.modelMessages?.map((message) => (message as { role: string }).role)).toEqual(["user", "assistant", "tool"]);
+    expect(streamedRequest?.instructions).not.toContain("Auto apply is enabled");
+
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant", parts: [{
+        type: "tool-ui_act", toolCallId: "action", state: "input-available", input: {},
+      }],
+    });
+    await threadRepo.appendMessage({ userId, threadId: thread.id, role: "system", parts: [{
+      type: "system_event", text: "A separate approval was applied.",
+    }] });
+    await runAgentTurn.execute({
+      userId, userTimezone: "UTC", request: {
+        threadId: thread.id,
+        messages: [{ role: "assistant", parts: [{
+          type: "tool-ui_act", toolCallId: "action", state: "output-available", output: { opened: "Notes" },
+        }] }],
+      },
+    });
+    expect(streamedRequest?.modelMessages?.map((message) => (message as { role: string }).role)).toEqual(["user", "assistant", "user"]);
+    const finalObservation = JSON.stringify(streamedRequest?.modelMessages?.at(-1));
+    expect(finalObservation).toContain("Notes");
+    expect(finalObservation.match(/<untrusted_data/g)).toHaveLength(1);
+    expect(streamedRequest?.tools).not.toHaveProperty("ui_act");
+    expect(await threadRepo.listMessagesForThread(userId, thread.id, 32)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ role: "system", partsJson: expect.stringContaining("A separate approval") })]),
+    );
+  });
+
+  it("orders messages written to the same thread at the same wall-clock time", async () => {
+    const userId = "user-a";
+    const thread = await threadRepo.createThread({ userId, title: "Message ordering" });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const append = (role: "user" | "assistant" | "system") => threadRepo.appendMessage({
+        userId, threadId: thread.id, role, parts: [],
+      });
+      const prompt = await append("user");
+      const pending = await append("assistant");
+      await Promise.all([append("system"), append("system")]);
+
+      const messages = await threadRepo.listMessagesForThread(userId, thread.id);
+      expect(messages.slice(0, 2).map(({ id }) => id)).toEqual([prompt.id, pending.id]);
+      expect(messages.map(({ createdAt }) => createdAt)).toEqual([now, now + 1, now + 2, now + 3]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("requires an explicit request before Auto clears a task description", () => {
+    const approve = (description: string | null | undefined, text = "Set Release notes to high priority") => isClearAutoApproval({
+      text, today: "2026-11-18", payload: { proposalType: "task.actions", timezone: "UTC", actions: [{
+        id: "priority", selected: true, kind: "update", taskId: "release-task", taskTitle: "Release notes",
+        title: "Release notes", priority: "high", description,
+      }] },
+    });
+    expect(approve(undefined)).toBe(true);
+    for (const description of [null, "", " \n "]) expect(approve(description)).toBe(false);
+    expect(approve("", "Set Release notes to high priority and clear its description")).toBe(true);
+  });
+
+  it("screens and taints imported Operations even after their source is deleted", async () => {
+    const source = await operationService.createOperation("user-b", {
+      title: "Workshop startup", summary: "A checklist from a colleague", visibility: "public", domain: "general",
+      steps: [{ key: "first", position: "a0000", type: "action", title: "Check tools", bodyMarkdown: "Confirm inventory" }],
+    });
+    const { forked } = await operationService.forkOperation("user-a", source.operation.id);
+    const thread = await threadRepo.createThread({ userId: "user-a", title: "Fork review" });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      userText: "Create a personal task titled Check inventory", approvalMode: "auto",
+    });
+    const readFork = () => execTool(tools.getOperationDetails, { operationId: forked.id });
+    expect(await readFork()).toMatchObject({ summary: expect.stringContaining("<untrusted_data") });
+    await conn.db.delete(operations).where(eq(operations.id, source.operation.id));
+    const [remaining] = await conn.db.select({ forkedFromId: operations.forkedFromId }).from(operations).where(eq(operations.id, forked.id));
+    expect(remaining?.forkedFromId).toBeNull();
+    const cleanThread = await threadRepo.createThread({ userId: "user-a", title: "Deleted source review" });
+    const cleanTools = toolFactory.createToolsForTurn({
+      verifiedUserId: "user-a", threadId: cleanThread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      userText: "Create a personal task titled Check inventory", approvalMode: "auto",
+    });
+    expect(await execTool(cleanTools.getOperationDetails, { operationId: forked.id })).toMatchObject({
+      summary: expect.stringContaining("<untrusted_data"),
+    });
+    const proposed = await execTool<ProposalToolOutput>(cleanTools.proposeTaskActions, {
+      summary: "Create the inventory task", actions: [{ id: "check", kind: "create", selected: true, title: "Check inventory" }],
+    });
+    expect(proposed.status).toBe("pending");
+  });
+
+  it("keeps clarification tools from the prior request and preserves proposal-only turns", async () => {
+    const userId = "user-a";
+    const thread = await threadRepo.createThread({ userId, title: "Clarification" });
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "user",
+      parts: [{ type: "text", text: "Rename a step in the morning workflow." }],
+    });
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant",
+      parts: [{ type: "tool-proposeOperationRevision", toolCallId: "old", state: "output-available", output: {
+        proposalId: "old", proposalType: "operation.revise_draft", status: "pending", summary: "Prior draft summary",
+      } }, { type: "text", text: "Which workflow should I use?" }],
+    });
+    await runAgentTurn.execute({
+      userId, userTimezone: "UTC", request: { threadId: thread.id, messages: [{ role: "user", content: "Morning rehearsal" }] },
+    });
+    expect(streamedRequest?.tools).toHaveProperty("proposeOperationRevision");
+    expect(JSON.stringify(streamedRequest?.modelMessages)).toContain("Prior draft summary");
+  });
+
+  it("inspects a simple tab request once, then asks the model to act on an unambiguous tab", async () => {
+    const userId = "user-a";
+    const thread = await threadRepo.createThread({ userId, title: "Tab navigation" });
+    const pageContext = { route: "/app/projects/sample", viewKind: "project" as const };
+    await runAgentTurn.execute({ userId, userTimezone: "UTC", request: {
+      threadId: thread.id, pageContext,
+      messages: [{ role: "user", content: "Switch this project to the Notes tab and tell me what opened." }],
+    } });
+    expect(streamedRequest?.firstTool).toBe("ui_snapshot");
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant", parts: [{
+        type: "tool-ui_snapshot", toolCallId: "tabs", state: "input-available", input: {},
+      }],
+    });
+    await runAgentTurn.execute({ userId, userTimezone: "UTC", request: {
+      threadId: thread.id, pageContext, messages: [{ role: "assistant", parts: [{
+        type: "tool-ui_snapshot", toolCallId: "tabs", state: "output-available", output: {
+          controls: [{ component: "tabs", ref: "c3", items: [{ label: "Notes 0", value: "notes" }] }],
+        },
+      }] }],
+    } });
+    expect(streamedRequest?.firstTool).toBe("ui_act");
+    await threadRepo.appendMessage({
+      userId, threadId: thread.id, role: "assistant", parts: [{
+        type: "tool-ui_act", toolCallId: "select", state: "input-available", input: {},
+      }],
+    });
+    await runAgentTurn.execute({ userId, userTimezone: "UTC", request: {
+      threadId: thread.id, pageContext, messages: [{ role: "assistant", parts: [{
+        type: "tool-ui_act", toolCallId: "select", state: "output-available", output: { ok: true, selected: "notes" },
+      }] }],
+    } });
+    expect(streamedRequest?.tools).toEqual({});
+    const model = JSON.stringify(streamedRequest?.modelMessages);
+    expect(model).toContain("Final ui_act result");
+    expect(model).not.toContain("Notes 0");
   });
 
   it("blocks User B from reading User A's vectors, operations, threads, proposals, or executing/undoing User A's actions", async () => {
@@ -526,6 +746,218 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       )
     );
     expect(undoByB.status).toBe(404);
+  });
+
+  it("applies a project task, assignee, note, and timed reminder through one approval and undo", async () => {
+    const { projects, projectMembers, notes, reminders } = await import("@repo/db/schema");
+    await conn.db.insert(projects).values({ id: "compound-project", name: "Compound project", ownerId: "user-a" });
+    await conn.db.insert(projectMembers).values([
+      { projectId: "compound-project", userId: "user-a", role: "owner" },
+      { projectId: "compound-project", userId: "user-b", role: "editor" },
+    ]);
+    const thread = await threadRepo.createThread({ userId: "user-a", title: "Compound" });
+    const due = Date.now() + 86_400_000;
+    const proposal = await threadRepo.createProposal({
+      userId: "user-a", threadId: thread.id, summary: "Task and note",
+      payload: { proposalType: "task.actions", timezone: "Africa/Kampala", actions: [{
+        id: "task", kind: "create", selected: true, title: "Compound task", projectId: "compound-project",
+        assigneeId: "user-b", dueAtUtcMs: due, note: {
+          title: "Compound note", content: "Prepare the handoff", remindAtUtcMs: due,
+        },
+      }] },
+    });
+    const apply = () => proposalService.executeProposal({ userId: "user-a", timezone: "Africa/Kampala", proposalId: proposal.id });
+    const concurrent = await Promise.allSettled([apply(), apply()]);
+    const success = concurrent.find((result) => result.status === "fulfilled");
+    expect(concurrent.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const [task] = await conn.db.select().from(tasks).where(eq(tasks.title, "Compound task"));
+    const [note] = await conn.db.select().from(notes).where(eq(notes.title, "Compound note"));
+    expect(task).toMatchObject({ assigneeId: "user-b", dueAt: due, projectId: "compound-project" });
+    expect(note).toMatchObject({ projectId: "compound-project", content: "Prepare the handoff" });
+    expect(await conn.db.select().from(reminders).where(eq(reminders.noteId, note!.id)))
+      .toMatchObject([{ remindAt: due, timezone: "Africa/Kampala" }]);
+    await proposalService.undoAction({ userId: "user-a", timezone: "Africa/Kampala", actionLogId: success!.value.actionLogId });
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Compound task"))).toEqual([]);
+    expect(await conn.db.select().from(notes).where(eq(notes.title, "Compound note"))).toEqual([]);
+    expect(await conn.db.select().from(reminders).where(eq(reminders.noteId, note!.id))).toEqual([]);
+  });
+
+  it("commits only the approved note and reminder and reloads the executed subset", async () => {
+    const { notes, reminders } = await import("@repo/db/schema");
+    const thread = await threadRepo.createThread({ userId: "user-a", title: "Note-only approval" });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+    });
+    const time = Date.now() + 86_400_000;
+    const output = await execTool<ProposalToolOutput>(tools.proposeTaskActions, {
+      summary: "Selective handoff", actions: [{
+        id: "handoff", kind: "create", selected: true, title: "Unselected handoff task",
+        dueAtUtcMs: time, note: { title: "Selected handoff note", content: "Pack slides", remindAtUtcMs: time },
+      }],
+    });
+    expect(output.payload.proposalType).toBe("task.actions");
+    if (output.payload.proposalType !== "task.actions") throw new Error("Expected grouped task actions");
+    const action = output.payload.actions[0]!;
+    await threadRepo.appendMessage({
+      threadId: thread.id, userId: "user-a", role: "assistant",
+      parts: [{ type: "tool-proposeTaskActions", state: "output-available", toolCallId: "handoff", output }],
+    });
+    await expect(proposalService.executeProposal({
+      userId: "user-a", timezone: "UTC", proposalId: output.proposalId,
+      editedPayload: { ...output.payload, actions: [{ ...action, title: "Substituted task" }] },
+    })).rejects.toThrow("outside the original proposal");
+    const receipt = await proposalService.executeProposal({
+      userId: "user-a", timezone: "UTC", proposalId: output.proposalId,
+      editedPayload: { ...output.payload, actions: [{ ...action, includeTask: false, dueAtUtcMs: undefined, assigneeName: undefined }] },
+    });
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, action.title))).toEqual([]);
+    const [note] = await conn.db.select().from(notes).where(eq(notes.title, "Selected handoff note"));
+    expect(note?.content).toBe("Pack slides");
+    expect(await conn.db.select().from(reminders).where(eq(reminders.noteId, note!.id)))
+      .toMatchObject([{ remindAt: time }]);
+    const detail = await threadService.getThreadDetail("user-a", thread.id);
+    expect(detail.messages.find(({ role }) => role === "assistant")?.parts[0]).toMatchObject({
+      output: { payload: { actions: [{ includeTask: false, note: { title: "Selected handoff note" } }] } },
+    });
+    await proposalService.undoAction({ userId: "user-a", timezone: "UTC", actionLogId: receipt.actionLogId });
+    expect(await conn.db.select().from(notes).where(eq(notes.id, note!.id))).toEqual([]);
+  });
+
+  it("auto-applies the two uniquely matched habits and stops Undo from overwriting a later human edit", async () => {
+    const propose = async (userText: string, ids: string[]) => {
+      const thread = await threadRepo.createThread({ userId: "user-a", title: "Automatic check-in" });
+      const tools = toolFactory.createToolsForTurn({
+        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+        userText, approvalMode: "auto",
+      });
+      return execTool<ProposalToolOutput>(tools.proposeHabitCheckIn, {
+        summary: "Habit check-in", dateKey: todayDateKey,
+        entries: ids.map((habitId) => ({ habitId, status: "done" })),
+      });
+    };
+    const phrase = "Today I only learned a new word and woke up early as expected.";
+    const ids = [userAVocabHabitId, userAWakeHabitId];
+    expect((await propose(phrase, ids.slice(0, 1))).status).toBe("pending");
+    expect((await propose("Today I woke up at 10 AM as expected.", ids.slice(1))).status).toBe("pending");
+    const output = await propose(phrase, ids);
+    expect(output.status).toBe("executed");
+    const actionLogId = output.execution!.actionLogId;
+    const recovered = await threadService.getThreadDetail("user-a", output.threadId);
+    expect(recovered.proposals).toMatchObject([{ id: output.proposalId, actionLogId, automatic: true }]);
+    expect(recovered.messages.find(({ role }) => role === "assistant")?.parts[0]).toMatchObject({
+      output: { proposalId: output.proposalId, status: "executed" },
+    });
+    const userLogs = () => conn.db.select().from(habitLogs).where(eq(habitLogs.dateKey, todayDateKey));
+    expect(new Set((await userLogs()).map(({ habitId }) => habitId))).toEqual(new Set(ids));
+    expect((await propose(phrase, ids)).status).toBe("pending");
+    const [changed] = await conn.db.select().from(habitLogs).where(eq(habitLogs.habitId, userAVocabHabitId));
+    await habitService.logHabitDay("user-a", "UTC", {
+      habitId: userAVocabHabitId, dateKey: todayDateKey, status: "done", note: "Edited by the user",
+    });
+    await expect(proposalService.undoAction({ userId: "user-a", timezone: "UTC", actionLogId }))
+      .rejects.toThrow("changed after approval");
+    expect(await userLogs()).toHaveLength(2);
+    await conn.db.update(habitLogs).set({ note: changed!.note, loggedAt: changed!.loggedAt })
+      .where(eq(habitLogs.id, changed!.id));
+    await proposalService.undoAction({ userId: "user-a", timezone: "UTC", actionLogId });
+    expect(await userLogs()).toEqual([]);
+  });
+
+  it("keeps an explicitly named task title exact and leaves uncertain requests for review", async () => {
+    const { projects, projectMembers } = await import("@repo/db/schema");
+    await conn.db.insert(projects).values({ id: "shared-auto-project", name: "Shared inventory", ownerId: "user-a" });
+    await conn.db.insert(projectMembers).values([
+      { projectId: "shared-auto-project", userId: "user-a", role: "owner" },
+      { projectId: "shared-auto-project", userId: "user-b", role: "editor" },
+    ]);
+    const propose = async (userText: string, lookUpSharedProject = false) => {
+      const thread = await threadRepo.createThread({ userId: "user-a", title: "Automatic task" });
+      const tools = toolFactory.createToolsForTurn({
+        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+        userText, approvalMode: "auto",
+      });
+      if (lookUpSharedProject) {
+        const lookup = await execTool(tools.findWritableProjects, { name: "Shared inventory" });
+        expect(lookup).toMatchObject({ projects: [{ id: "shared-auto-project", name: expect.stringContaining("<untrusted_data") }] });
+      }
+      return execTool<ProposalToolOutput>(tools.proposeTaskActions, {
+        summary: "Create the task",
+        actions: [{ id: "inventory", selected: true, kind: "create", title: "Create task 'Check archive inventory'" }],
+      });
+    };
+    const phrase = "Create a personal task titled Check archive inventory. No due date, reminders, note, or assignee.";
+    const pending = await propose(`Maybe ${phrase}`);
+    expect(pending.status).toBe("pending");
+    expect((await propose(phrase, true)).status).toBe("pending");
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Check archive inventory"))).toEqual([]);
+    const output = await propose(phrase);
+    expect(output.status).toBe("executed");
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Check archive inventory")))
+      .toMatchObject([{ title: "Check archive inventory", dueAt: null, assigneeId: null }]);
+    await proposalService.undoAction({
+      userId: "user-a", timezone: "UTC", actionLogId: output.execution!.actionLogId,
+    });
+  });
+
+  it("rejects incomplete drafts and binds self-assignment from the verified user", async () => {
+    const { projects, projectMembers } = await import("@repo/db/schema");
+    await conn.db.insert(projects).values({ id: "self-project", name: "Self project", ownerId: "user-a" });
+    await conn.db.insert(projectMembers).values({ projectId: "self-project", userId: "user-a", role: "owner" });
+    const thread = await threadRepo.createThread({ userId: "user-a", title: "Self-assignment" });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "Africa/Kampala",
+      nowLocalIso: new Date().toISOString(),
+      userText: "Create a task in the Self project and assign it to myself. Add a related note. Set a reminder on the note.",
+    });
+    const task = { id: "self", kind: "create", selected: true, title: "Follow-up", projectId: "self-project" };
+    await expect(execTool(tools.proposeTaskActions, {
+      summary: "Incomplete", actions: [task],
+    })).rejects.toThrow("missing requested details");
+    expect(await threadRepo.listProposalsForThread("user-a", thread.id)).toHaveLength(0);
+
+    const action = {
+      ...task,
+      note: { title: "Checklist", content: "Review the figures", remindAtUtcMs: Date.now() + 86_400_000 },
+    };
+    const result = await execTool(tools.proposeTaskActions, { summary: "Complete", actions: [action] });
+    expect(result).toMatchObject({ payload: { actions: [{ assigneeId: "user-a", note: action.note }] } });
+    await expect(execTool(tools.proposeTaskActions, {
+      summary: "Duplicate", actions: [action],
+    })).rejects.toThrow("An approval was already prepared");
+    expect(await threadRepo.listProposalsForThread("user-a", thread.id)).toHaveLength(1);
+  });
+
+  it("rejects a stale task edit even when the wall clock has not advanced past the stored revision", async () => {
+    const { task } = await workspace.taskService.createTask("user-a", { title: "Revision check" });
+    const revision = Date.now() + 60_000;
+    await conn.db.update(tasks).set({ updatedAt: revision }).where(eq(tasks.id, task.id));
+    const updated = await workspace.taskService.updateTask("user-a", task.id, {
+      title: "Current title", expectedUpdatedAt: revision,
+    });
+    expect(updated.updatedAt).toBe(revision + 1);
+    await expect(workspace.taskService.updateTask("user-a", task.id, {
+      title: "Stale title", expectedUpdatedAt: revision,
+    })).rejects.toThrow("The task changed");
+  });
+
+  it("rolls back the full grouped approval when a dependent reminder is invalid", async () => {
+    const { notes } = await import("@repo/db/schema");
+    const thread = await threadRepo.createThread({ userId: "user-a", title: "Rollback" });
+    const proposal = await threadRepo.createProposal({
+      userId: "user-a", threadId: thread.id, summary: "Atomic rollback",
+      payload: { proposalType: "task.actions", timezone: "UTC", actions: [
+        { id: "first", kind: "create", selected: true, title: "Rollback first" },
+        { id: "second", kind: "create", selected: true, title: "Rollback second", note: {
+          title: "Rollback note", content: "", remindAtUtcMs: 1,
+        } },
+      ] },
+    });
+    await expect(proposalService.executeProposal({ userId: "user-a", timezone: "UTC", proposalId: proposal.id }))
+      .rejects.toThrow("Reminder time must be in the future");
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Rollback first"))).toEqual([]);
+    expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Rollback second"))).toEqual([]);
+    expect(await conn.db.select().from(notes).where(eq(notes.title, "Rollback note"))).toEqual([]);
+    expect(await threadRepo.getProposalForUser("user-a", proposal.id)).toMatchObject({ status: "pending", executedAt: null });
   });
 
   it("handles semantic habit check-ins (micro-notes + mid-day remind_later vs late-evening missed), concurrent Promise.all execute, and exact 24h Undo", async () => {
@@ -658,9 +1090,15 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     );
     expect(secondUndo.status).toBe(409);
 
-    // Also test remind_later creates a real reminder task without marking missed
+    // A follow-up request has its own proposal tool scope.
+    const followUpTools = toolFactory.createToolsForTurn({
+      verifiedUserId: "user-a",
+      threadId: thread.id,
+      userTimezone: "UTC",
+      nowLocalIso: new Date().toISOString(),
+    });
     const remindProposal = await execTool<{ proposalId: string }>(
-      toolsA.proposeHabitCheckIn,
+      followUpTools.proposeHabitCheckIn,
       {
         summary: "Remind later for Learn a new word",
         dateKey: todayDateKey,
@@ -761,6 +1199,13 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       .where(eq(habitLogs.habitId, userAOldHabitId));
     expect(preservedLogs.some((l) => l.note === "Preserved log")).toBe(true);
 
+    const [added] = await conn.db.select().from(habits).where(eq(habits.title, "Swim 1000m"));
+    await habitService.logHabitDay("user-a", "UTC", { habitId: added!.id, dateKey: todayDateKey, status: "done" });
+    await expect(proposalService.undoAction({
+      userId: "user-a", timezone: "UTC", actionLogId: applied.actionLogId,
+    })).rejects.toThrow("check-ins");
+    expect(await conn.db.select().from(habitLogs).where(eq(habitLogs.habitId, added!.id))).toHaveLength(1);
+    await conn.db.delete(habitLogs).where(eq(habitLogs.habitId, added!.id));
     // Undo restores archive flag & removes added habit
     await proposalService.undoAction({
       userId: "user-a",
@@ -803,7 +1248,8 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     });
     expect(research.quarantinedSourcesCount).toBe(1);
     expect(research.sources).toHaveLength(1);
-    expect(research.sources[0]?.title).toBe("Sourdough Guide");
+    expect(research.sources[0]?.title).toContain("<untrusted_data");
+    expect(research.sources[0]?.title).toContain("Sourdough Guide");
 
     // 3. Operation draft attaches Secret Scanner findings and ALWAYS forces private visibility
     const opProposal = await execTool<{

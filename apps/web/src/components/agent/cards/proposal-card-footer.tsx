@@ -36,7 +36,7 @@ export function ProposalCardFooter({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-done">
             <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Applied</span>
+            <span>{state.automatic ? "Auto-applied" : "Applied"}</span>
             {state.summary ? (
               <span className="font-normal text-muted-foreground">
                 · {state.summary}
@@ -52,7 +52,7 @@ export function ProposalCardFooter({
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 <Link href={state.createdEntityUrl}>
-                  Open in Builder
+                  {state.createdEntityUrl.startsWith("/app/operations/") ? "Open in Builder" : "Open project"}
                   <ArrowUpRight className="size-3" aria-hidden="true" />
                 </Link>
               </Button>
@@ -64,7 +64,7 @@ export function ProposalCardFooter({
                 variant="outline"
                 disabled={state.status === "undoing"}
                 onClick={() => onUndo(state.actionLogId!)}
-                className="h-7 gap-1 border-border bg-background px-2 text-[11px] text-foreground"
+                className="h-11 gap-1 border-border bg-background px-2 text-[11px] text-foreground md:h-7"
               >
                 {state.status === "undoing" ? (
                   <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -109,6 +109,7 @@ export function ProposalCardFooter({
 
   return (
     <div className="space-y-2 border-t border-border pt-2.5">
+      {state.reviewReason ? <p className="text-[11px] text-muted-foreground">{state.reviewReason}</p> : null}
       {state.error ? (
         <p className="text-[11px] text-overdue">{state.error}</p>
       ) : null}

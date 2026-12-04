@@ -189,7 +189,14 @@ export function selectRoutedCandidates(
     }
   }
 
-  return [...freeTierCandidates, ...paidOverflowCandidates];
+  const expectedTpm = input.expectedInputTokensPerMinute ?? 0;
+  const fitsTurn = (candidate: RoutedCandidate) =>
+    Math.min(candidate.model.effectiveTpmCap ?? Infinity, candidate.credential.tpmLimit ?? Infinity)
+      >= expectedTpm;
+  return [freeTierCandidates, paidOverflowCandidates].flatMap((tier) => [
+    ...tier.filter(fitsTurn),
+    ...tier.filter((candidate) => !fitsTurn(candidate)),
+  ]);
 }
 
 /**

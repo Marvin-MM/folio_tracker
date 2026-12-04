@@ -7,6 +7,8 @@ import {
   type ResetCircuitBreakerRequest,
 } from "@repo/contracts";
 import { signAgentJwt } from "@/server/security/agent-jwt";
+import { after } from "next/server";
+import type { WorkspaceEmbeddingEntityType } from "@repo/contracts";
 
 const RUNTIME_TIMEOUT_MS = 25_000;
 const CACHE_BUST_TIMEOUT_MS = 3_500;
@@ -18,6 +20,32 @@ export function resolveAgentApiBaseUrl(): string | null {
     "";
   if (!raw) return null;
   return raw.replace(/\/+$/, "");
+}
+
+export function refreshAgentIndex(
+  userId: string, entityType: WorkspaceEmbeddingEntityType, entityId: string, operation: "upsert" | "delete" = "upsert",
+) {
+  const baseUrl = resolveAgentApiBaseUrl();
+  const secret = process.env.AGENT_INTERNAL_SECRET?.trim();
+  if (!baseUrl || !secret) return;
+  try {
+    after(async () => {
+      try {
+        const response = await fetch(`${baseUrl}/v1/internal/index`, {
+          method: "POST",
+          headers: { "x-agent-internal-secret": secret, "content-type": "application/json" },
+          body: JSON.stringify({ userId, entityType, entityId, operation }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!response.ok) console.warn("Agent index refresh failed.", { entityType, status: response.status });
+      } catch {
+        console.warn("Agent index refresh could not reach the runtime.", { entityType });
+      }
+    });
+  } catch {
+    console.warn("Agent index refresh could not be scheduled.", { entityType });
+  }
 }
 
 export interface AgentRuntimeAdminActor {

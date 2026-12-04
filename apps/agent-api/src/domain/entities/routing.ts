@@ -73,6 +73,7 @@ export interface AiRegistrySnapshot {
 export interface CandidateSelectionInput {
   readonly taskProfile: TaskProfile;
   readonly estimatedInputTokens: number;
+  readonly expectedInputTokensPerMinute?: number;
   readonly requireTools: boolean;
   readonly allowPromptLogging: boolean;
   readonly userId?: string;

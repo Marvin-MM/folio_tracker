@@ -15,6 +15,7 @@ export interface LlmStreamFinishSummary {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly aborted: boolean;
+  readonly failed?: boolean;
   readonly parts: readonly Record<string, unknown>[];
 }
 
@@ -28,6 +29,7 @@ export interface LlmStreamRequest extends CandidateSelectionInput {
    */
   readonly modelMessages?: readonly unknown[];
   readonly tools?: Record<string, unknown>;
+  readonly firstTool?: string;
   readonly maxSteps?: number;
   readonly maxOutputTokens?: number;
   readonly temperature?: number;

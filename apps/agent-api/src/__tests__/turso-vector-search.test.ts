@@ -1,10 +1,11 @@
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER } from "@repo/contracts";
 import { createDbConnection, type DbConnection } from "@repo/db";
 import { MIGRATIONS_DIR } from "@repo/db/migrations";
-import { users } from "@repo/db/schema";
+import { notes, operationMembers, operations, operationVersions, projectMembers, projects, users } from "@repo/db/schema";
 import { createAgentApp } from "../adapters/inbound/http-elysia/app";
 import { JoseJwtVerifier } from "../adapters/outbound/auth/jose-jwt-verifier";
 import { NodeSha256Hasher } from "../adapters/outbound/crypto/node-sha256-hasher";
@@ -46,7 +47,7 @@ describe("TursoVectorSearchAdapter — User-Scoped F32_BLOB(384) Exact Cosine Sc
 
     const embeddings = new DeterministicTestEmbeddingAdapter();
     const hasher = new NodeSha256Hasher();
-    vectorStore = new TursoVectorSearchAdapter(conn.client);
+    vectorStore = new TursoVectorSearchAdapter(conn.client, false);
     indexService = new IndexEntityService({
       embeddings,
       vectorStore,
@@ -138,6 +139,91 @@ describe("TursoVectorSearchAdapter — User-Scoped F32_BLOB(384) Exact Cosine Sc
       limit: 10,
     });
     expect(userBOps.map((hit) => hit.entityId)).toEqual(["op-b-deploy"]);
+  });
+
+  it("excludes project snippets after the indexed user's membership is revoked", async () => {
+    const projectId = "shared-vector-project";
+    const noteId = "shared-vector-note";
+    const content = "Workshop equipment inventory";
+    await conn.db.insert(projects).values({ id: projectId, name: "Workshop", ownerId: "user-b" });
+    await conn.db.insert(projectMembers).values({ projectId, userId: "user-a", role: "viewer" });
+    await conn.db.insert(notes).values({ id: noteId, userId: "user-b", projectId, title: "Inventory", content });
+    await indexService.execute({ operation: "upsert", userId: "user-a", entityType: "note", entityId: noteId, title: "Inventory", content });
+
+    const authorizedSearch = new SearchVectorsService({
+      embeddings: new DeterministicTestEmbeddingAdapter(),
+      vectorStore: new TursoVectorSearchAdapter(conn.client),
+    });
+    const query = { query: content, entityTypes: ["note" as const], limit: 5 };
+    expect(await authorizedSearch.execute("user-a", query)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ entityId: noteId })]),
+    );
+    await conn.db.delete(projectMembers).where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, "user-a")));
+    expect(await authorizedSearch.execute("user-a", query)).toEqual([]);
+  });
+
+  it("shows current shared content after edits and lets an authorized editor refresh the owner index", async () => {
+    const projectId = "vector-refresh-project";
+    const entityId = "vector-refresh-note";
+    await conn.db.insert(projects).values({ id: projectId, name: "Workshop", ownerId: "user-a" });
+    await conn.db.insert(projectMembers).values([
+      { projectId, userId: "user-a", role: "owner" },
+      { projectId, userId: "user-b", role: "editor" },
+    ]);
+    await conn.db.insert(notes).values({
+      id: entityId, userId: "user-a", projectId, title: "Live inventory", content: "Original checklist", updatedAt: 1,
+    });
+    const store = new TursoVectorSearchAdapter(conn.client);
+    const embeddings = new DeterministicTestEmbeddingAdapter();
+    const index = new IndexEntityService({ embeddings, vectorStore: store, hasher: new NodeSha256Hasher() });
+    const search = new SearchVectorsService({ embeddings, vectorStore: store });
+    const refresh = (userId: string) => index.execute({
+      operation: "upsert", userId, entityType: "note", entityId,
+      title: "", content: "",
+    });
+    await refresh("user-a");
+    await conn.db.update(notes).set({ content: "Updated equipment checklist", updatedAt: 2 }).where(eq(notes.id, entityId));
+    const query = { entityTypes: ["note" as const], query: "Updated equipment checklist", limit: 50 };
+    const matching = async (userId: string) => (await search.execute(userId, query)).find((hit) => hit.entityId === entityId);
+    expect(await matching("user-b")).toMatchObject({ distance: 1, snippet: "Live inventory — Updated equipment checklist" });
+    await refresh("user-b");
+    expect((await store.getExistingMeta("user-a", "note", entityId))?.updatedAt).toBe(2);
+    expect(await matching("user-a")).toMatchObject({ snippet: "Live inventory — Updated equipment checklist" });
+    const currentDistance = (await matching("user-a"))!.distance;
+    await conn.db.update(notes).set({ isPinned: true, updatedAt: 3 }).where(eq(notes.id, entityId));
+    expect((await matching("user-b"))?.distance).toBe(currentDistance);
+    await expect(refresh("user-b")).resolves.toMatchObject({ status: "unchanged" });
+    expect((await store.getExistingMeta("user-a", "note", entityId))?.updatedAt).toBe(3);
+    expect(await store.deleteDocument("user-b", "note", entityId)).toBe(false);
+    await conn.db.delete(projectMembers).where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, "user-b")));
+    expect(await matching("user-b")).toBeUndefined();
+    await conn.db.delete(notes).where(eq(notes.id, entityId));
+    expect(await store.deleteDocument("user-b", "note", entityId)).toBe(true);
+    expect(await store.getExistingMeta("user-a", "note", entityId)).toBeNull();
+  });
+
+  it("indexes the canonical current Operation steps when a collaborator refreshes its index", async () => {
+    const entityId = "operation-step-vector";
+    await conn.db.insert(operations).values({ id: entityId, ownerId: "user-a", slug: entityId,
+      title: "Equipment preparation", summary: "Start of day", updatedAt: 10 });
+    await conn.db.insert(operationMembers).values({ operationId: entityId, userId: "user-b", role: "collaborator" });
+    await conn.db.insert(operationVersions).values({ operationId: entityId, versionNumber: 1, createdById: "user-b",
+      stepsSnapshotJson: JSON.stringify([{ title: "Calibrate the torque wrench", bodyMarkdown: "Check the click at 40 Newton meters" }]) });
+    const store = new TursoVectorSearchAdapter(conn.client);
+    const embeddings = new DeterministicTestEmbeddingAdapter();
+    const index = new IndexEntityService({ embeddings, vectorStore: store, hasher: new NodeSha256Hasher() });
+    const source = await store.resolveIndexSource("user-b", "operation", entityId);
+    expect(source).toMatchObject({ ownerId: "user-a", content: expect.stringContaining("Check the click at 40 Newton meters") });
+    expect(await store.listOperationIndexRepairs("user-a", embeddings.modelName)).toContain(entityId);
+    await index.execute({ operation: "upsert", userId: "user-b", entityType: "operation", entityId,
+      title: "Ignored", content: "Ignored" });
+    expect(await store.listOperationIndexRepairs("user-a", embeddings.modelName)).not.toContain(entityId);
+    const search = new SearchVectorsService({ embeddings, vectorStore: store });
+    expect(await search.execute("user-a", { query: `${source!.title}\n\n${source!.content}`, limit: 5 }))
+      .toContainEqual(expect.objectContaining({ entityId, distance: expect.closeTo(0, 4) }));
+    expect(await search.execute("user-b", { query: "torque wrench", limit: 5 })).toEqual([]);
+    await conn.db.delete(operations).where(eq(operations.id, entityId));
+    expect(await store.deleteDocument("user-a", "operation", entityId)).toBe(true);
   });
 
   it("bounds snippets to <= 400 chars, blocks cross-tenant overwrite, and supports HTTP search + delete", async () => {

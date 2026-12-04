@@ -1,8 +1,9 @@
 import "@repo/db/bootstrap-env";
-import { convertToModelMessages, type UIMessage } from "ai";
+import { asSchema, convertToModelMessages, type ToolSet, type UIMessage } from "ai";
 import { db, dbConnection } from "@repo/db";
+import { DrizzleUserRepository } from "@repo/core/dal/user-repository";
 import { createAgentApp } from "./adapters/inbound/http-elysia/app";
-import { JoseJwtVerifier } from "./adapters/outbound/auth/jose-jwt-verifier";
+import { JoseJwtVerifier, resolveAgentAccountRole } from "./adapters/outbound/auth/jose-jwt-verifier";
 import { NodeSha256Hasher } from "./adapters/outbound/crypto/node-sha256-hasher";
 import { LocalOnnxEmbeddingAdapter } from "./adapters/outbound/embeddings/local-onnx-embedding-adapter";
 import {
@@ -21,6 +22,7 @@ import {
   SearxngWebResearchAdapter,
 } from "./adapters/outbound/research";
 import { WorkspaceToolFactory } from "./adapters/outbound/workspace/tool-factory";
+import { TursoProposalUnitOfWork } from "./adapters/outbound/workspace/proposal-unit-of-work";
 import { WorkspaceAcidAdapter } from "./adapters/outbound/workspace/workspace-acid-adapter";
 import { BustRegistryCacheService } from "./application/services/bust-registry-cache-service";
 import { ContextCompactorService } from "./application/services/context-compactor-service";
@@ -37,7 +39,17 @@ export function buildProductionAgentApp() {
   const embeddings = new LocalOnnxEmbeddingAdapter();
   const vectorStore = new TursoVectorSearchAdapter(dbConnection.client);
   const hasher = new NodeSha256Hasher();
-  const tokenVerifier = new JoseJwtVerifier();
+  const userRepo = new DrizzleUserRepository(db);
+  const tokenVerifier = new JoseJwtVerifier({
+    resolveAccount: async (id) => {
+      const account = await userRepo.getById(id);
+      if (!account) return null;
+      return {
+        ...account,
+        role: resolveAgentAccountRole(account),
+      };
+    },
+  });
 
   const aiRegistry = new TursoAiRegistryAdapter({ database: db });
   const threadRepo = new TursoAgentThreadRepository(db);
@@ -61,6 +73,7 @@ export function buildProductionAgentApp() {
   const searchVectors = new SearchVectorsService({
     embeddings,
     vectorStore,
+    indexEntity,
   });
   const healthCheck = new HealthService({
     vectorStore,
@@ -78,8 +91,10 @@ export function buildProductionAgentApp() {
     llmGateway,
   });
 
+  const proposals = new ProposalLifecycleService(new TursoProposalUnitOfWork(db), indexEntity);
   const toolFactory = new WorkspaceToolFactory({
     workspace,
+    proposals,
     threadRepo,
     searchVectors,
     webResearch,
@@ -99,13 +114,18 @@ export function buildProductionAgentApp() {
     promptGuard,
     toolFactory,
     compactor,
+    estimateToolTokens: async (tools) => {
+      const definitions = await Promise.all(Object.entries(tools as ToolSet).map(
+        async ([name, tool]) => ({
+          name,
+          description: tool.description,
+          parameters: await asSchema(tool.inputSchema).jsonSchema,
+        }),
+      ));
+      return Math.ceil(JSON.stringify(definitions).length / 4);
+    },
     convertMessages: async (uiMessages) =>
       convertToModelMessages(uiMessages as unknown as Array<Omit<UIMessage, "id">>),
-  });
-  const proposals = new ProposalLifecycleService({
-    threadRepo,
-    workspace,
-    indexEntity,
   });
   const threads = new ThreadService(threadRepo);
 
@@ -153,6 +173,6 @@ if (import.meta.main) {
     });
   }
 
-  app.listen(port);
+  app.listen({ port, maxRequestBodySize: 2 * 1024 * 1024 });
   console.log(`Folio agent-api listening on http://localhost:${port}`);
 }

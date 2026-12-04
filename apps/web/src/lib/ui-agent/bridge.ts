@@ -88,6 +88,7 @@ export interface UiAgentBridgeController {
   drainRecentUiChanges(): ObservedUiChange[];
   peekRecentUiChanges(): readonly ObservedUiChange[];
   getStageHistory(): UiStageHistory;
+  clearStageHistory(): void;
   stageChanges(changes: StagedChange[]): ReturnType<typeof stageChanges>;
   enableWebMcpTools(): () => void;
   stopObserving(): void;
@@ -163,15 +164,19 @@ export function createUiAgentBridge(options?: {
     },
     getStageHistory() {
       if (!historyInstance) {
+        const emptyScope = typeof document === "undefined" ? null : document.createElement("div");
         historyInstance = createHistory(agent, {
-          within: () =>
-            typeof document !== "undefined"
-              ? document.querySelector<HTMLElement>(stageRootSelector)
-              : null,
+          // A null scope makes ui-sdk track the entire page.
+          within: () => typeof document === "undefined"
+            ? emptyScope
+            : document.querySelector<HTMLElement>(stageRootSelector) ?? emptyScope,
           keys: ["value", "checked", "pressed"],
         });
       }
       return historyInstance;
+    },
+    clearStageHistory() {
+      historyInstance?.clear();
     },
     stageChanges(changes: StagedChange[]) {
       return stageChanges(agent, changes);
@@ -181,12 +186,7 @@ export function createUiAgentBridge(options?: {
       // button presses and ALL data-agent-confirm controls.
       return registerTools(agent, {
         allow: (step, { signal }) => {
-          const needsConfirm =
-            step.action === "press" ||
-            Boolean(step.confirm && step.confirm.trim().length > 0);
-          if (!needsConfirm) {
-            return true;
-          }
+          if (requiresConfirmation(step) || step.action !== "press") return true;
           if (signal.aborted || !confirmHandler) {
             return false;
           }
@@ -213,8 +213,4 @@ export function getUiAgentBridge(): UiAgentBridgeController {
     singletonBridge = createUiAgentBridge();
   }
   return singletonBridge;
-}
-
-export function drainRecentUiChanges(): ObservedUiChange[] {
-  return singletonBridge ? singletonBridge.drainRecentUiChanges() : [];
 }

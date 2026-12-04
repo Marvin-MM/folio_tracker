@@ -28,6 +28,7 @@ export interface VectorSearchMatch {
   readonly distance: number;
   readonly similarity: number;
   readonly updatedAt: number;
+  readonly stale?: boolean;
 }
 
 export interface EmbeddingRuntimeStatus {

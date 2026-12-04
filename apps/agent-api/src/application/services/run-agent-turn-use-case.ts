@@ -3,15 +3,17 @@ import type {
   ObservedUiChange,
   PageContext,
 } from "@repo/contracts";
-import { AgentNotFoundError } from "../../domain/errors/agent-errors";
+import { AgentConflictError, AgentNotFoundError, AgentValidationError } from "../../domain/errors/agent-errors";
 import { wrapUntrustedData } from "../../domain/policies/prompt-guard-policy";
 import {
   buildFullAgentInstructions,
   estimateTokenCountFromText,
-  estimateToolDefinitionsTokens,
-  isCollaboratorAuthoredView,
+  getTaskRequestRequirements,
+  isSimpleTabNavigation,
+  selectToolsForTurn,
   selectTaskProfile,
 } from "../../domain/policies/prompt-policy";
+import { OUTPUT_HEADROOM_TOKENS } from "../../domain/policies/routing-policy";
 import type { AiRegistryPort } from "../ports/outbound/ai-registry-port";
 import type { AgentThreadRepositoryPort } from "../ports/outbound/agent-thread-repository-port";
 import type { LlmGatewayPort } from "../ports/outbound/llm-gateway-port";
@@ -19,6 +21,8 @@ import type { PromptGuardPort } from "../ports/outbound/prompt-guard-port";
 import type { QuotaPort } from "../ports/outbound/quota-port";
 import type { WorkspaceToolFactoryPort } from "../ports/outbound/workspace-gateway-port";
 import type { ContextCompactorService } from "./context-compactor-service";
+
+const MAX_UI_CONTINUATIONS = 3;
 
 export type UiToModelMessageConverter = (
   uiMessages: readonly Record<string, unknown>[]
@@ -44,6 +48,7 @@ export interface RunAgentTurnUseCaseDeps {
   readonly promptGuard: PromptGuardPort;
   readonly toolFactory: WorkspaceToolFactoryPort;
   readonly compactor: ContextCompactorService;
+  readonly estimateToolTokens: (tools: Record<string, unknown>) => Promise<number>;
   readonly convertMessages: UiToModelMessageConverter;
 }
 
@@ -69,26 +74,38 @@ function extractMessageText(message: Record<string, unknown>): string {
   return "";
 }
 
-function isClientToolContinuation(
-  messages: readonly Record<string, unknown>[]
-): boolean {
-  const last = messages[messages.length - 1];
-  if (!last || last.role !== "assistant") {
-    return false;
+function readParts(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((part): part is Record<string, unknown> => Boolean(part) && typeof part === "object")
+    : [];
+}
+
+function isClientTool(part: Record<string, unknown>): boolean {
+  return part.type === "tool-ui_snapshot" || part.type === "tool-ui_query" || part.type === "tool-ui_act";
+}
+
+function getPersistedParts(partsJson: string) {
+  try {
+    return readParts(JSON.parse(partsJson));
+  } catch {
+    return [];
   }
-  const parts = last.parts;
-  if (!Array.isArray(parts)) return false;
-  return parts.some((part) => {
-    if (!part || typeof part !== "object") return false;
-    const rec = part as Record<string, unknown>;
-    return (
-      typeof rec.type === "string" &&
-      (rec.type === "tool-ui_snapshot" ||
-        rec.type === "tool-ui_query" ||
-        rec.type === "tool-ui_act") &&
-      rec.state === "output-available"
-    );
-  });
+}
+
+function hasOneRequestedTab(output: unknown, text: string): boolean {
+  if (!output || typeof output !== "object" || !("controls" in output) || !Array.isArray(output.controls)) return false;
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const request = ` ${normalize(text)} `;
+  let matches = 0;
+  for (const control of output.controls) {
+    if (control?.component !== "tabs" || control.disabled || !Array.isArray(control.items)) continue;
+    for (const item of control.items) {
+      if (typeof item?.label !== "string" || typeof item.value !== "string") continue;
+      const labels = [item.value, item.label.replace(/\s+\d+$/, "")].map(normalize).filter(Boolean);
+      if (labels.some((label) => request.includes(` ${label} tab `))) matches++;
+    }
+  }
+  return matches === 1;
 }
 
 function deriveThreadTitle(text: string, pageContext?: PageContext): string {
@@ -111,143 +128,275 @@ export class RunAgentTurnUseCase {
 
   async execute(input: RunAgentTurnInput): Promise<RunAgentTurnOutput> {
     const { userId, request, abortSignal } = input;
-    const timezone = request.timezone || input.userTimezone || "UTC";
-    const nowLocalIso = request.clientNowIso || new Date().toISOString();
-    const isContinuation = isClientToolContinuation(request.messages);
+    const timezone = input.userTimezone;
+    const nowLocalIso = new Date().toISOString();
+    const latest = request.messages.at(-1);
+    const isContinuation = latest?.role === "assistant";
+    const submittedText = latest?.role === "user" ? extractMessageText(latest) : "";
+    if ((!isContinuation && (!submittedText || submittedText.length > 8_000)) ||
+      (isContinuation && !request.threadId)) {
+      throw new AgentValidationError("Send one user message of up to 8,000 characters or reply to a pending UI tool.");
+    }
 
-    // 1. Resolve or create thread owned strictly by verified `userId`
-    let thread = request.threadId
-      ? await this.deps.threadRepo.getThreadForUser(userId, request.threadId)
-      : null;
-
+    const repo = this.deps.threadRepo;
+    let thread = request.threadId ? await repo.getThreadForUser(userId, request.threadId) : null;
     if (request.threadId && !thread) {
       throw new AgentNotFoundError("Conversation thread not found.");
     }
 
-    const lastUserMessage = [...request.messages]
-      .reverse()
-      .find((m) => m.role === "user");
-    const lastUserText = lastUserMessage
-      ? extractMessageText(lastUserMessage)
-      : "";
-
-    if (!thread) {
-      thread = await this.deps.threadRepo.createThread({
-        userId,
-        title: deriveThreadTitle(lastUserText, request.pageContext),
-        lastRoute: request.pageContext?.route ?? null,
-      });
-    } else if (request.pageContext?.route) {
-      await this.deps.threadRepo.updateThreadMetadata({
-        userId,
-        threadId: thread.id,
-        lastRoute: request.pageContext.route,
-      });
-    }
-
-    // 2. Fair-usage turn quota (charge ONLY on fresh user turns, not automatic client-tool continuations)
-    const registrySnapshot = await this.deps.aiRegistry.getSnapshot();
+    const registry = await this.deps.aiRegistry.getSnapshot();
     if (!isContinuation) {
       await this.deps.quota.consumeOrThrow({
         userId,
         bucket: "standard_turn",
-        limit: registrySnapshot.quotaPolicy.dailyStandardTurns,
+        limit: registry.quotaPolicy.dailyStandardTurns,
       });
     }
 
-    // 3. Persist new user message if this is a fresh user turn
-    if (!isContinuation && lastUserMessage) {
-      const parts = Array.isArray(lastUserMessage.parts)
-        ? (lastUserMessage.parts as Record<string, unknown>[])
-        : [{ type: "text", text: lastUserText }];
-      await this.deps.threadRepo.appendMessage({
+    if (!thread) {
+      thread = await repo.createThread({
+        userId,
+        title: deriveThreadTitle(submittedText, request.pageContext),
+        lastRoute: request.pageContext?.route ?? null,
+      });
+    }
+
+    if (!isContinuation) {
+      await repo.appendMessage({
         threadId: thread.id,
         userId,
         role: "user",
-        parts,
+        parts: [{ type: "text", text: submittedText }],
         status: "completed",
       });
     }
 
-    // 4. Context compaction whenever thread > 16 uncompacted messages
-    const persistedMessages = await this.deps.threadRepo.listMessagesForThread(
-      userId,
-      thread.id,
-      120
-    );
-    const { rollingSummary } = await this.deps.compactor.compactIfNeeded({
-      userId,
-      thread,
-      messages: persistedMessages,
-      abortSignal,
+    const persisted = await repo.listMessagesForThread(userId, thread.id, 32);
+    const conversation = persisted.filter((message) => message.role === "user" || message.role === "assistant");
+    const last = conversation.at(-1);
+    const lastUserIndex = conversation.findLastIndex((message) => message.role === "user");
+    const returnedUiResults = conversation.slice(lastUserIndex + 1)
+      .filter((message) => message.role === "assistant")
+      .filter((message) => getPersistedParts(message.partsJson)
+        .some((part) => isClientTool(part) && part.state === "output-available")).length;
+    const continuationParts: Record<string, unknown>[] = [];
+    let hasTabTarget = false;
+    let claimUi: (() => Promise<boolean>) | undefined;
+    let restorePendingUi: (() => Promise<boolean>) | undefined;
+    let finalUiResponse = isContinuation && returnedUiResults === MAX_UI_CONTINUATIONS - 1;
+    if (isContinuation) {
+      if (lastUserIndex < 0 || returnedUiResults >= MAX_UI_CONTINUATIONS) {
+        throw new AgentConflictError("The browser tool limit for this turn was reached.");
+      }
+      if (!last || last.role !== "assistant" || last.status !== "completed") {
+        throw new AgentConflictError("The conversation has no pending UI tool.");
+      }
+      const stored = getPersistedParts(last.partsJson);
+      if (stored.some((part) => {
+        const value = part.output;
+        return part.state === "output-available" && value != null &&
+          typeof value === "object" && "proposalId" in value;
+      })) throw new AgentConflictError("This turn already has a proposal to review.");
+      const pending = stored.filter((part) => isClientTool(part) && part.state === "input-available");
+      const submittedParts = readParts(latest?.parts);
+      const outputs = pending.map((part) =>
+        submittedParts.find((submitted) => submitted.type === part.type &&
+          submitted.toolCallId === part.toolCallId && submitted.state === "output-available"),
+      );
+      if (!outputs.length || outputs.some((output) => !output)) {
+        throw new AgentConflictError("The conversation has no matching pending UI tool result.");
+      }
+      for (const [index, part] of pending.entries()) {
+        const output = outputs[index]?.output;
+        const serialized = (JSON.stringify(output) ?? "null").slice(0, 4_000);
+        const source = "visible-page-ui";
+        const verdict = await this.deps.promptGuard.screenUntrustedText(serialized, source, abortSignal);
+        if (part.type === "tool-ui_snapshot" && verdict.status === "safe") {
+          const latestUserText = extractMessageText({ parts: getPersistedParts(conversation[lastUserIndex]!.partsJson) });
+          hasTabTarget ||= hasOneRequestedTab(output, latestUserText);
+        }
+        continuationParts.push({
+          ...part,
+          state: "output-available",
+          output: verdict?.quarantined
+            ? "The UI result was withheld because it contained suspicious instructions."
+            : verdict.safeContent,
+        });
+      }
+      const completed = stored.map((part) =>
+        continuationParts.find((result) => result.toolCallId === part.toolCallId) ?? part);
+      claimUi = () => repo.completeUiToolMessage({
+        userId, threadId: thread.id, messageId: last.id,
+        previousPartsJson: last.partsJson, parts: completed,
+      });
+      restorePendingUi = () => repo.completeUiToolMessage({
+        userId, threadId: thread.id, messageId: last.id,
+        previousPartsJson: JSON.stringify(completed), parts: stored,
+      });
+    }
+
+    const { rollingSummary, compactedThrough } = isContinuation
+      ? { rollingSummary: thread.rollingSummary, compactedThrough: undefined }
+      : await this.deps.compactor.compactIfNeeded({ userId, thread, messages: persisted, abortSignal });
+    const latestUser = conversation.findLast((message) => message.role === "user");
+    const lastUserText = submittedText || (latestUser
+      ? extractMessageText({ parts: getPersistedParts(latestUser.partsJson) })
+      : "");
+    const simpleTabNavigation = isSimpleTabNavigation(lastUserText);
+    if (simpleTabNavigation && continuationParts.some((part) => part.type === "tool-ui_act")) finalUiResponse = true;
+    const previousAssistant = conversation.slice(0, lastUserIndex).findLast(({ role }) => role === "assistant");
+    const priorProposalId = previousAssistant && getPersistedParts(previousAssistant.partsJson).flatMap((part) => {
+      const output = part.output;
+      return output !== null && typeof output === "object" && "proposalId" in output && typeof output.proposalId === "string"
+        ? [output.proposalId] : [];
+    }).at(-1);
+    const liveProposal = priorProposalId ? await repo.getProposalForUser(userId, priorProposalId) : null;
+
+    const checkpoint = compactedThrough ?? thread.compactedUpToMessageId;
+    const start = checkpoint ? persisted.findIndex(({ id }) => id === checkpoint) + 1 : 0;
+    const activeUserIndex = persisted.findIndex(({ id }) => id === latestUser?.id);
+    const recentStart = activeUserIndex >= 0 ? Math.min(start, activeUserIndex) : start;
+    const continuationEnd = isContinuation ? persisted.findLastIndex(({ id }) => id === last?.id) + 1 : undefined;
+    const windowedMessages = persisted.slice(recentStart, continuationEnd).flatMap((message, offset) => {
+      const isCurrentTurn = activeUserIndex >= 0 && recentStart + offset > activeUserIndex;
+      const stored = getPersistedParts(message.partsJson);
+      const current = isContinuation && message.id === last?.id ? stored.map((part) =>
+        continuationParts.find((result) => result.toolCallId === part.toolCallId) ?? part) : stored;
+      const parts = current.flatMap<Record<string, unknown>>((part) => {
+        if (finalUiResponse && simpleTabNavigation && isCurrentTurn && message.id !== last?.id) return [];
+        if (part.type === "text" && typeof part.text === "string") {
+          if (finalUiResponse && message.id === last?.id) return [];
+          return [{ type: "text", text: part.text.slice(0, message.id === latestUser?.id ? 8_000 : 1_600) }];
+        }
+        if (part.type === "system_event" && typeof part.text === "string") {
+          return [{ type: "text", text: wrapUntrustedData(part.text.slice(0, 300), "workspace-action-result") }];
+        }
+        const output = part.output;
+        if (part.state !== "output-available" || !part.type || output === undefined) return [];
+        if (output && typeof output === "object" && "proposalId" in output) {
+          const proposal = output as Record<string, unknown>;
+          const facts = { type: proposal.proposalType,
+            status: liveProposal && liveProposal.id === proposal.proposalId ? liveProposal.status : proposal.status,
+            summary: proposal.summary, payload: proposal.payload };
+          return [{ type: "text", text: wrapUntrustedData(JSON.stringify(facts).slice(0, 2_500), "prior-proposal") }];
+        }
+        if (!isContinuation || !isCurrentTurn) return [];
+        if (!finalUiResponse && message.id === last?.id && isClientTool(part)) return [part];
+        const data = isClientTool(part) && typeof output === "string"
+          ? output : wrapUntrustedData(JSON.stringify(output).slice(0, 4_000), "current-turn-tool");
+        const timing = finalUiResponse && message.id === last?.id ? "Final" : "Previous";
+        return [{ type: "text", text: `${timing} ${String(part.type).slice(5)} result: ${data}` }];
+      });
+      return parts.length
+        ? [{ id: message.id, role: finalUiResponse && message.id === last?.id
+          ? "user" : message.role === "system" ? "assistant" : message.role, parts }]
+        : [];
     });
+    const firstUser = windowedMessages.findIndex((message) => message.role === "user");
+    const consolidated: typeof windowedMessages = [];
+    for (const message of windowedMessages.slice(Math.max(0, firstUser))) {
+      const previous = consolidated.at(-1);
+      if (previous?.role === message.role) previous.parts.push(...message.parts);
+      else consolidated.push(message);
+    }
+    const modelMessages = await this.deps.convertMessages(consolidated);
 
-    // 5. Screen client-returned UI snapshot/query outputs on collaborator-authored pages
-    const sanitizedUiMessages = await this.sanitizeClientToolOutputs(
-      request.messages,
-      request.pageContext,
-      abortSignal
-    );
-
-    // Keep recent window of messages when rollingSummary exists
-    const windowedMessages =
-      rollingSummary && sanitizedUiMessages.length > 12
-        ? sanitizedUiMessages.slice(-12)
-        : sanitizedUiMessages;
-
-    const modelMessages = await this.deps.convertMessages(windowedMessages);
-
-    // 6. Create closure-bound Dual Tool-Plane first so tool-schema tokens are counted accurately
-    const tools = this.deps.toolFactory.createToolsForTurn({
+    const requestsClarification = (partsJson: string) => getPersistedParts(partsJson)
+      .some((part) => part.type === "text" && typeof part.text === "string" &&
+        /\?|\b(?:please (?:confirm|choose|specify|provide)|which (?:one|project|task|note|habit))\b/i.test(part.text));
+    const awaitingClarification = previousAssistant && requestsClarification(previousAssistant.partsJson);
+    const priorProposal = liveProposal?.status === "pending" && liveProposal.expiresAt > Date.now();
+    const followup = awaitingClarification || (priorProposal && /^(?:actually|instead|also|make it|change it|set it|use)\b/i.test(lastUserText));
+    const priorRequests: string[] = [];
+    if (followup && lastUserText.length <= 180) {
+      let cursor = lastUserIndex;
+      for (let i = 0; i < 3; i++) {
+        cursor = conversation.findLastIndex(({ role }, index) => index < cursor && role === "user");
+        if (cursor < 0) break;
+        priorRequests.unshift(extractMessageText({ parts: getPersistedParts(conversation[cursor]!.partsJson) }).slice(0, 1_600));
+        const previous = conversation.slice(0, cursor).findLast(({ role }) => role === "assistant");
+        if (!previous || !requestsClarification(previous.partsJson)) break;
+      }
+    }
+    const priorIntent = priorRequests.filter(Boolean).join("\n");
+    const routingText = priorIntent ? `${priorIntent}\n${lastUserText}` : lastUserText;
+    let tools = selectToolsForTurn(this.deps.toolFactory.createToolsForTurn({
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: timezone,
       nowLocalIso,
+      userText: lastUserText,
+      approvalMode: isContinuation ? "review" : request.approvalMode,
+      activeProjectId: request.pageContext?.activeProjectId ?? undefined,
+      activeEntityId: request.pageContext?.activeEntityId ?? undefined,
       abortSignal,
-    });
-
-    // 7. Build static cache-friendly prompt prefix + dynamic suffix
-    const recentUiChanges: readonly ObservedUiChange[] =
-      request.recentUiChanges ?? [];
+    }), routingText, request.pageContext);
+    if (finalUiResponse) {
+      tools = Object.fromEntries(Object.entries(tools).filter(([name]) => !name.startsWith("ui_")));
+    }
     const instructions = buildFullAgentInstructions({
       nowLocalIso,
       userTimezone: timezone,
       pageContext: request.pageContext ?? null,
-      recentUiChanges,
       rollingSummary,
-    });
+      // Only send labels for a requested UI interaction.
+      recentUiChanges: tools.ui_act ? (request.recentUiChanges ?? []).slice(-4)
+        .map(({ valuePreview: _value, ...change }): ObservedUiChange => ({ ...change, valuePreview: null })) : [],
+      enabledTools: new Set(Object.keys(tools)),
+    }) + (!isContinuation && request.approvalMode === "auto"
+      ? "\nAuto apply is enabled for this message. Use the normal proposal tools. The server applies clear changes and returns their actual status. Ask about ambiguous targets, instructions, dates or scope before calling a proposal tool. Keep drafts private and never publish."
+      : "") + (finalUiResponse
+      ? "\nBrowser inspection is finished. Use the final observation for the outcome. A successful ui_act is newer than any earlier snapshot. If the action did not run and the requested value is not observed, say it was not confirmed. Workspace search results cannot confirm a UI action."
+      : "");
 
-    const estimatedInputTokens =
-      estimateTokenCountFromText(instructions) +
-      estimateTokenCountFromText(JSON.stringify(windowedMessages)) +
-      estimateToolDefinitionsTokens(tools);
-
-    const taskProfile = selectTaskProfile({
-      userText: lastUserText,
-      pageContext: request.pageContext ?? null,
-      estimatedInputTokens,
-    });
+    const estimatedInputTokens = estimateTokenCountFromText(instructions) +
+      estimateTokenCountFromText(JSON.stringify(modelMessages)) +
+      await this.deps.estimateToolTokens(tools);
+    const taskProfile = selectTaskProfile({ userText: routingText, pageContext: request.pageContext, estimatedInputTokens });
 
     const activeThreadId = thread.id;
     const maxSteps = Math.max(
       1,
-      Math.min(10, registrySnapshot.quotaPolicy.maxStepsPerTurn)
+      Math.min(10, registry.quotaPolicy.maxStepsPerTurn)
     );
 
-    // 8. Stream via SmartModelRouter with pre-first-token failover + strict abortSignal
+    // The provider bills the prompt again after each lookup, including the latest results.
+    const taskRequirements = getTaskRequestRequirements(routingText);
+    const taskLookups = tools.proposeTaskActions
+      ? Number(taskRequirements.project || taskRequirements.assign) +
+        Number(taskRequirements.assign) + Number(Boolean(tools.resolveLocalTimes)) + Number(Boolean(tools.findWritableTasks))
+      : 0;
+    const workspaceLookups = Math.max(
+      taskLookups,
+      tools.findWritableTasks ? 1 : 0,
+      tools.proposeOperationRevision ? 2 : 0,
+      tools.proposeNoteUpdate || tools.proposeHabitCheckIn || tools.proposeProjectChange ? 1 : 0,
+      tools.researchOperationTopic || tools.getTasks || tools.semanticSearchWorkspace ? 1 : 0,
+    );
+    const expectedSteps = Math.min(maxSteps, workspaceLookups + 1);
+    const expectedResultTokens = tools.researchOperationTopic ? 3_000 : 450;
+    abortSignal?.throwIfAborted();
+    if (claimUi && !(await claimUi())) throw new AgentConflictError("The UI tool result was already accepted.");
     const streamHandle = await this.deps.llmGateway.streamWithFailover({
+      expectedInputTokensPerMinute: workspaceLookups
+        ? estimatedInputTokens * expectedSteps + OUTPUT_HEADROOM_TOKENS +
+          expectedResultTokens * expectedSteps * (expectedSteps - 1) / 2
+        : undefined,
       taskProfile,
       estimatedInputTokens,
-      requireTools: true,
+      requireTools: Object.keys(tools).length > 0,
       allowPromptLogging: false,
       userId,
       instructions,
       modelMessages,
       tools,
+      firstTool: simpleTabNavigation && tools.ui_snapshot
+        ? !isContinuation ? "ui_snapshot" : hasTabTarget && tools.ui_act ? "ui_act" : undefined
+        : undefined,
       maxSteps,
       abortSignal,
       onFinish: async (summary) => {
-        if (summary.parts.length === 0 && !summary.aborted) {
+        if (summary.parts.length === 0 && !summary.aborted && !summary.failed) {
           return;
         }
         await this.deps.threadRepo
@@ -263,10 +412,13 @@ export class RunAgentTurnUseCase {
             providerUsed: summary.providerSlug,
             inputTokens: summary.inputTokens,
             outputTokens: summary.outputTokens,
-            status: summary.aborted ? "aborted" : "completed",
+            status: summary.aborted ? "aborted" : summary.failed ? "failed" : "completed",
           })
-          .catch(() => {});
+          .catch(() => console.warn("Agent response could not be persisted."));
       },
+    }).catch(async (error: unknown) => {
+      await restorePendingUi?.().catch(() => false);
+      throw error;
     });
 
     return {
@@ -275,69 +427,4 @@ export class RunAgentTurnUseCase {
     };
   }
 
-  private async sanitizeClientToolOutputs(
-    messages: readonly Record<string, unknown>[],
-    pageContext?: PageContext,
-    abortSignal?: AbortSignal
-  ): Promise<Record<string, unknown>[]> {
-    const needsScreening = isCollaboratorAuthoredView(pageContext?.viewKind);
-    const out: Record<string, unknown>[] = [];
-
-    for (const msg of messages) {
-      if (msg.role !== "assistant" || !Array.isArray(msg.parts)) {
-        out.push(msg);
-        continue;
-      }
-
-      const nextParts: unknown[] = [];
-      for (const rawPart of msg.parts) {
-        if (!rawPart || typeof rawPart !== "object") {
-          nextParts.push(rawPart);
-          continue;
-        }
-        const part = rawPart as Record<string, unknown>;
-        const isClientUiOutput =
-          (part.type === "tool-ui_snapshot" || part.type === "tool-ui_query") &&
-          part.state === "output-available" &&
-          part.output !== undefined;
-
-        if (!isClientUiOutput) {
-          nextParts.push(rawPart);
-          continue;
-        }
-
-        const serialized = JSON.stringify(part.output);
-        if (needsScreening) {
-          const verdict = await this.deps.promptGuard.screenUntrustedText(
-            serialized,
-            `ui-snapshot:${pageContext?.route ?? "collaborator-page"}`,
-            abortSignal
-          );
-          if (verdict.quarantined) {
-            nextParts.push({
-              ...part,
-              output: {
-                quarantined: true,
-                warning:
-                  "Collaborator page UI snapshot contained suspicious prompt-injection text and was quarantined.",
-              },
-            });
-            continue;
-          }
-        }
-
-        nextParts.push({
-          ...part,
-          output: wrapUntrustedData(
-            serialized,
-            `ui-snapshot:${pageContext?.route ?? "current-page"}`
-          ),
-        });
-      }
-
-      out.push({ ...msg, parts: nextParts });
-    }
-
-    return out;
-  }
 }

@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { db, withDbRetry, type AppDatabase } from "@repo/db";
 import {
   aiModels,
@@ -29,6 +29,7 @@ export class TursoAiRegistryAdapter implements AiRegistryPort {
   private readonly cacheTtlMs: number;
   private readonly masterKey: string | undefined;
 
+  private snapshotVersion = 0;
   private cachedSnapshot: {
     data: AiRegistrySnapshot;
     expiresAtMs: number;
@@ -46,6 +47,7 @@ export class TursoAiRegistryAdapter implements AiRegistryPort {
       return this.cachedSnapshot.data;
     }
 
+    const snapshotVersion = this.snapshotVersion;
     const [providers, credentials, models, routingRules, quotaRows] =
       await Promise.all([
         this.database.select().from(aiProviders).orderBy(asc(aiProviders.slug)),
@@ -112,10 +114,9 @@ export class TursoAiRegistryAdapter implements AiRegistryPort {
       },
     };
 
-    this.cachedSnapshot = {
-      data: snapshot,
-      expiresAtMs: now + this.cacheTtlMs,
-    };
+    if (snapshotVersion === this.snapshotVersion) {
+      this.cachedSnapshot = { data: snapshot, expiresAtMs: now + this.cacheTtlMs };
+    }
 
     return snapshot;
   }
@@ -155,7 +156,12 @@ export class TursoAiRegistryAdapter implements AiRegistryPort {
         keyAuthTag: aiProviderCredentials.keyAuthTag,
       })
       .from(aiProviderCredentials)
-      .where(eq(aiProviderCredentials.id, credentialId))
+      .innerJoin(aiProviders, eq(aiProviders.id, aiProviderCredentials.providerId))
+      .where(and(
+        eq(aiProviderCredentials.id, credentialId),
+        eq(aiProviderCredentials.isEnabled, true),
+        eq(aiProviders.isEnabled, true),
+      ))
       .limit(1);
 
     if (!row) {
@@ -193,6 +199,7 @@ export class TursoAiRegistryAdapter implements AiRegistryPort {
   }
 
   bustCache(): void {
+    this.snapshotVersion++;
     this.cachedSnapshot = null;
   }
 }

@@ -8,7 +8,8 @@ import type {
   HabitCheckInEntry,
   HabitCheckInProposal,
 } from "@repo/contracts";
-import { AgentInput, HabitStatusPicker } from "@/components/ui-agent";
+import { AgentCheckbox, AgentInput, HabitStatusPicker } from "@/components/ui-agent";
+import { MAX_AGENT_HABIT_NOTE_LENGTH } from "@repo/contracts";
 import type { HabitPickerStatus } from "@/components/ui-agent/habit-status-picker.primitive";
 import type { ClientProposalRuntimeState } from "../use-agent-chat";
 import { ProposalCardFooter } from "./proposal-card-footer";
@@ -45,6 +46,9 @@ export function HabitCheckInCard({
     initialPayload.entries
   );
   const isLocked = state.status !== "pending";
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const selectedEntries = entries.filter((entry) => !excluded.includes(entry.habitId));
+  const showApplied = state.status === "executed" || state.status === "undoing" || state.status === "undone";
 
   const updateEntry = (
     habitId: string,
@@ -76,15 +80,18 @@ export function HabitCheckInCard({
       </div>
 
       <div className="space-y-2.5">
-        {entries.map((entry) => (
+        {(showApplied ? selectedEntries : entries).map((entry) => (
           <div
             key={entry.habitId}
             className="space-y-2 rounded-md border border-border bg-background p-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="font-medium text-foreground">
-                {entry.habitTitle}
-              </span>
+              {!isLocked && entries.length > 1 ? (
+                <AgentCheckbox label={entry.habitTitle} checked={!excluded.includes(entry.habitId)}
+                  onCheckedChange={(checked) => setExcluded((current) =>
+                    checked ? current.filter((id) => id !== entry.habitId) : [...current, entry.habitId])}
+                />
+              ) : <span className="font-medium text-foreground">{entry.habitTitle}</span>}
               {entry.status === "remind_later" ? (
                 <span className="mono-tabular inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/10 px-1.5 py-0.5 text-[10px] font-medium text-reminder">
                   <Bell className="size-2.5" aria-hidden="true" />
@@ -97,7 +104,7 @@ export function HabitCheckInCard({
             <HabitStatusPicker
               aria-label={`Status for ${entry.habitTitle}`}
               value={entry.status as HabitPickerStatus}
-              disabled={isLocked}
+              disabled={isLocked || excluded.includes(entry.habitId)}
               onValueChange={(nextStatus) => {
                 if (nextStatus) {
                   updateEntry(entry.habitId, { status: nextStatus });
@@ -114,8 +121,9 @@ export function HabitCheckInCard({
             <AgentInput
               label={`Micro-note for ${entry.habitTitle}`}
               hideLabel
-              disabled={isLocked}
+              disabled={isLocked || excluded.includes(entry.habitId)}
               value={entry.note ?? ""}
+              maxLength={MAX_AGENT_HABIT_NOTE_LENGTH}
               onValueChange={(nextNote) =>
                 updateEntry(entry.habitId, {
                   note: nextNote.trim().length > 0 ? nextNote : null,
@@ -130,12 +138,13 @@ export function HabitCheckInCard({
 
       <ProposalCardFooter
         state={state}
-        approveLabel="Approve Check-In"
+        approveLabel={entries.length === 1 ? "Approve Check-In" : `Approve selected (${selectedEntries.length})`}
+        disabled={selectedEntries.length === 0}
         confirmPrompt="Apply these habit check-in updates?"
         onApprove={() =>
           onApprove({
             ...initialPayload,
-            entries,
+            entries: selectedEntries,
           })
         }
         onReject={onReject}

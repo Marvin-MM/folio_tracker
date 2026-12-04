@@ -46,8 +46,15 @@ export const HABIT_CHECKIN_PROPOSAL_STATUSES = [
   "skipped",
   "remind_later",
 ] as const;
+export const MAX_AGENT_HABIT_NOTE_LENGTH = 280;
 export type HabitCheckInProposalStatus =
   (typeof HABIT_CHECKIN_PROPOSAL_STATUSES)[number];
+
+export const TaskActionNoteSchema = z.object({
+  title: z.string().trim().min(1).max(300),
+  content: z.string().max(50_000).default(""),
+  remindAtUtcMs: z.number().int().positive().nullable().optional(),
+});
 
 export const TaskActionItemSchema = z.object({
   id: z.string().min(1).max(64),
@@ -59,13 +66,19 @@ export const TaskActionItemSchema = z.object({
     "attach_reminder",
   ]),
   selected: z.boolean().default(true),
+  includeTask: z.boolean().optional(),
   taskId: z.string().min(1).nullable().optional(),
+  taskTitle: z.string().trim().min(1).max(300).optional(),
+  expectedUpdatedAt: z.number().int().positive().optional(),
   title: z.string().trim().min(1).max(300),
   description: z.string().max(4000).nullable().optional(),
   projectId: z.string().min(1).nullable().optional(),
   projectName: z.string().max(120).nullable().optional(),
+  assigneeId: z.string().min(1).max(128).nullable().optional(),
+  assigneeName: z.string().max(160).nullable().optional(),
+  note: TaskActionNoteSchema.optional(),
   status: z.enum(["todo", "in_progress", "done", "archived"]).optional(),
-  priority: z.enum(["none", "low", "medium", "high"]).default("none"),
+  priority: z.enum(["none", "low", "medium", "high"]).optional(),
   dueAtUtcMs: z.number().int().positive().nullable().optional(),
   remindAtUtcMs: z.number().int().positive().nullable().optional(),
   timezone: z.string().min(1).max(100).optional(),
@@ -75,7 +88,10 @@ export type TaskActionItem = z.infer<typeof TaskActionItemSchema>;
 export const TaskActionsProposalSchema = z.object({
   proposalType: z.literal("task.actions"),
   timezone: z.string().min(1).max(100).default("UTC"),
-  actions: z.array(TaskActionItemSchema).min(1).max(20),
+  actions: z.array(TaskActionItemSchema).min(1).max(20).refine(
+    (actions) => new Set(actions.map((action) => action.id)).size === actions.length,
+    "Task actions must have distinct IDs.",
+  ),
 });
 
 export const CreateTaskProposalSchema = z.object({
@@ -112,6 +128,9 @@ export const CreateNoteProposalSchema = z.object({
 export const UpdateNoteProposalSchema = z.object({
   proposalType: z.literal("note.update"),
   noteId: z.string().min(1),
+  noteTitle: z.string().min(1).max(300).optional(),
+  expectedUpdatedAt: z.number().int().positive().optional(),
+  append: z.string().trim().min(1).max(30000).optional(),
   title: z.string().trim().min(1).max(300).optional(),
   content: z.string().max(50_000).optional(),
 });
@@ -137,7 +156,7 @@ export const HabitCheckInEntrySchema = z.object({
   habitId: z.string().min(1),
   habitTitle: z.string().trim().min(1).max(160),
   status: z.enum(HABIT_CHECKIN_PROPOSAL_STATUSES),
-  note: z.string().max(500).nullable().optional(),
+  note: z.string().max(MAX_AGENT_HABIT_NOTE_LENGTH).nullable().optional(),
   missReason: z.string().max(64).nullable().optional(),
   remindAtUtcMs: z.number().int().positive().nullable().optional(),
   reasoning: z.string().max(240).nullable().optional(),
@@ -148,7 +167,10 @@ export const HabitCheckInProposalSchema = z.object({
   proposalType: z.literal("habit.check_in"),
   dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   timezone: z.string().min(1).max(100).default("UTC"),
-  entries: z.array(HabitCheckInEntrySchema).min(1).max(30),
+  entries: z.array(HabitCheckInEntrySchema).min(1).max(30).refine(
+    (entries) => new Set(entries.map(({ habitId }) => habitId)).size === entries.length,
+    "Choose one check-in status per habit.",
+  ),
 });
 export type HabitCheckInProposal = z.infer<typeof HabitCheckInProposalSchema>;
 
@@ -260,6 +282,52 @@ export type CreateOperationDraftProposal = z.infer<
   typeof CreateOperationDraftProposalSchema
 >;
 
+const Step = OperationDraftStepSchema.shape;
+const OperationStepPatchSchema = z.object({
+  title: Step.title.optional(),
+  bodyMarkdown: Step.bodyMarkdown.unwrap().optional(),
+  type: Step.type.unwrap().optional(),
+  codeBlock: Step.codeBlock,
+  timerSeconds: Step.timerSeconds,
+  verificationCue: Step.verificationCue,
+  rollbackHint: Step.rollbackHint,
+  branchHint: Step.branchHint,
+});
+
+const OperationStepKey = z.string().min(1).max(128);
+export const OperationStepChangeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("update"), stepKey: OperationStepKey, patch: OperationStepPatchSchema }),
+  z.object({ kind: z.literal("add"), afterStepKey: OperationStepKey.nullish(), step: OperationDraftStepSchema }),
+  z.object({ kind: z.literal("move"), stepKey: OperationStepKey, afterStepKey: OperationStepKey.nullish() }),
+  z.object({ kind: z.literal("remove"), stepKey: OperationStepKey }),
+]);
+
+export const ReviseOperationDraftProposalSchema = z.object({
+  proposalType: z.literal("operation.revise_draft"),
+  operationId: z.string().min(1).max(128),
+  operationTitle: z.string().min(1).max(160),
+  expectedEditVersion: z.number().int().positive(),
+  saveAsCopy: z.boolean(),
+  changes: z.array(OperationStepChangeSchema).min(1).max(20),
+  secretScanFindings: z.array(OperationDraftSecretFindingSchema).max(50).optional(),
+});
+export type ReviseOperationDraftProposal = z.infer<typeof ReviseOperationDraftProposalSchema>;
+
+export const CreateProjectProposalSchema = z.object({
+  proposalType: z.literal("project.create"),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(2000).nullable().optional(),
+});
+
+export const UpdateProjectProposalSchema = z.object({
+  proposalType: z.literal("project.update"),
+  projectId: z.string().min(1).max(128),
+  projectName: z.string().min(1).max(120),
+  expectedUpdatedAt: z.number().int().positive(),
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(2000).nullable().optional(),
+});
+
 export const AgentProposalPayloadSchema = z.discriminatedUnion("proposalType", [
   TaskActionsProposalSchema,
   CreateTaskProposalSchema,
@@ -271,10 +339,41 @@ export const AgentProposalPayloadSchema = z.discriminatedUnion("proposalType", [
   HabitCheckInProposalSchema,
   HabitMonthRolloverProposalSchema,
   CreateOperationDraftProposalSchema,
+  ReviseOperationDraftProposalSchema,
+  CreateProjectProposalSchema,
+  UpdateProjectProposalSchema,
 ]);
 
 export type AgentProposalPayload = z.infer<typeof AgentProposalPayloadSchema>;
 export type AgentProposalType = AgentProposalPayload["proposalType"];
+
+export const AGENT_AFFECTED_DOMAINS = [
+  "tasks",
+  "today",
+  "notes",
+  "reminders",
+  "habits",
+  "operations",
+  "projects",
+  "sidebar",
+  "notifications",
+] as const;
+
+export const AgentAffectedDomainSchema = z.enum(AGENT_AFFECTED_DOMAINS);
+export type AgentAffectedDomain = z.infer<typeof AgentAffectedDomainSchema>;
+
+export const ExecuteProposalResponseSchema = z.object({
+  proposalId: z.string().min(1),
+  actionLogId: z.string().min(1),
+  status: z.literal("executed"),
+  summary: z.string().min(1),
+  affectedDomains: z.array(AgentAffectedDomainSchema),
+  createdEntityUrl: z.string().min(1).max(300).optional(),
+  undoExpiresAtMs: z.number().int().positive(),
+});
+export type ExecuteProposalResponse = z.infer<
+  typeof ExecuteProposalResponseSchema
+>;
 
 export const ProposalToolOutputSchema = z.object({
   proposalId: z.string().min(1),
@@ -283,6 +382,8 @@ export const ProposalToolOutputSchema = z.object({
   summary: z.string().min(1),
   status: AgentProposalStatusSchema,
   expiresAtMs: z.number().int().positive(),
+  execution: ExecuteProposalResponseSchema.optional(),
+  reviewReason: z.string().max(240).optional(),
   payload: AgentProposalPayloadSchema,
 });
 export type ProposalToolOutput = z.infer<typeof ProposalToolOutputSchema>;

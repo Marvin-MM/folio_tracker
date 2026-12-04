@@ -1,5 +1,6 @@
 import type {
   AgentAffectedDomain,
+  AgentApprovalMode,
   AgentProposalPayload,
 } from "@repo/contracts";
 
@@ -22,6 +23,8 @@ export interface WorkspaceExecutionResult {
 export interface WorkspaceUndoResult {
   readonly summary: string;
   readonly affectedDomains: readonly AgentAffectedDomain[];
+  readonly indexItems?: readonly EntityToIndex[];
+  readonly deletedIndexItems?: readonly Pick<EntityToIndex, "entityType" | "entityId">[];
 }
 
 export interface WorkspaceGatewayPort {
@@ -29,6 +32,7 @@ export interface WorkspaceGatewayPort {
     userId: string;
     timezone: string;
     payload: AgentProposalPayload;
+    automaticallyApply?: boolean;
   }): Promise<WorkspaceExecutionResult>;
 
   undoAction(input: {
@@ -45,6 +49,10 @@ export interface WorkspaceToolFactoryContext {
   readonly threadId: string;
   readonly userTimezone: string;
   readonly nowLocalIso: string;
+  readonly userText?: string;
+  readonly approvalMode?: AgentApprovalMode;
+  readonly activeProjectId?: string;
+  readonly activeEntityId?: string;
   readonly abortSignal?: AbortSignal;
 }
 

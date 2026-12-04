@@ -1,9 +1,13 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   GroqPromptGuardAdapter,
   SearxngWebResearchAdapter,
   type PromptGuardSecurityEvent,
 } from "../adapters/outbound/research";
+import { fetchResolvedPage } from "../adapters/outbound/research/searxng-web-research-adapter";
 import type { LlmGatewayPort } from "../application/ports/outbound/llm-gateway-port";
 import { SsrfBlockedError } from "../domain/errors/agent-errors";
 import {
@@ -42,6 +46,22 @@ function createPromptGuardLlmStub(
 }
 
 describe("SSRF Defense & Groq Prompt-Injection Firewall", () => {
+  it("uses the resolved transport address and preserves the HTTP host and identity encoding", async () => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ host: request.headers.host, encoding: request.headers["accept-encoding"] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await fetchResolvedPage(new URL(`http://example.test:${port}/fixture`), "127.0.0.1", {}, AbortSignal.timeout(3_000));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ host: `example.test:${port}`, encoding: "identity" });
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
   it("blocks loopback, RFC1918, cloud metadata, IPv6 ULA/mapped, and non-HTTP protocols", () => {
     const blockedUrls = [
       "http://127.0.0.1/admin",
@@ -68,6 +88,9 @@ describe("SSRF Defense & Groq Prompt-Injection Firewall", () => {
     expect(isBlockedIpAddress("::ffff:169.254.169.254")).toBe(true);
     expect(isBlockedIpAddress("fc00::1")).toBe(true);
     expect(isBlockedIpAddress("fe80::1")).toBe(true);
+    for (const address of ["64:ff9b::1", "::192.0.2.1", "2002:c000:201::1", "2001::1", "fec0::1", "2001:db8::1"]) {
+      expect(isBlockedIpAddress(address), address).toBe(true);
+    }
     expect(isBlockedIpAddress("93.184.216.34")).toBe(false);
     expect(isBlockedIpAddress("2606:2800:220:1:248:1893:25c8:1946")).toBe(
       false

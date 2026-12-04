@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ObservedUiChangeSchema, PageContextSchema } from "./context";
 import {
+  AgentAffectedDomainSchema,
   AgentProposalPayloadSchema,
   AgentProposalStatusSchema,
 } from "./proposals";
@@ -21,23 +22,12 @@ export const AGENT_MESSAGE_STATUSES = [
 ] as const;
 export type AgentMessageStatus = (typeof AGENT_MESSAGE_STATUSES)[number];
 
-export const AGENT_AFFECTED_DOMAINS = [
-  "tasks",
-  "today",
-  "notes",
-  "reminders",
-  "habits",
-  "operations",
-  "projects",
-  "sidebar",
-  "notifications",
-] as const;
-
-export const AgentAffectedDomainSchema = z.enum(AGENT_AFFECTED_DOMAINS);
-export type AgentAffectedDomain = z.infer<typeof AgentAffectedDomainSchema>;
+export const AgentApprovalModeSchema = z.enum(["review", "auto"]);
+export type AgentApprovalMode = z.infer<typeof AgentApprovalModeSchema>;
 
 export const AgentChatRequestSchema = z.object({
   threadId: z.string().min(1).max(64).optional(),
+  approvalMode: AgentApprovalModeSchema.optional(),
   messages: z.array(z.record(z.string(), z.unknown())).min(1).max(120),
   pageContext: PageContextSchema.optional(),
   recentUiChanges: z.array(ObservedUiChangeSchema).max(20).optional(),
@@ -51,19 +41,6 @@ export const ExecuteProposalRequestSchema = z.object({
 });
 export type ExecuteProposalRequest = z.infer<
   typeof ExecuteProposalRequestSchema
->;
-
-export const ExecuteProposalResponseSchema = z.object({
-  proposalId: z.string().min(1),
-  actionLogId: z.string().min(1),
-  status: z.literal("executed"),
-  summary: z.string().min(1),
-  affectedDomains: z.array(AgentAffectedDomainSchema),
-  createdEntityUrl: z.string().min(1).max(300).optional(),
-  undoExpiresAtMs: z.number().int().positive(),
-});
-export type ExecuteProposalResponse = z.infer<
-  typeof ExecuteProposalResponseSchema
 >;
 
 export const RejectProposalResponseSchema = z.object({
@@ -102,6 +79,7 @@ export const AgentPersistedProposalStateSchema = z.object({
   actionLogId: z.string().nullable(),
   undoneAt: z.number().int().nullable(),
   createdEntityUrl: z.string().nullable().optional(),
+  automatic: z.boolean().optional(),
 });
 export type AgentPersistedProposalState = z.infer<
   typeof AgentPersistedProposalStateSchema

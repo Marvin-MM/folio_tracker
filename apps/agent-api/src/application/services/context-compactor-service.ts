@@ -66,7 +66,7 @@ export class ContextCompactorService {
     thread: ThreadEntity;
     messages: readonly ThreadMessageEntity[];
     abortSignal?: AbortSignal;
-  }): Promise<{ rollingSummary: string | null; compacted: boolean }> {
+  }): Promise<{ rollingSummary: string | null; compacted: boolean; compactedThrough?: string }> {
     const startIdx = input.thread.compactedUpToMessageId
       ? input.messages.findIndex(
           (m) => m.id === input.thread.compactedUpToMessageId
@@ -123,6 +123,7 @@ export class ContextCompactorService {
       return {
         rollingSummary: nextSummary,
         compacted: true,
+        compactedThrough: plan.newCompactedUpToMessageId,
       };
     } catch {
       return {

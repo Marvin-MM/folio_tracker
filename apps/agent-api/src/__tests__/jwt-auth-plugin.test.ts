@@ -2,7 +2,7 @@ import { exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER } from "@repo/contracts";
 import { createAgentApp } from "../adapters/inbound/http-elysia/app";
-import { JoseJwtVerifier } from "../adapters/outbound/auth/jose-jwt-verifier";
+import { JoseJwtVerifier, resolveAgentAccountRole, type JoseJwtVerifierConfig } from "../adapters/outbound/auth/jose-jwt-verifier";
 import { NodeSha256Hasher } from "../adapters/outbound/crypto/node-sha256-hasher";
 import { DeterministicTestEmbeddingAdapter } from "../adapters/outbound/embeddings/deterministic-test-embedding-adapter";
 import { HealthService } from "../application/services/health-service";
@@ -33,10 +33,7 @@ function createInMemoryVectorStoreStub(): VectorStorePort {
   };
 }
 
-function buildTestApp(verifierConfig: {
-  secret?: string;
-  publicKeyPem?: string;
-}) {
+function buildTestApp(verifierConfig: JoseJwtVerifierConfig) {
   const embeddings = new DeterministicTestEmbeddingAdapter();
   const vectorStore = createInMemoryVectorStoreStub();
   const hasher = new NodeSha256Hasher();
@@ -78,6 +75,44 @@ async function mintHs256Token(overrides: {
 }
 
 describe("apps/agent-api JWT auth plugin, CORS, internal auth, and health", () => {
+  it("returns a temporary service error when valid credentials cannot be reauthorized", async () => {
+    const token = await mintHs256Token({ role: "admin" });
+    const app = buildTestApp({ secret: TEST_HS256_SECRET, resolveAccount: async () => {
+      throw new Error("Unavailable account database");
+    } });
+    const response = await app.handle(new Request("http://localhost/v1/auth/me", {
+      headers: { authorization: `Bearer ${token}` },
+    }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "ACCOUNT_LOOKUP_UNAVAILABLE" } });
+  });
+  it("applies current suspension and role to already-issued agent tokens", async () => {
+    const token = await mintHs256Token({ role: "admin" });
+    let isSuspended = false;
+    const verifier = new JoseJwtVerifier({
+      secret: TEST_HS256_SECRET,
+      resolveAccount: async () => ({ role: "user", timezone: "UTC", isSuspended }),
+    });
+    await expect(verifier.verifyBearerToken(token)).resolves.toMatchObject({ role: "user", timezone: "UTC" });
+    isSuspended = true;
+    await expect(verifier.verifyBearerToken(token)).rejects.toThrow("This account cannot use the agent.");
+  });
+
+  it("requires a verified live administrator on the current allowlist", async () => {
+    const account = { role: "admin", email: "admin@example.com", emailVerified: true, timezone: "UTC", isSuspended: false };
+    let allowlist = "admin@example.com";
+    const verifier = new JoseJwtVerifier({ secret: TEST_HS256_SECRET,
+      resolveAccount: async () => ({ ...account, role: resolveAgentAccountRole(account, allowlist) }),
+    });
+    const token = await mintHs256Token({ role: "admin" });
+    await expect(verifier.verifyBearerToken(token)).resolves.toMatchObject({ role: "admin" });
+    allowlist = "";
+    await expect(verifier.verifyBearerToken(token)).resolves.toMatchObject({ role: "user" });
+    allowlist = "admin@example.com";
+    account.emailVerified = false;
+    await expect(verifier.verifyBearerToken(token)).resolves.toMatchObject({ role: "user" });
+  });
+
   it("accepts a valid short-lived HS256 JWT and attaches immutable verifiedUser", async () => {
     const app = buildTestApp({ secret: TEST_HS256_SECRET });
     const token = await mintHs256Token({

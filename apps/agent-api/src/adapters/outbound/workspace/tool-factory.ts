@@ -2,13 +2,17 @@ import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import {
   CreateNoteProposalSchema,
+  CreateProjectProposalSchema,
+  UpdateNoteProposalSchema,
+  UpdateProjectProposalSchema,
   CreateOperationDraftProposalSchema,
+  ReviseOperationDraftProposalSchema,
   HabitCheckInProposalSchema,
   HabitMonthRolloverProposalSchema,
   PROPOSAL_HABIT_CADENCES,
   PROPOSAL_OPERATION_DIFFICULTIES,
   PROPOSAL_OPERATION_DOMAINS,
-  TaskActionItemSchema,
+  TaskActionsProposalSchema,
   uiActInputSchema,
   uiQueryInputSchema,
   uiSnapshotInputSchema,
@@ -34,6 +38,11 @@ import type {
   WorkspaceToolFactoryContext,
   WorkspaceToolFactoryPort,
 } from "../../../application/ports/outbound/workspace-gateway-port";
+import { zonedWallClockToUtcMs } from "@repo/core/lib/reminder-presets";
+import { AgentValidationError } from "../../../domain/errors/agent-errors";
+import type { ProposalLifecycleService } from "../../../application/services/proposal-lifecycle-service";
+import { isClearAutoApproval, resolveRequestedTaskTitle, type AutoApprovalHabit } from "../../../domain/policies/auto-approval-policy";
+import { getTaskRequestRequirements } from "../../../domain/policies/prompt-policy";
 import { wrapUntrustedData } from "../../../domain/policies/prompt-guard-policy";
 import {
   matchHabitByName,
@@ -55,21 +64,31 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   // Plane 2 Tier 1: Auto-Execute Read Tools
   "getWorkspaceSnapshot",
   "getTasks",
+  "findWritableTasks",
+  "findWritableProjects",
+  "findWritableNotes",
+  "findAssignableMembers",
+  "resolveLocalTimes",
   "getHabitsForDate",
   "getHabitMonthSummary",
   "semanticSearchWorkspace",
   "getOperationDetails",
+  "findOwnedOperations",
   "researchOperationTopic",
   // Plane 2 Tier 2: Mutating Proposal Tools (persist agent_proposals -> UI Card)
   "proposeTaskActions",
   "proposeNoteCreate",
+  "proposeNoteUpdate",
+  "proposeProjectChange",
   "proposeHabitCheckIn",
   "proposeHabitMonthRollover",
   "proposeOperationDraft",
+  "proposeOperationRevision",
 ] as const;
 
 export interface WorkspaceToolFactoryDeps {
   readonly workspace: WorkspaceAcidAdapter;
+  readonly proposals?: ProposalLifecycleService;
   readonly threadRepo: AgentThreadRepositoryPort;
   readonly searchVectors: SearchVectorsUseCase;
   readonly webResearch: WebResearchPort;
@@ -99,17 +118,33 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       aiRegistry,
     } = this.deps;
 
+    let proposalInProgress = false;
+    let readUntrustedContent = false;
+    const readSharedTitle = (title: string, projectId: string | null) => {
+      if (!projectId) return title;
+      readUntrustedContent = true;
+      return wrapUntrustedData(title, "shared-project-title");
+    };
     const persistProposal = async (
       summary: string,
-      payload: ProposalToolOutput["payload"]
+      payload: ProposalToolOutput["payload"],
+      habits?: readonly AutoApprovalHabit[],
     ): Promise<ProposalToolOutput> => {
+      abortSignal?.throwIfAborted();
+      if (proposalInProgress) {
+        throw new AgentValidationError("An approval was already prepared. Use the existing approval.");
+      }
+      proposalInProgress = true;
       const saved = await threadRepo.createProposal({
         threadId,
         userId: verifiedUserId,
         summary,
         payload,
+      }).catch((error: unknown) => {
+        proposalInProgress = false;
+        throw error;
       });
-      return {
+      const output: ProposalToolOutput = {
         proposalId: saved.id,
         threadId: saved.threadId,
         proposalType: saved.proposalType,
@@ -118,6 +153,31 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         expiresAtMs: saved.expiresAt,
         payload,
       };
+      if (ctx.approvalMode !== "auto" || !this.deps.proposals) return output;
+      if (readUntrustedContent || !isClearAutoApproval({
+        text: ctx.userText ?? "",
+        payload,
+        today: workspace.getLocalDateInfo(userTimezone).dateKey,
+        actorId: verifiedUserId,
+        activeProjectId: ctx.activeProjectId,
+        activeEntityId: ctx.activeEntityId,
+        habits,
+      })) {
+        return { ...output, reviewReason: "Review the proposed changes before applying them." };
+      }
+      if (abortSignal?.aborted) return output;
+
+      try {
+        const execution = await this.deps.proposals.executeProposal({
+          userId: verifiedUserId,
+          timezone: userTimezone,
+          proposalId: saved.id,
+          automaticallyApply: true,
+        });
+        return { ...output, status: "executed", execution };
+      } catch {
+        return { ...output, reviewReason: "Auto apply could not complete these changes. Review the proposal to continue." };
+      }
     };
 
     return {
@@ -172,7 +232,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             notesCount: sidebar.notesCount,
             projects: sidebar.projects.map((p) => ({
               id: p.id,
-              name: p.name,
+              name: readSharedTitle(p.name, p.memberCount > 1 || p.role !== "owner" ? p.id : null),
               role: p.role,
               memberCount: p.memberCount,
             })),
@@ -185,6 +245,82 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               ).length,
             },
           };
+        },
+      }),
+
+      findWritableProjects: tool({
+        description: "Resolve a named project before proposing project writes. Returns editable project IDs and names only.",
+        inputSchema: z.object({ name: z.string().trim().min(1).max(120).optional() }),
+        execute: async ({ name }) => {
+          const result = await workspace.findWritableProjects(verifiedUserId, name);
+          return { ...result, projects: result.projects.map(({ id, name: projectName, hasOtherMembers }) => ({
+            id,
+            name: readSharedTitle(projectName, hasOtherMembers ? id : null),
+          })) };
+        },
+      }),
+
+      findWritableNotes: tool({
+        description: "Find editable notes by title. Returns matching IDs and optional project IDs.",
+        inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
+        execute: async ({ title }) => (await workspace.findWritableNotes(verifiedUserId, title))
+          .map((entry) => ({ ...entry, title: readSharedTitle(entry.title, entry.projectId) })),
+      }),
+
+      findWritableTasks: tool({
+        description: "Find existing editable tasks by title, across personal and writable shared projects. Optionally narrow by a verified project ID. Ask if multiple matches remain.",
+        inputSchema: z.object({
+          title: z.string().trim().min(1).max(300),
+          projectId: z.string().min(1).max(128).optional(),
+        }),
+        execute: async ({ title, projectId }) => {
+          const result = await workspace.findWritableTasks(verifiedUserId, title, projectId);
+          return { ...result, tasks: result.tasks.map((entry) => ({
+            ...entry,
+            title: readSharedTitle(entry.title, entry.projectId),
+            projectName: entry.projectName && readSharedTitle(entry.projectName, entry.projectId),
+          })) };
+        },
+      }),
+
+      findAssignableMembers: tool({
+        description: "Resolve an assignee within an editable project. For 'myself', use selfOnly. For other people, search their name and ask if ambiguous.",
+        inputSchema: z.object({
+          projectId: z.string().min(1).max(128),
+          name: z.string().trim().min(1).max(160).optional(),
+          selfOnly: z.boolean().default(false),
+        }),
+        execute: async ({ projectId, name, selfOnly }) => {
+          if (!selfOnly) {
+            const result = await workspace.findAssignableMembers(verifiedUserId, projectId, name);
+            return { ...result, members: result.members.map((member) => ({
+              ...member,
+              name: readSharedTitle(member.name, member.id === verifiedUserId ? null : projectId),
+            })) };
+          }
+          const member = await workspace.getAssignableMember(verifiedUserId, projectId, verifiedUserId);
+          return { members: [{ id: verifiedUserId, name: member.name }], more: false };
+        },
+      }),
+
+      resolveLocalTimes: tool({
+        description: "Convert intended user-local dates and times to UTC milliseconds before proposing due times or reminders. With no entries, returns the current local date and time.",
+        inputSchema: z.object({
+          times: z.array(z.object({
+            date: z.iso.date(),
+            time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+          })).max(10).default([]),
+        }),
+        execute: async ({ times }) => {
+          const result = times.map(({ date, time }) => {
+            const utcMs = zonedWallClockToUtcMs(date, time, userTimezone);
+            const roundTrip = utcMs === null ? null : workspace.getLocalDateInfo(userTimezone, utcMs);
+            if (roundTrip?.dateKey !== date || roundTrip.localTime !== time) {
+              throw new AgentValidationError("That local time does not exist. Ask the user to choose another time.");
+            }
+            return { date, time, utcMs };
+          });
+          return { timezone: userTimezone, now: workspace.getLocalDateInfo(userTimezone), times: result };
         },
       }),
 
@@ -219,11 +355,11 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             count: filtered.length,
             tasks: filtered.slice(0, 40).map((item) => ({
               id: item.task.id,
-              title: item.task.title,
+              title: readSharedTitle(item.task.title, item.task.projectId),
               status: item.task.status,
               priority: item.task.priority,
               projectId: item.task.projectId,
-              projectName: item.projectName,
+              projectName: item.projectName && readSharedTitle(item.projectName, item.task.projectId),
               dueAtUtcMs: item.task.dueAt,
               nextReminderUtcMs: item.reminders[0]?.remindAt ?? null,
             })),
@@ -355,6 +491,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           limit: z.number().int().min(1).max(15).default(6),
         }),
         execute: async ({ query, entityTypes, limit }) => {
+          readUntrustedContent = true;
           const hits = await searchVectors.execute(verifiedUserId, {
             query,
             entityTypes,
@@ -367,15 +504,27 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               entityType: h.entityType,
               entityId: h.entityId,
               similarity: Number(h.similarity.toFixed(3)),
-              snippet: h.snippet,
+              snippet: wrapUntrustedData(h.snippet, "workspace-search"),
             })),
           };
         },
       }),
 
+      findOwnedOperations: tool({
+        description: "Resolve the exact ID of an Operation owned by the current user from its title.",
+        inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
+        execute: async ({ title }) => {
+          const operations = await workspace.findOwnedOperations(verifiedUserId, title);
+          if (operations.length) readUntrustedContent = true;
+          return operations.map((operation) => ({ ...operation,
+            title: wrapUntrustedData(operation.title, "operation-title"),
+          }));
+        },
+      }),
+
       getOperationDetails: tool({
         description:
-          "Read full details of an Operation blueprint (enforcing Folio's access control; collaborator-authored content is prompt-guarded and wrapped in <untrusted_data>).",
+          "Read the authorized Operation blueprint. Shared, imported, and collaborator-authored content is screened and wrapped in <untrusted_data>.",
         inputSchema: z.object({
           operationId: z.string().trim().min(1).max(128),
         }),
@@ -385,17 +534,19 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             operationId
           );
 
-          const isForeignAuthor = detail.operation.ownerId !== verifiedUserId;
+          const isUntrustedOperation = detail.operation.ownerId !== verifiedUserId ||
+            detail.currentVersion.createdById !== verifiedUserId ||
+            !await workspace.canReviseOperationInPlace(verifiedUserId, detail.operation) ||
+            await workspace.isForkedOperation(detail.operation);
           const rawSummary = detail.operation.summary;
-          const rawStepsText = detail.currentVersion.steps
-            .map(
-              (s, idx) =>
-                `${idx + 1}. [${s.type}] ${s.title}: ${s.bodyMarkdown}${s.verificationCue ? ` (Verify: ${s.verificationCue})` : ""}`
-            )
-            .join("\n");
-
-          if (isForeignAuthor) {
-            const combinedText = `${detail.operation.title}\n${rawSummary}\n${rawStepsText}`;
+          if (isUntrustedOperation) {
+            readUntrustedContent = true;
+            const combinedText = JSON.stringify({
+              title: detail.operation.title, summary: rawSummary, steps: detail.currentVersion.steps,
+              variables: detail.currentVersion.variables.map((v) => ({
+                ...v, defaultValue: v.type === "secret" ? undefined : v.defaultValue,
+              })),
+            });
             const verdict = await promptGuard.screenUntrustedText(
               combinedText,
               `operation:${detail.operation.id}`,
@@ -404,16 +555,18 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             if (verdict.quarantined) {
               return {
                 operationId: detail.operation.id,
-                title: detail.operation.title,
                 quarantined: true,
                 warning:
-                  "This collaborator-authored operation contained suspicious prompt-injection patterns and was quarantined for safety.",
+                  "This Operation contained suspicious instructions and was withheld.",
               };
+            }
+            if (verdict.status === "fallback_sanitized") {
+              return { operationId: detail.operation.id, sanitizedContent: verdict.safeContent };
             }
           }
 
           const wrapIfForeign = (text: string) =>
-            isForeignAuthor
+            isUntrustedOperation
               ? wrapUntrustedData(text, `operation:${detail.operation.id}`)
               : text;
 
@@ -425,18 +578,24 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             difficulty: detail.operation.difficulty,
             visibility: detail.operation.visibility,
             accessRole: detail.access.role,
+            editVersion: detail.operation.editVersion,
             variables: detail.currentVersion.variables.map((v) => ({
               key: v.key,
-              label: v.label,
+              label: wrapIfForeign(v.label),
               type: v.type,
               required: v.required,
-              defaultValue: v.type === "secret" ? "[redacted]" : v.defaultValue,
+              defaultValue: v.type === "secret" ? "[redacted]" :
+                typeof v.defaultValue === "string" ? wrapIfForeign(v.defaultValue) : v.defaultValue,
             })),
             steps: detail.currentVersion.steps.map((s, idx) => ({
               index: idx + 1,
+              key: s.key,
               title: wrapIfForeign(s.title),
               type: s.type,
               bodyMarkdown: wrapIfForeign(s.bodyMarkdown),
+              codeBlock: s.codeBlock ? {
+                language: wrapIfForeign(s.codeBlock.language), content: wrapIfForeign(s.codeBlock.content),
+              } : null,
               timerSeconds: s.timerSeconds ?? null,
               verificationCue: s.verificationCue
                 ? wrapIfForeign(s.verificationCue)
@@ -444,6 +603,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               rollbackHint: s.rollbackHint
                 ? wrapIfForeign(s.rollbackHint)
                 : null,
+              branchHint: s.branchHint ? wrapIfForeign(s.branchHint) : null,
             })),
           };
         },
@@ -457,6 +617,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           maxSources: z.number().int().min(1).max(3).default(3),
         }),
         execute: async ({ query, maxSources }) => {
+          readUntrustedContent = true;
           const snapshot = await aiRegistry.getSnapshot();
           try {
             await quota.consumeOrThrow({
@@ -482,15 +643,15 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             citations: research.documents
               .filter((d) => !d.quarantined)
               .map((d) => ({
-                title: d.title,
+                title: wrapUntrustedData(d.title, "web-source-title"),
                 url: d.finalUrl,
               })),
             sources: research.documents
               .filter((d) => !d.quarantined)
               .map((d) => ({
-                title: d.title,
+                title: wrapUntrustedData(d.title, "web-source-title"),
                 url: d.finalUrl,
-                excerpt: d.safeExcerpt,
+                excerpt: wrapUntrustedData(d.safeExcerpt, "web-source-excerpt"),
               })),
           };
         },
@@ -501,25 +662,85 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       // ───────────────────────────────────────────────────────────────
       proposeTaskActions: tool({
         description:
-          "Create a reviewable approval card to create, update, complete, reschedule, or attach reminders to one or more tasks. Never writes to the DB until the user approves.",
+          "Prepare one approval for all requested task changes. A title is sufficient to create a personal task. Omit all optional fields that the user did not request. Put requested assignment, times and related note on the same create item. Use UTC epoch milliseconds for due and reminder times. Never split those details across tools or call proposeNoteCreate for a note belonging to the same request.",
         inputSchema: z.object({
           summary: z.string().trim().min(1).max(240),
-          actions: z.array(TaskActionItemSchema).min(1).max(20),
+          actions: TaskActionsProposalSchema.shape.actions,
         }),
         execute: async ({ summary, actions }) => {
-          // Verify project RBAC upfront before saving proposal
-          for (const action of actions) {
-            if (action.projectId) {
-              await workspace.assertCanWriteProject(
-                verifiedUserId,
-                action.projectId
-              );
+          const requirements = getTaskRequestRequirements(ctx.userText ?? "");
+          const candidates = actions.map((action) =>
+            action.kind === "create" && requirements.self && action.projectId && !action.assigneeId
+              ? { ...action, assigneeId: verifiedUserId }
+              : action);
+          if (Object.values(requirements).some(Boolean) && !candidates.some((action) =>
+            action.kind === "create" && action.selected !== false &&
+            (!requirements.note || action.note) &&
+            (!requirements.assign || action.assigneeId) &&
+            (!requirements.self || action.assigneeId === verifiedUserId) &&
+            (!requirements.project || action.projectId) &&
+            (!requirements.due || action.dueAtUtcMs) &&
+            (!requirements.noteReminder || action.note?.remindAtUtcMs) &&
+            (!requirements.taskReminder || action.remindAtUtcMs) &&
+            (!requirements.reminder || action.remindAtUtcMs || action.note?.remindAtUtcMs),
+          )) {
+            const needed = [
+              requirements.project && "projectId",
+              requirements.assign && "assigneeId",
+              requirements.note && "nested note",
+              requirements.due && "dueAtUtcMs",
+              requirements.noteReminder && "note reminder",
+              requirements.taskReminder && "task reminder",
+              requirements.reminder && !requirements.noteReminder && !requirements.taskReminder && "task or note reminder",
+            ].filter(Boolean).join(", ");
+            throw new AgentValidationError(`The grouped task is missing requested details: ${needed}. Resolve and include them on the same new task, or ask the user about the missing details.`);
+          }
+          for (const action of candidates) {
+            if (action.kind !== "create" && !action.taskId) {
+              throw new AgentValidationError("Choose an existing task for this action.");
+            }
+            if (action.kind === "reschedule" && action.dueAtUtcMs === undefined ||
+                action.kind === "attach_reminder" && action.remindAtUtcMs == null) {
+              throw new AgentValidationError("Provide the new time for the task action.");
+            }
+            if ([action.remindAtUtcMs, action.note?.remindAtUtcMs].some((value) => value != null && value < Date.now())) {
+              throw new AgentValidationError("Reminder time must be in the future.");
             }
           }
+          const verified = await Promise.all(candidates.map(async (action) => {
+            const task = action.kind === "create" || !action.taskId
+              ? null
+              : await workspace.getTaskForProposal(verifiedUserId, action.taskId);
+            if (task && action.projectId != null && action.projectId !== task.projectId) {
+              throw new AgentValidationError("This task belongs to a different project.");
+            }
+            const projectId = task ? task.projectId : action.projectId;
+            const project = projectId
+              ? await workspace.assertCanWriteProject(verifiedUserId, projectId)
+              : null;
+            if (project?.hasOtherMembers) readUntrustedContent = true;
+            if (action.assigneeId && !project) {
+              throw new AgentValidationError("Choose a project before assigning a task.");
+            }
+            const assignee = action.assigneeId && project
+              ? await workspace.getAssignableMember(verifiedUserId, project.id, action.assigneeId)
+              : null;
+            return {
+              ...action,
+              title: action.kind === "create" ? resolveRequestedTaskTitle(ctx.userText ?? "", action.title) :
+                action.kind === "update" ? action.title : (task?.title ?? action.title),
+              taskTitle: task?.title,
+              expectedUpdatedAt: task?.updatedAt,
+              projectId: project?.id ?? null,
+              projectName: project?.name ?? null,
+              assigneeName: assignee?.name ?? null,
+              timezone: userTimezone,
+            };
+          }));
           return persistProposal(summary, {
             proposalType: "task.actions",
             timezone: userTimezone,
-            actions,
+            actions: verified,
           });
         },
       }),
@@ -565,6 +786,54 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         },
       }),
 
+      proposeNoteUpdate: tool({
+        description: "Propose a rename or update of an existing note. For additions use append and preserve the current content.",
+        inputSchema: UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true })
+          .extend({ summary: z.string().trim().min(1).max(240) }),
+        execute: async ({ summary, noteId, title, append, content }) => {
+          if (append !== undefined && content !== undefined) {
+            throw new AgentValidationError("Choose to append or replace the note content.");
+          }
+          const note = await workspace.getWritableNote(verifiedUserId, noteId);
+          if (note.projectId) readUntrustedContent = true;
+          const nextTitle = title === note.title ? undefined : title;
+          const nextContent = content === note.content ? undefined : content;
+          if (nextTitle === undefined && append === undefined && nextContent === undefined) {
+            throw new AgentValidationError("Specify what should change in the note.");
+          }
+          return persistProposal(summary, {
+            proposalType: "note.update", noteId, noteTitle: note.title, expectedUpdatedAt: note.updatedAt,
+            title: nextTitle, append, content: nextContent,
+          });
+        },
+      }),
+
+      proposeProjectChange: tool({
+        description: "Create a new project with a name, or update an owned project's name or description using its verified ID. Omit projectId for creation.",
+        inputSchema: CreateProjectProposalSchema.pick({ name: true, description: true }).partial()
+          .extend({
+            projectId: UpdateProjectProposalSchema.shape.projectId.optional(),
+            summary: z.string().trim().min(1).max(240),
+          }),
+        execute: async ({ projectId, summary, name, description }) => {
+          if (!projectId) {
+            if (!name) throw new AgentValidationError("A project name is required.");
+            return persistProposal(summary, { proposalType: "project.create", name, description });
+          }
+          if (name === undefined && description === undefined) {
+            throw new AgentValidationError("Specify what should change in the project.");
+          }
+          const project = await workspace.getOwnedProject(verifiedUserId, projectId);
+          if ((await workspace.assertCanWriteProject(verifiedUserId, projectId)).hasOtherMembers) {
+            readUntrustedContent = true;
+          }
+          return persistProposal(summary, {
+            proposalType: "project.update", projectId, projectName: project.name,
+            expectedUpdatedAt: project.updatedAt, name, description,
+          });
+        },
+      }),
+
       proposeHabitCheckIn: tool({
         description:
           "Create an interactive Habit Check-In approval card with semantic matches, extracted micro-notes (e.g. \"Learned meaning of 'Polyglot'\"), and time-aware statuses ('done', 'missed', 'skipped', or 'remind_later'). ALWAYS call getHabitsForDate first.",
@@ -577,7 +846,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
                 habitId: z.string().min(1),
                 habitTitle: z.string().trim().min(1).max(160).optional(),
                 status: z.enum(["done", "missed", "skipped", "remind_later"]),
-                note: z.string().max(500).nullable().optional(),
+                note: HabitCheckInProposalSchema.shape.entries.element.shape.note,
                 missReason: z.string().max(64).nullable().optional(),
                 remindAtUtcMs: z.number().int().positive().nullable().optional(),
                 reasoning: z.string().max(240).nullable().optional(),
@@ -605,7 +874,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             }
             return {
               habitId: habit.id,
-              habitTitle: entry.habitTitle || habit.title,
+              habitTitle: habit.title,
               status: entry.status,
               note: entry.note ?? null,
               missReason: entry.missReason ?? null,
@@ -621,7 +890,12 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             entries: verifiedEntries,
           });
 
-          return persistProposal(summary, payload);
+          return persistProposal(summary, payload, monthWs.habits.map((habit) => ({
+            id: habit.id,
+            title: habit.title,
+            preferredTime: habit.preferredTime,
+            hasLog: Boolean(monthWs.logsByKey[`${habit.id}::${dateKey}`]),
+          })));
         },
       }),
 
@@ -720,6 +994,43 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           });
 
           return persistProposal(summary, payload);
+        },
+      }),
+
+      proposeOperationRevision: tool({
+        description: "Implement specific step edits after reading getOperationDetails. Save privately. Make a private revision copy if the original is shared. Use existing step keys for update, move and remove. Null afterStepKey inserts at the beginning, omitted appends.",
+        inputSchema: z.object({
+          summary: z.string().trim().min(1).max(240),
+          operationId: ReviseOperationDraftProposalSchema.shape.operationId,
+          expectedEditVersion: ReviseOperationDraftProposalSchema.shape.expectedEditVersion,
+          changes: ReviseOperationDraftProposalSchema.shape.changes,
+        }),
+        execute: async ({ summary, operationId, expectedEditVersion, changes }) => {
+          const detail = await workspace.operationService.getOperationDetail(verifiedUserId, operationId);
+          const operation = detail.operation;
+          if (operation.ownerId !== verifiedUserId || operation.isArchived) {
+            throw new AgentValidationError("Choose an active operation you own.");
+          }
+          if (operation.editVersion !== expectedEditVersion) {
+            throw new AgentValidationError("Read the operation again before proposing a revision.");
+          }
+          const steps = workspace.buildOperationRevisionSteps(detail.currentVersion.steps, changes);
+          const report = scanOperationForSecrets({
+            title: operation.title, summary: operation.summary, steps,
+            variables: detail.currentVersion.variables, prerequisites: detail.currentVersion.prerequisites,
+          });
+          if (report.blockers.length) throw new AgentValidationError("Remove hardcoded secrets from the revision before saving it.");
+          return persistProposal(summary, {
+            proposalType: "operation.revise_draft",
+            operationId,
+            operationTitle: operation.title,
+            expectedEditVersion,
+            saveAsCopy: !await workspace.canReviseOperationInPlace(verifiedUserId, operation),
+            changes,
+            secretScanFindings: report.findings.slice(0, 50).map((finding) => ({
+              field: finding.location, ruleId: finding.ruleId, label: finding.ruleLabel, snippet: finding.redactedMatch,
+            })),
+          });
         },
       }),
 

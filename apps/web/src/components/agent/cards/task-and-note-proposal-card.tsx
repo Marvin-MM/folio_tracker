@@ -19,6 +19,24 @@ type TaskOrNotePayload = Extract<
   | { proposalType: "note.create" }
 >;
 
+type OptionalChange = "assignment" | "dueDate" | "taskReminder" | "note" | "noteReminder";
+type SkippedChanges = Partial<Record<OptionalChange, boolean>>;
+
+function applySelection(action: TaskActionItem, skipped: SkippedChanges): TaskActionItem {
+  const includeTask = action.selected !== false && action.includeTask !== false;
+  const note = skipped.note ? undefined : action.note;
+  return {
+    ...action,
+    selected: includeTask || Boolean(note),
+    includeTask,
+    assigneeId: includeTask && !skipped.assignment ? action.assigneeId : undefined,
+    assigneeName: includeTask && !skipped.assignment ? action.assigneeName : undefined,
+    dueAtUtcMs: includeTask && !skipped.dueDate ? action.dueAtUtcMs : undefined,
+    remindAtUtcMs: includeTask && !skipped.taskReminder ? action.remindAtUtcMs : undefined,
+    note: note && { ...note, remindAtUtcMs: skipped.noteReminder ? undefined : note.remindAtUtcMs },
+  };
+}
+
 export interface TaskAndNoteProposalCardProps {
   readonly proposalId: string;
   readonly summary: string;
@@ -68,13 +86,15 @@ export function TaskAndNoteProposalCard({
           description: initialPayload.description ?? null,
           projectId: initialPayload.projectId ?? null,
           priority: initialPayload.priority,
-          dueAtUtcMs: initialPayload.dueAtUtcMs ?? null,
-          remindAtUtcMs: initialPayload.remindAtUtcMs ?? null,
+          dueAtUtcMs: initialPayload.dueAtUtcMs,
+          remindAtUtcMs: initialPayload.remindAtUtcMs,
         },
       ];
     }
     return [];
   });
+
+  const [skippedChanges, setSkippedChanges] = useState<Record<string, SkippedChanges>>({});
 
   if (initialPayload.proposalType === "note.create") {
     const remLabel = formatReminderStamp(
@@ -92,6 +112,7 @@ export function TaskAndNoteProposalCard({
             <FileText className="size-3.5 text-foreground" aria-hidden="true" />
             <span>Draft Note</span>
           </div>
+          {initialPayload.projectName ? <p className="text-muted-foreground">Project · {initialPayload.projectName}</p> : null}
           <p className="font-semibold text-foreground">{initialPayload.title}</p>
           {initialPayload.content ? (
             <p className="line-clamp-4 whitespace-pre-wrap rounded-md border border-border bg-background p-2 text-[11px] text-muted-foreground">
@@ -129,7 +150,14 @@ export function TaskAndNoteProposalCard({
     );
   }
 
-  const selectedCount = actions.filter((a) => a.selected !== false).length;
+  const selectedActions = actions.map((action) => applySelection(action, skippedChanges[action.id] ?? {}));
+  const showApplied = state.status === "executed" || state.status === "undoing" || state.status === "undone";
+  const selectableDetails = initialPayload.proposalType === "task.actions";
+  const selectedCount = selectableDetails ? selectedActions.reduce((count, action) =>
+    count + Number(action.includeTask) + Number(action.kind === "create" ? Boolean(action.assigneeId) : action.assigneeId !== undefined) +
+    Number(action.kind !== "reschedule" && (action.kind === "create" ? Boolean(action.dueAtUtcMs) : action.dueAtUtcMs !== undefined)) +
+    Number(action.kind !== "attach_reminder" && Boolean(action.remindAtUtcMs)) +
+    Number(Boolean(action.note)) + Number(Boolean(action.note?.remindAtUtcMs)), 0) : Number(selectedActions[0]?.includeTask);
 
   return (
     <div
@@ -142,46 +170,83 @@ export function TaskAndNoteProposalCard({
           <span>Task Actions</span>
         </div>
         <p className="mt-0.5 font-medium text-foreground">{summary}</p>
+        {selectableDetails && !isLocked ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {["Select all", "Clear selection"].map((label) => (
+              <button key={label} type="button" className="mira-row rounded px-1 text-xs text-foreground underline underline-offset-2"
+                onClick={() => {
+                  const selected = label === "Select all";
+                  setActions((rows) => rows.map((row) => ({ ...row, selected, includeTask: selected })));
+                  setSkippedChanges(Object.fromEntries(actions.map(({ id }) => [id, { note: !selected }])));
+                }}
+              >{label}</button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <div className="space-y-1.5">
-        {actions.map((action) => {
-          const stamp = formatReminderStamp(
-            action.remindAtUtcMs ?? action.dueAtUtcMs,
-            action.timezone || timezone
-          );
+        {(showApplied ? selectedActions.filter(({ selected }) => selected) : actions).map((action) => {
+          const zone = action.timezone || timezone;
+          const due = formatReminderStamp(action.dueAtUtcMs, zone);
+          const reminder = formatReminderStamp(action.remindAtUtcMs, zone);
+          const noteReminder = formatReminderStamp(action.note?.remindAtUtcMs, zone);
+          const skipped = skippedChanges[action.id] ?? {};
+          const taskSelected = action.selected !== false && action.includeTask !== false;
+          const choice = (field: OptionalChange, label: string, disabled = false) =>
+            selectableDetails && !isLocked ? (
+              <AgentCheckbox
+                label={label}
+                checked={!skipped[field] && !disabled}
+                disabled={disabled}
+                onCheckedChange={(checked) => setSkippedChanges((current) => ({
+                  ...current,
+                  [action.id]: { ...current[action.id], [field]: checked !== true },
+                }))}
+              />
+            ) : <p>{label}</p>;
           return (
             <div
               key={action.id}
               className="flex items-start justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2"
             >
-              <AgentCheckbox
-                label={action.title}
-                checked={action.selected !== false}
-                disabled={isLocked}
-                onCheckedChange={(checked) => {
-                  setActions((prev) =>
-                    prev.map((row) =>
-                      row.id === action.id
-                        ? { ...row, selected: checked === true }
-                        : row
-                    )
-                  );
-                }}
-              />
+              <div className="min-w-0 space-y-1.5">
+                {showApplied && !taskSelected ? null : <AgentCheckbox
+                  label={action.title}
+                  checked={taskSelected}
+                  disabled={isLocked}
+                  onCheckedChange={(checked) => {
+                    setActions((prev) =>
+                      prev.map((row) => row.id === action.id ? { ...row, selected: checked === true, includeTask: checked === true } : row)
+                    );
+                  }}
+                />}
+                <div className="space-y-1.5 pl-6 text-[11px] text-muted-foreground">
+                  {action.projectName ? <p>Project · {action.projectName}</p> : null}
+                  {(action.kind === "create" ? Boolean(action.assigneeId) : action.assigneeId !== undefined)
+                    ? choice("assignment", `Assignee · ${action.assigneeName ?? action.assigneeId ?? "Unassigned"}`, !taskSelected) : null}
+                  {taskSelected && action.description ? <p className="whitespace-pre-wrap break-words">{action.description}</p> : null}
+                  {action.kind === "reschedule" ? <p>{due ? `Due · ${due}` : "Clear due date"}</p> :
+                    due || (action.kind !== "create" && action.dueAtUtcMs === null)
+                      ? choice("dueDate", due ? `Due · ${due}` : "Clear due date", !taskSelected) : null}
+                  {reminder && action.kind === "attach_reminder" ? <p>Task reminder · {reminder}</p> : null}
+                  {reminder && action.kind !== "attach_reminder" ? choice("taskReminder", `Task reminder · ${reminder}`, !taskSelected) : null}
+                  {action.note ? (
+                    <div className="space-y-1 border-l border-border pl-2">
+                      {choice("note", `Note · ${action.note.title}`)}
+                      {action.note.content ? <p className="whitespace-pre-wrap break-words">{action.note.content}</p> : null}
+                      {noteReminder ? choice("noteReminder", `Note reminder · ${noteReminder}`, Boolean(skipped.note)) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
               <div className="flex shrink-0 flex-col items-end gap-1">
                 <Badge
                   variant="outline"
                   className="h-4 px-1.5 text-[10px] capitalize"
                 >
-                  {action.kind.replace("_", " ")}
+                  {showApplied && !taskSelected ? "note" : action.kind.replace("_", " ")}
                 </Badge>
-                {stamp ? (
-                  <span className="mono-tabular inline-flex items-center gap-1 rounded border border-reminder/35 bg-reminder/10 px-1.5 py-0.5 text-[10px] font-medium text-reminder">
-                    <Bell className="size-2.5" aria-hidden="true" />
-                    {stamp}
-                  </span>
-                ) : null}
               </div>
             </div>
           );
@@ -190,14 +255,14 @@ export function TaskAndNoteProposalCard({
 
       <ProposalCardFooter
         state={state}
-        approveLabel={`Approve (${selectedCount})`}
-        confirmPrompt={`Apply ${selectedCount} selected task action(s)?`}
+        approveLabel={`Approve selected (${selectedCount})`}
+        confirmPrompt={`Apply ${selectedCount} selected workspace changes?`}
         disabled={selectedCount === 0}
         onApprove={() => {
           if (initialPayload.proposalType === "task.actions") {
             onApprove({
               ...initialPayload,
-              actions,
+              actions: selectedActions,
             });
           } else {
             onApprove(initialPayload);

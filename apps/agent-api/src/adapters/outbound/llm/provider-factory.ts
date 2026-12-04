@@ -38,7 +38,7 @@ export function createRateLimitAwareFetch(params: {
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1]
   ): Promise<Response> => {
-    const response = await params.baseFetch(input, init);
+    const response = await params.baseFetch(input, { ...init, redirect: "error" });
     const snapshot = parseRateLimitHeaders((name) =>
       response.headers.get(name)
     );
@@ -77,7 +77,7 @@ export class DynamicLlmProviderFactory {
 
   private readonly modelCache = new Map<
     string,
-    { model: LanguageModel; expiresAtMs: number }
+    { model: LanguageModel; expiresAtMs: number; apiKey: string }
   >();
 
   constructor(config: ProviderFactoryConfig) {
@@ -97,10 +97,14 @@ export class DynamicLlmProviderFactory {
     credential: AiCredentialEntity;
     apiKey: string;
   }): LanguageModel {
-    const cacheKey = `${params.provider.id}:${params.credential.id}:${params.model.modelId}`;
+    const url = new URL(params.provider.baseUrl);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      throw new Error("Provider URLs must use HTTPS and omit credentials, query strings and fragments.");
+    }
+    const cacheKey = `${params.provider.id}:${params.provider.adapterType}:${url.href}:${params.credential.id}:${params.model.modelId}`;
     const now = Date.now();
     const cached = this.modelCache.get(cacheKey);
-    if (cached && cached.expiresAtMs > now) {
+    if (cached && cached.expiresAtMs > now && cached.apiKey === params.apiKey) {
       return cached.model;
     }
 
@@ -157,7 +161,11 @@ export class DynamicLlmProviderFactory {
       }
     }
 
+    for (const [key, entry] of this.modelCache) {
+      if (entry.expiresAtMs <= now) this.modelCache.delete(key);
+    }
     this.modelCache.set(cacheKey, {
+      apiKey: params.apiKey,
       model: languageModel,
       expiresAtMs: now + this.cacheTtlMs,
     });

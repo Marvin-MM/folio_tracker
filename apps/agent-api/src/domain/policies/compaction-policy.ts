@@ -32,7 +32,11 @@ export function planContextCompaction(
     };
   }
 
-  const cutIndex = Math.max(1, uncompactedMessages.length - keepRecent);
+  const tentativeCut = Math.max(1, uncompactedMessages.length - keepRecent);
+  const cutIndex = uncompactedMessages.findLastIndex(({ role }, index) => index <= tentativeCut && role === "user");
+  if (cutIndex <= 0) {
+    return { shouldCompact: false, messagesToSummarize: [], newCompactedUpToMessageId: null };
+  }
   const messagesToSummarize = uncompactedMessages.slice(0, cutIndex);
   const lastSummarized = messagesToSummarize[messagesToSummarize.length - 1];
 

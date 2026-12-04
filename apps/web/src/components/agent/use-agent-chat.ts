@@ -7,10 +7,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   DefaultChatTransport,
   lastAssistantMessageIsCompleteWithToolCalls,
+  type PrepareSendMessagesRequest,
   type UIMessage,
 } from "ai";
 import { toast } from "sonner";
+import { ProposalToolOutputSchema, uiActInputSchema, uiQueryInputSchema } from "@repo/contracts";
 import type {
+  AgentApprovalMode,
   AgentProposalPayload,
   AgentProposalStatus,
   AgentThreadDetail,
@@ -32,6 +35,8 @@ export interface ClientProposalRuntimeState {
   readonly summary: string | null;
   readonly createdEntityUrl: string | null;
   readonly error: string | null;
+  readonly automatic?: boolean;
+  readonly reviewReason?: string;
 }
 
 interface CachedAgentJwt {
@@ -42,19 +47,9 @@ interface CachedAgentJwt {
 interface LiveTransportContext {
   threadId: string | null;
   pageContext: ReturnType<typeof usePageContext>["pageContext"];
-  timezone: string;
 }
 
-// Strictly in-memory (never persisted to localStorage), partitioned by userId.
-const jwtCacheByUser = new Map<string, CachedAgentJwt>();
-const liveContextByUser = new Map<string, LiveTransportContext>();
-
-async function fetchFreshAgentJwt(userId: string): Promise<string> {
-  const cached = jwtCacheByUser.get(userId);
-  if (cached && cached.expiresAtMs - Date.now() > 15_000) {
-    return cached.token;
-  }
-
+async function fetchFreshAgentJwt(): Promise<CachedAgentJwt> {
   const res = await fetch("/api/agent/token", {
     method: "POST",
     cache: "no-store",
@@ -77,11 +72,7 @@ async function fetchFreshAgentJwt(userId: string): Promise<string> {
     );
   }
 
-  jwtCacheByUser.set(userId, {
-    token,
-    expiresAtMs,
-  });
-  return token;
+  return { token, expiresAtMs };
 }
 
 function getAgentApiBaseUrl(): string {
@@ -99,7 +90,7 @@ export function useAgentChat(params: {
   readonly userId: string;
   readonly timezone: string;
 }) {
-  const { userId, timezone } = params;
+  const { userId } = params;
   const router = useRouter();
   const queryClient = useQueryClient();
   const { pageContext, metadata } = usePageContext();
@@ -109,25 +100,55 @@ export function useAgentChat(params: {
     (s) => s.setActiveAgentThreadId
   );
 
+  const liveContext = useRef<LiveTransportContext>({ threadId: activeThreadId, pageContext });
+  const threadSelection = useRef(0);
+  const threadLoad = useRef<AbortController | null>(null);
+  const uiToolController = useRef<AbortController | null>(null);
+  const uiToolCalls = useRef(new Set<string>());
   const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [streamNotice, setStreamNotice] = useState<string | null>(null);
+  const [pendingUiTools, setPendingUiTools] = useState(0);
   const [proposalStates, setProposalStates] = useState<
     Record<string, ClientProposalRuntimeState>
   >({});
+  const tokenCache = useRef<CachedAgentJwt | null>(null);
+  const tokenGeneration = useRef(0);
 
-  // Synchronize live transport context cleanly outside render
   useEffect(() => {
-    liveContextByUser.set(userId, {
-      threadId: activeThreadId,
-      pageContext,
-      timezone,
-    });
-  }, [activeThreadId, pageContext, timezone, userId]);
+    if (liveContext.current.pageContext.route !== pageContext.route) {
+      uiToolController.current?.abort();
+      getUiAgentBridge().clearStageHistory();
+    }
+    liveContext.current.pageContext = pageContext;
+  }, [pageContext]);
 
-  const getBearerToken = useCallback(
-    () => fetchFreshAgentJwt(userId),
-    [userId]
-  );
+  useEffect(() => () => {
+    threadSelection.current++;
+    threadLoad.current?.abort();
+    uiToolController.current?.abort();
+    tokenGeneration.current++;
+    tokenCache.current = null;
+  }, [userId]);
+
+  const getBearerToken = useCallback(async () => {
+    const cached = tokenCache.current;
+    if (cached && cached.expiresAtMs - Date.now() > 15_000) return cached.token;
+    const generation = tokenGeneration.current;
+    const minted = await fetchFreshAgentJwt();
+    if (generation !== tokenGeneration.current) throw new Error("Assistant session changed.");
+    tokenCache.current = minted;
+    return minted.token;
+  }, []);
+
+  const fetchAgent = useCallback<typeof fetch>(async (input, init) => {
+    const usedToken = new Headers(init?.headers).get("Authorization");
+    const response = await fetch(input, init);
+    if (response.status === 401 && usedToken === `Bearer ${tokenCache.current?.token}`) tokenCache.current = null;
+    return response;
+  }, []);
 
   const apiBase = useMemo(() => getAgentApiBaseUrl(), []);
 
@@ -135,7 +156,7 @@ export function useAgentChat(params: {
     setThreadsLoading(true);
     try {
       const token = await getBearerToken();
-      const res = await fetch(`${apiBase}/v1/threads`, {
+      const res = await fetchAgent(`${apiBase}/v1/threads`, {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
@@ -153,54 +174,45 @@ export function useAgentChat(params: {
     } finally {
       setThreadsLoading(false);
     }
-  }, [apiBase, getBearerToken]);
+  }, [apiBase, fetchAgent, getBearerToken]);
 
-  const transport = useMemo(
-    () =>
-      new DefaultChatTransport({
-        api: `${apiBase}/v1/chat`,
-        fetch: async (input, init) => {
-          const token = await fetchFreshAgentJwt(userId);
-          const headers = new Headers(init?.headers);
-          headers.set("Authorization", `Bearer ${token}`);
-          headers.set("Content-Type", "application/json");
-          const response = await fetch(input, {
-            ...init,
-            headers,
-          });
-          const headerThreadId = response.headers.get("x-agent-thread-id");
-          const currentCtx = liveContextByUser.get(userId);
-          if (headerThreadId && headerThreadId !== currentCtx?.threadId) {
-            if (currentCtx) {
-              currentCtx.threadId = headerThreadId;
-            }
-            setActiveThreadId(headerThreadId);
-            void refreshThreads();
-          }
-          return response;
-        },
-        prepareSendMessagesRequest: ({ messages, body }) => {
-          const bridge = getUiAgentBridge();
-          const currentCtx = liveContextByUser.get(userId);
-          return {
-            body: {
-              ...body,
-              ...(currentCtx?.threadId
-                ? { threadId: currentCtx.threadId }
-                : {}),
-              messages,
-              ...(currentCtx?.pageContext
-                ? { pageContext: currentCtx.pageContext }
-                : {}),
-              recentUiChanges: bridge.drainRecentUiChanges(),
-              timezone: currentCtx?.timezone ?? "UTC",
-              clientNowIso: new Date().toISOString(),
-            },
-          };
-        },
-      }),
-    [apiBase, refreshThreads, setActiveThreadId, userId]
-  );
+  const fetchChat = useCallback<typeof fetch>(async (input, init) => {
+    const selection = threadSelection.current;
+    const token = await getBearerToken();
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    headers.set("Content-Type", "application/json");
+    const response = await fetchAgent(input, { ...init, headers });
+    const headerThreadId = response.headers.get("x-agent-thread-id");
+    const context = liveContext.current;
+    if (headerThreadId && headerThreadId !== context.threadId &&
+      !init?.signal?.aborted && selection === threadSelection.current) {
+      context.threadId = headerThreadId;
+      setActiveThreadId(headerThreadId);
+      void refreshThreads();
+    }
+    return response;
+  }, [fetchAgent, getBearerToken, refreshThreads, setActiveThreadId]);
+
+  const prepareChat = useCallback<PrepareSendMessagesRequest<UIMessage>>(({ messages, body }) => {
+    const { threadId, pageContext } = liveContext.current;
+    return {
+      body: {
+        ...body,
+        ...(threadId ? { threadId } : {}),
+        messages: messages.slice(-1),
+        pageContext,
+      },
+    };
+  }, []);
+
+  // The transport stores these callbacks and calls them after a message is submitted.
+  // eslint-disable-next-line react-hooks/refs
+  const transport = useMemo(() => new DefaultChatTransport({
+    api: `${apiBase}/v1/chat`,
+    fetch: fetchChat,
+    prepareSendMessagesRequest: prepareChat,
+  }), [apiBase, fetchChat, prepareChat]);
 
   // Ref for addToolOutput so onToolCall can call it cleanly without hook cycle
   const addToolOutputRef = useRef<
@@ -215,67 +227,86 @@ export function useAgentChat(params: {
   const chat = useChat({
     id: `folio-agent-${userId}`,
     transport,
-    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
+    sendAutomaticallyWhen: ({ messages }) => {
+      const last = messages.at(-1);
+      return lastAssistantMessageIsCompleteWithToolCalls({ messages }) &&
+        (last?.parts.some((part) => "toolCallId" in part && uiToolCalls.current.has(part.toolCallId)) ?? false);
+    },
+    onData: (part) => {
+      if (part.type === "data-status" && part.data && typeof part.data === "object" &&
+        "message" in part.data && typeof part.data.message === "string") setStreamNotice(part.data.message);
+    },
+    onFinish: ({ message }) => {
+      setStreamNotice(null);
+      const executions = message.parts.flatMap((part) => {
+        if (!("state" in part) || part.state !== "output-available" || !("output" in part)) return [];
+        const result = ProposalToolOutputSchema.safeParse(part.output);
+        return result.success && result.data.execution ? [result.data.execution] : [];
+      });
+      if (executions.length === 0) return;
+      const domains = [...new Set(executions.flatMap(({ affectedDomains }) => affectedDomains))];
+      void invalidateWorkspaceDomains(
+        queryClient, userId, domains,
+      ).finally(() => router.refresh());
+    },
     onToolCall: ({ toolCall }) => {
       const name = toolCall.toolName;
-      if (name !== "ui_snapshot" && name !== "ui_query" && name !== "ui_act") {
-        return;
-      }
+      if (name !== "ui_snapshot" && name !== "ui_query" && name !== "ui_act") return;
 
-      // Execute Plane 1 UI SDK tool in browser asynchronously without awaiting
-      // addToolOutput inside onToolCall (AI SDK 7 deadlock-prevention pattern).
+      const controller = uiToolController.current;
+      const generation = threadSelection.current;
+      if (!controller || controller.signal.aborted || uiToolCalls.current.has(toolCall.toolCallId)) return;
+      uiToolCalls.current.add(toolCall.toolCallId);
+      setPendingUiTools((count) => count + 1);
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        controller.signal.removeEventListener("abort", finish);
+        if (generation === threadSelection.current) setPendingUiTools((count) => count - 1);
+      };
+      controller.signal.addEventListener("abort", finish, { once: true });
+
+      // AI SDK uses the same job queue to process chunks and add tool output.
       void (async () => {
         const bridge = getUiAgentBridge();
-        // Ensure stage history is attached before any ui_act runs
-        bridge.getStageHistory();
-
         let output: unknown;
         try {
-          if (name === "ui_snapshot") {
-            const input = (toolCall.input ?? {}) as {
-              includeOffPage?: boolean;
-            };
-            const snap = bridge.agent.snapshot();
-            output = input.includeOffPage
-              ? snap
-              : snap.filter((component) => !component.offPage);
-          } else if (name === "ui_query") {
-            const input = (toolCall.input ?? {}) as {
-              text?: string;
-              within?: string;
-              kind?: string;
-              from?: number;
-            };
-            output = await bridge.agent.query(input);
-          } else if (name === "ui_act") {
-            const input = (toolCall.input ?? { steps: [] }) as {
-              steps: Array<{
-                ref: string;
-                action: string;
-                args?: unknown[];
-              }>;
-            };
-            output = await bridge.agent.act({ steps: input.steps });
+          const view = liveContext.current.pageContext.viewKind;
+          if (view === "admin" || view === "settings") {
+            throw new Error("Workspace UI tools are unavailable on this page.");
           }
-        } catch (err) {
-          output = {
-            ok: false,
-            error:
-              err instanceof Error
-                ? err.message
-                : "Client UI tool execution failed.",
-          };
+          if (name === "ui_snapshot") {
+            const controls = bridge.agent.snapshot().filter((entry) => !entry.offPage);
+            const priority = controls.filter(({ component }) => component === "closed" || component === "tabs").slice(0, 28);
+            const remaining = controls.filter((entry) => !priority.includes(entry)).slice(0, 28 - priority.length);
+            output = { total: controls.length, controls: [...priority, ...remaining].map(
+              ({ ref, component, label, value, items, actions, disabled, confirm, closed }) => ({
+                ref, component, label, value: typeof value === "string" ? value.slice(0, 240) :
+                  typeof value === "number" || typeof value === "boolean" ? value : undefined,
+                items: items?.slice(0, 12), actions, disabled, confirm, closed,
+              })
+            ) };
+          } else if (name === "ui_query") {
+            output = await bridge.agent.query(uiQueryInputSchema.parse(toolCall.input ?? {}));
+          } else {
+            bridge.getStageHistory();
+            output = await bridge.agent.act(uiActInputSchema.parse(toolCall.input), {
+              signal: controller.signal,
+            });
+          }
+        } catch {
+          output = { ok: false, error: "The requested UI tool could not run." };
         }
 
-        const emit = addToolOutputRef.current;
-        if (emit) {
-          void emit({
-            tool: name,
-            toolCallId: toolCall.toolCallId,
-            output,
-          });
+        if (generation === threadSelection.current && !controller.signal.aborted) {
+          await addToolOutputRef.current?.({ tool: name, toolCallId: toolCall.toolCallId, output });
         }
-      })();
+      })().catch(() => {
+        if (generation === threadSelection.current && !controller.signal.aborted) {
+          toast.error("Could not return the UI tool result.");
+        }
+      }).finally(finish);
     },
     onError: (err) => {
       toast.error(err.message || "Assistant stream interrupted.");
@@ -290,26 +321,45 @@ export function useAgentChat(params: {
     }) => Promise<void>;
   }, [chat.addToolOutput]);
 
+  const { stop } = chat;
+  const cancelTurn = useCallback(() => {
+    uiToolController.current?.abort();
+    uiToolCalls.current.clear();
+    setPendingUiTools(0);
+    return stop();
+  }, [stop]);
+
   const startNewThread = useCallback(() => {
-    chat.stop();
-    const currentCtx = liveContextByUser.get(userId);
+    threadSelection.current++;
+    threadLoad.current?.abort();
+    threadLoad.current = null;
+    setThreadLoading(false);
+    void cancelTurn();
+    const currentCtx = liveContext.current;
     if (currentCtx) currentCtx.threadId = null;
     setActiveThreadId(null);
     chat.setMessages([]);
     setProposalStates({});
     chat.clearError();
-  }, [chat, setActiveThreadId, userId]);
+  }, [cancelTurn, chat, setActiveThreadId]);
 
   const selectThread = useCallback(
     async (threadId: string) => {
-      chat.stop();
+      threadLoad.current?.abort();
+      const load = new AbortController();
+      threadLoad.current = load;
+      setThreadLoading(true);
+      const selection = ++threadSelection.current;
+      void cancelTurn();
       try {
         const token = await getBearerToken();
-        const res = await fetch(`${apiBase}/v1/threads/${threadId}`, {
+        const res = await fetchAgent(`${apiBase}/v1/threads/${threadId}`, {
           method: "GET",
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
+          signal: load.signal,
         });
+        if (selection !== threadSelection.current || load.signal.aborted) return;
         if (!res.ok) {
           toast.error("Could not load conversation thread.");
           return;
@@ -318,9 +368,9 @@ export function useAgentChat(params: {
           ok?: boolean;
           data?: AgentThreadDetail;
         };
-        if (!body.ok || !body.data) return;
+        if (selection !== threadSelection.current || load.signal.aborted || !body.ok || !body.data) return;
 
-        const currentCtx = liveContextByUser.get(userId);
+        const currentCtx = liveContext.current;
         if (currentCtx) currentCtx.threadId = threadId;
         setActiveThreadId(threadId);
 
@@ -333,6 +383,7 @@ export function useAgentChat(params: {
           }));
 
         chat.setMessages(loadedMessages);
+        setHistoryRevision((revision) => revision + 1);
 
         const stateMap: Record<string, ClientProposalRuntimeState> = {};
         for (const p of body.data.proposals) {
@@ -342,21 +393,27 @@ export function useAgentChat(params: {
             summary: p.summary,
             createdEntityUrl: p.createdEntityUrl ?? null,
             error: null,
+            automatic: p.automatic,
           };
         }
         setProposalStates(stateMap);
       } catch {
-        toast.error("Unable to reach agent runtime.");
+        if (selection === threadSelection.current && !load.signal.aborted) toast.error("Unable to reach agent runtime.");
+      } finally {
+        if (threadLoad.current === load && !load.signal.aborted) {
+          threadLoad.current = null;
+          setThreadLoading(false);
+        }
       }
     },
-    [apiBase, chat, getBearerToken, setActiveThreadId, userId]
+    [apiBase, cancelTurn, chat, fetchAgent, getBearerToken, setActiveThreadId]
   );
 
   const deleteThread = useCallback(
     async (threadId: string) => {
       try {
         const token = await getBearerToken();
-        const res = await fetch(`${apiBase}/v1/threads/${threadId}`, {
+        const res = await fetchAgent(`${apiBase}/v1/threads/${threadId}`, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -365,14 +422,14 @@ export function useAgentChat(params: {
           return;
         }
         setThreads((prev) => prev.filter((t) => t.id !== threadId));
-        if (liveContextByUser.get(userId)?.threadId === threadId) {
+        if (liveContext.current.threadId === threadId) {
           startNewThread();
         }
       } catch {
         toast.error("Unable to delete thread.");
       }
     },
-    [apiBase, getBearerToken, startNewThread, userId]
+    [apiBase, fetchAgent, getBearerToken, startNewThread]
   );
 
   const executeProposal = useCallback(
@@ -380,6 +437,7 @@ export function useAgentChat(params: {
       proposalId: string,
       editedPayload?: AgentProposalPayload
     ): Promise<ExecuteProposalResponse | null> => {
+      const selection = threadSelection.current;
       setProposalStates((prev) => ({
         ...prev,
         [proposalId]: {
@@ -393,7 +451,7 @@ export function useAgentChat(params: {
 
       try {
         const token = await getBearerToken();
-        const res = await fetch(
+        const res = await fetchAgent(
           `${apiBase}/v1/proposals/${proposalId}/execute`,
           {
             method: "POST",
@@ -414,6 +472,7 @@ export function useAgentChat(params: {
         };
 
         if (!res.ok || !body.ok || !body.data) {
+          if (selection !== threadSelection.current) return null;
           const msg = body.error?.message ?? "Failed to apply proposal.";
           setProposalStates((prev) => ({
             ...prev,
@@ -430,7 +489,7 @@ export function useAgentChat(params: {
         }
 
         const data = body.data;
-        setProposalStates((prev) => ({
+        if (selection === threadSelection.current) setProposalStates((prev) => ({
           ...prev,
           [proposalId]: {
             status: "executed",
@@ -447,9 +506,11 @@ export function useAgentChat(params: {
           data.affectedDomains as WorkspaceInvalidationDomain[]
         );
         router.refresh();
+        if (selection !== threadSelection.current) return null;
         toast.success(data.summary);
         return data;
       } catch (err) {
+        if (selection !== threadSelection.current) return null;
         const msg =
           err instanceof Error ? err.message : "Failed to apply proposal.";
         setProposalStates((prev) => ({
@@ -466,20 +527,22 @@ export function useAgentChat(params: {
         return null;
       }
     },
-    [apiBase, getBearerToken, queryClient, router, userId]
+    [apiBase, fetchAgent, getBearerToken, queryClient, router, userId]
   );
 
   const rejectProposal = useCallback(
     async (proposalId: string): Promise<boolean> => {
+      const selection = threadSelection.current;
       try {
         const token = await getBearerToken();
-        const res = await fetch(
+        const res = await fetchAgent(
           `${apiBase}/v1/proposals/${proposalId}/reject`,
           {
             method: "POST",
             headers: { Authorization: `Bearer ${token}` },
           }
         );
+        if (selection !== threadSelection.current) return res.ok;
         if (!res.ok) {
           toast.error("Could not reject proposal.");
           return false;
@@ -496,19 +559,20 @@ export function useAgentChat(params: {
         }));
         return true;
       } catch {
-        toast.error("Unable to reach agent runtime.");
+        if (selection === threadSelection.current) toast.error("Unable to reach agent runtime.");
         return false;
       }
     },
-    [apiBase, getBearerToken]
+    [apiBase, fetchAgent, getBearerToken]
   );
 
   const undoAction = useCallback(
-    async (actionLogId: string, proposalId: string): Promise<boolean> => {
+    async (actionLogId: string, proposalId: string, initialState?: ClientProposalRuntimeState): Promise<boolean> => {
+      const selection = threadSelection.current;
       setProposalStates((prev) => ({
         ...prev,
         [proposalId]: {
-          ...(prev[proposalId] ?? {
+          ...(prev[proposalId] ?? initialState ?? {
             actionLogId,
             summary: null,
             createdEntityUrl: null,
@@ -520,7 +584,7 @@ export function useAgentChat(params: {
 
       try {
         const token = await getBearerToken();
-        const res = await fetch(`${apiBase}/v1/actions/${actionLogId}/undo`, {
+        const res = await fetchAgent(`${apiBase}/v1/actions/${actionLogId}/undo`, {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -530,10 +594,12 @@ export function useAgentChat(params: {
           error?: { message?: string };
         };
         if (!res.ok || !body.ok || !body.data) {
+          if (selection !== threadSelection.current) return false;
           const msg = body.error?.message ?? "Failed to undo action.";
           setProposalStates((prev) => ({
             ...prev,
             [proposalId]: {
+              ...prev[proposalId],
               status: "executed",
               actionLogId,
               summary: prev[proposalId]?.summary ?? null,
@@ -545,7 +611,7 @@ export function useAgentChat(params: {
           return false;
         }
 
-        setProposalStates((prev) => ({
+        if (selection === threadSelection.current) setProposalStates((prev) => ({
           ...prev,
           [proposalId]: {
             status: "undone",
@@ -565,37 +631,53 @@ export function useAgentChat(params: {
         toast.success(body.data.summary);
         return true;
       } catch {
+        if (selection !== threadSelection.current) return false;
+        setProposalStates((prev) => ({
+          ...prev,
+          [proposalId]: { ...prev[proposalId]!, status: "executed" },
+        }));
         toast.error("Unable to undo action.");
         return false;
       }
     },
-    [apiBase, getBearerToken, queryClient, router, userId]
+    [apiBase, fetchAgent, getBearerToken, queryClient, router, userId]
   );
 
   const sendPrompt = useCallback(
-    async (text: string) => {
+    async (text: string, approvalMode: AgentApprovalMode = "review") => {
       const trimmed = text.trim();
-      if (!trimmed) return;
-      await chat.sendMessage({ text: trimmed });
+      if (!trimmed || pendingUiTools > 0 || chat.status === "submitted" || chat.status === "streaming") return;
+      threadLoad.current?.abort();
+      threadLoad.current = null;
+      setThreadLoading(false);
+      setStreamNotice(null);
+      uiToolController.current?.abort();
+      uiToolController.current = new AbortController();
+      uiToolCalls.current.clear();
+      await chat.sendMessage({ text: trimmed }, { body: { approvalMode } });
     },
-    [chat]
+    [chat, pendingUiTools]
   );
 
   return {
     messages: chat.messages,
     status: chat.status,
+    uiToolsPending: pendingUiTools > 0,
+    streamNotice,
     error: chat.error,
-    stop: chat.stop,
+    stop: cancelTurn,
     clearError: chat.clearError,
     sendPrompt,
     activeThreadId,
     threads,
     threadsLoading,
+    threadLoading,
     refreshThreads,
     startNewThread,
     selectThread,
     deleteThread,
     proposalStates,
+    historyRevision,
     executeProposal,
     rejectProposal,
     undoAction,

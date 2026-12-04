@@ -93,7 +93,7 @@ function expandIpv6Hex(raw: string): number[] | null {
   }
 
   const missing = 8 - (left.length + right.length);
-  if (missing < 0) return null;
+  if (missing < 0 || (doubleColonParts.length === 2 && missing === 0)) return null;
 
   const fullParts = [
     ...left,
@@ -146,16 +146,10 @@ export function isBlockedIpAddress(ip: string): boolean {
       return isBlockedIpv4Octets([a, b, c, d]);
     }
 
-    // fc00::/7 Unique Local Address (fc00..fdff)
-    if ((groups[0]! & 0xfe00) === 0xfc00) return true;
-
-    // fe80::/10 Link-Local (fe80..febf)
-    if ((groups[0]! & 0xffc0) === 0xfe80) return true;
-
-    // ff00::/8 Multicast
-    if ((groups[0]! & 0xff00) === 0xff00) return true;
-
-    return false;
+    // Ordinary public IPv6 unicast only. Transition prefixes can translate to a different destination.
+    const [prefix, second] = groups;
+    return (prefix! & 0xe000) !== 0x2000 || prefix === 0x2002 ||
+      (prefix === 0x2001 && (second === 0 || second === 0x0db8));
   }
 
   // Reject unparseable / numeric-integer obfuscated IPs (e.g. 2130706433 or 0x7f000001)

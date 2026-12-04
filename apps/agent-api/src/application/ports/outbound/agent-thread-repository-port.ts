@@ -97,6 +97,14 @@ export interface AgentThreadRepositoryPort {
     limit?: number
   ): Promise<ThreadMessageEntity[]>;
 
+  completeUiToolMessage(input: {
+    userId: string;
+    threadId: string;
+    messageId: string;
+    previousPartsJson: string;
+    parts: readonly Record<string, unknown>[];
+  }): Promise<boolean>;
+
   createProposal(input: {
     threadId: string;
     userId: string;
@@ -126,11 +134,6 @@ export interface AgentThreadRepositoryPort {
     nowMs: number;
     updatedPayloadJson?: string;
   }): Promise<ProposalEntity | null>;
-
-  revertClaimedProposalToPending(input: {
-    userId: string;
-    proposalId: string;
-  }): Promise<void>;
 
   rejectProposal(input: {
     userId: string;
@@ -166,8 +169,4 @@ export interface AgentThreadRepositoryPort {
     undoWindowMs: number;
   }): Promise<ActionLogEntity | null>;
 
-  revertClaimedActionLogUndo(input: {
-    userId: string;
-    actionLogId: string;
-  }): Promise<void>;
 }

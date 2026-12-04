@@ -1,4 +1,9 @@
 import { lookup } from "node:dns/promises";
+import { get as httpGet } from "node:http";
+import { get as httpsGet } from "node:https";
+import { isIP } from "node:net";
+import { Readable } from "node:stream";
+import { checkServerIdentity } from "node:tls";
 import type { PromptGuardPort } from "../../../application/ports/outbound/prompt-guard-port";
 import type { WebResearchPort } from "../../../application/ports/outbound/web-research-port";
 import type {
@@ -94,10 +99,60 @@ async function readBoundedText(
   };
 }
 
+// Callers must validate the URL and resolve an approved address before calling this transport.
+export function fetchResolvedPage(
+  url: URL,
+  address: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Response> {
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const get = url.protocol === "https:" ? httpsGet : httpGet;
+  return new Promise((resolve, reject) => {
+    const request = get({
+      hostname: address,
+      port: url.port || (url.protocol === "https:" ? 443 : 80),
+      path: url.pathname + url.search,
+      headers: { ...headers, "accept-encoding": "identity", host: url.host },
+      signal,
+      agent: false,
+      ...(url.protocol === "https:" ? {
+        servername: isIP(hostname) ? undefined : hostname,
+        checkServerIdentity: (_hostname: string, certificate: Parameters<typeof checkServerIdentity>[1]) =>
+          checkServerIdentity(hostname, certificate),
+      } : {}),
+    }, (response) => {
+      try {
+        const status = response.statusCode;
+        if (status === undefined || status < 200 || status > 599) {
+          throw new Error("Research source returned an unsupported HTTP status.");
+        }
+        const encoding = response.headers["content-encoding"];
+        if (encoding && encoding !== "identity") throw new Error("Research source returned an unsupported response encoding.");
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) value.forEach((item) => responseHeaders.append(key, item));
+          else if (value !== undefined) responseHeaders.set(key, value);
+        }
+        const noBody = status === 204 || status === 205 || status === 304;
+        if (noBody) response.resume();
+        resolve(new Response(noBody ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, {
+          status,
+          headers: responseHeaders,
+        }));
+      } catch (error) {
+        response.destroy();
+        reject(error);
+      }
+    });
+    request.on("error", reject);
+  });
+}
+
 export class SearxngWebResearchAdapter implements WebResearchPort {
   private readonly promptGuard: PromptGuardPort;
   private readonly searxngBaseUrl: string;
-  private readonly fetchFn: typeof fetch;
+  private readonly fetchFn?: typeof fetch;
   private readonly dnsLookup: DnsLookupFn;
   private readonly fetchTimeoutMs: number;
   private readonly maxFetchBytes: number;
@@ -112,7 +167,7 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
     )
       .trim()
       .replace(/\/+$/, "");
-    this.fetchFn = config.fetchFn ?? globalThis.fetch;
+    this.fetchFn = config.fetchFn;
     this.dnsLookup =
       config.dnsLookup ??
       (async (hostname: string) => lookup(hostname, { all: true }));
@@ -122,7 +177,7 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
       config.maxExtractedChars ?? MAX_EXTRACTED_PAGE_CHARS;
   }
 
-  private async assertSafeResolvedUrl(rawUrl: string): Promise<URL> {
+  private async resolveSafeUrl(rawUrl: string) {
     const parsed = validateResearchUrl(rawUrl);
     const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
 
@@ -144,7 +199,7 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
     }
 
     for (const record of records) {
-      if (isBlockedIpAddress(record.address)) {
+      if (!isIP(record.address) || isBlockedIpAddress(record.address)) {
         throw new SsrfBlockedError(
           rawUrl,
           `Hostname "${hostname}" resolved to blocked address "${record.address}".`
@@ -152,7 +207,7 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
       }
     }
 
-    return parsed;
+    return { url: parsed, address: records[0]!.address };
   }
 
   async search(
@@ -170,8 +225,9 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
       ? AbortSignal.any([options.abortSignal, timeoutSignal])
       : timeoutSignal;
 
-    const response = await this.fetchFn(searchUrl.toString(), {
+    const response = await (this.fetchFn ?? globalThis.fetch)(searchUrl.toString(), {
       method: "GET",
+      redirect: "error",
       headers: {
         accept: "application/json",
         "user-agent": "FolioResearchBot/1.0 (+internal-searxng)",
@@ -183,7 +239,8 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
       throw new Error(`SearXNG search failed with HTTP ${response.status}.`);
     }
 
-    const payload = (await response.json()) as SearxngJsonResponse;
+    const { text } = await readBoundedText(response, this.maxFetchBytes);
+    const payload = JSON.parse(text) as SearxngJsonResponse;
     const hits: WebSearchHit[] = [];
 
     for (const item of payload.results ?? []) {
@@ -211,7 +268,7 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
     url: string,
     abortSignal?: AbortSignal
   ): Promise<ExtractedWebDocument> {
-    let currentUrl = await this.assertSafeResolvedUrl(url);
+    let current = await this.resolveSafeUrl(url);
     let response: Response | null = null;
 
     const timeoutSignal = AbortSignal.timeout(this.fetchTimeoutMs);
@@ -220,15 +277,13 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
       : timeoutSignal;
 
     for (let hop = 0; hop <= MAX_RESEARCH_REDIRECTS; hop += 1) {
-      response = await this.fetchFn(currentUrl.toString(), {
-        method: "GET",
-        redirect: "manual",
-        headers: {
-          accept: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.1",
-          "user-agent": "FolioResearchBot/1.0",
-        },
-        signal,
-      });
+      const headers = {
+        accept: "text/html,text/plain,application/xhtml+xml;q=0.9,*/*;q=0.1",
+        "user-agent": "FolioResearchBot/1.0",
+      };
+      response = this.fetchFn
+        ? await this.fetchFn(current.url.toString(), { method: "GET", redirect: "manual", headers, signal })
+        : await fetchResolvedPage(current.url, current.address, headers, signal);
 
       if (
         response.status >= 300 &&
@@ -238,15 +293,15 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
         await response.body?.cancel().catch(() => {});
         if (hop === MAX_RESEARCH_REDIRECTS) {
           throw new SsrfBlockedError(
-            currentUrl.toString(),
+            current.url.toString(),
             "Too many HTTP redirects."
           );
         }
         const nextUrl = new URL(
           response.headers.get("location")!,
-          currentUrl.toString()
+          current.url.toString()
         ).toString();
-        currentUrl = await this.assertSafeResolvedUrl(nextUrl);
+        current = await this.resolveSafeUrl(nextUrl);
         continue;
       }
 
@@ -254,8 +309,9 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
     }
 
     if (!response || !response.ok) {
+      await response?.body?.cancel().catch(() => {});
       throw new Error(
-        `Failed to fetch "${currentUrl.toString()}" (HTTP ${response?.status ?? 0}).`
+        `Failed to fetch "${current.url.toString()}" (HTTP ${response?.status ?? 0}).`
       );
     }
 
@@ -265,15 +321,16 @@ export class SearxngWebResearchAdapter implements WebResearchPort {
     );
     const extracted = extractReadableText(rawBody, this.maxExtractedChars);
     const verdict = await this.promptGuard.screenUntrustedText(
-      extracted.text,
-      currentUrl.hostname,
+      [extracted.title, extracted.text].filter(Boolean).join("\n"),
+      current.url.hostname,
       abortSignal
     );
 
     return {
       url,
-      finalUrl: currentUrl.toString(),
-      title: extracted.title || currentUrl.hostname,
+      finalUrl: current.url.toString(),
+      title: verdict.quarantined || verdict.status === "fallback_sanitized"
+        ? current.url.hostname : extracted.title || current.url.hostname,
       bytesFetched: bytesRead,
       safeExcerpt: verdict.safeContent,
       guardStatus: verdict.status,
