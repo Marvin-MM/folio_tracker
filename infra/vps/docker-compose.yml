@@ -65,6 +65,7 @@ services:
       - "443:443/udp"
     environment:
       AGENT_API_DOMAIN: ${AGENT_API_DOMAIN:?AGENT_API_DOMAIN must be set in .env.vps}
+      CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:-ops@folio.renult.xyz}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

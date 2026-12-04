@@ -4,9 +4,36 @@
 
 ---
 
+## Monorepo and assistant runtime
+
+`apps/web` hosts the Next.js workspace, Better Auth sessions, and the ui-sdk assistant drawer. `apps/agent-api` hosts the Elysia API, model routing, tools, conversations, and approval lifecycle. `packages/contracts` defines their shared request and proposal shapes. `packages/core` owns workspace authorization, services, and repositories. `packages/db` owns the shared schema, connection and migrations. The workspace diagrams below cover the original 41 workspace tables. Migration `0016_ai_agent_phase_1.sql` adds the assistant and AI registry tables.
+
+1. The web app validates the Better Auth session before minting a short-lived agent JWT. The agent runtime verifies its signature, issuer, audience and age and checks current account status and role against the database.
+2. The browser submits the latest message. The runtime loads bounded conversation history from the owned thread, selects tool schemas for the request, and fetches workspace details through tools as needed. Browser tool continuations must match a pending server-recorded call and are bounded per turn.
+3. The router selects providers based on model capabilities, quotas and health. It can retry a provider failure before the visible response commits when the tool work is safe to repeat. Recoverable tool errors stay in the conversation so the model can correct them.
+4. A proposal is a draft. Approval checks current access and commits the proposal state, workspace writes, undo log and thread event together. Related task, assignee, note and reminder changes can share one approval, with individual items selectable where dependencies allow it. The note is stored as a regular note in the same project. Auto applies only clearly requested actions and sends untrusted reads and Operation drafts to review.
+5. Undo checks for later edits and dependent activity before applying any reversal. Revisions to shared Operations, including ones with an active invitation, go to a private copy. Operation changes are scanned for secrets before approval and at execution.
+6. The runtime dispatches scheduling and indexing after commit. Pending reminder dispatch can be reconciled from the database. Semantic search checks live access and returns current source text. Search preserves ranking for metadata edits, lowers the score for changed content until refresh, and indexes the current Operation step titles and bodies. Retrieval still returns bounded excerpts from the authorized live record.
+7. External research pins the connection to the validated public address and retains TLS verification for the original hostname. The runtime screens web, collaborator and browser tool results before continuing with them in the model context.
+
+```mermaid
+flowchart LR
+  Browser["Workspace and ui-sdk"] -->|"Session to short-lived JWT"| Web["Next.js /api/agent/token"]
+  Browser -->|"Chat, approvals and UI tool results"| Agent["Elysia agent API"]
+  Agent -->|"Bounded context and model tools"| Router["Model router and prompt guard"]
+  Router --> Providers["Configured model providers"]
+  Agent -->|"Authorized reads and atomic proposals"| Core["Shared workspace services"]
+  Core --> DB[("Turso or local SQLite")]
+  Agent -->|"Local ONNX search"| DB
+```
+
+Local development uses root `.env.local` as the shared fallback, with service-specific environment variables taking precedence. Both apps and the seed commands resolve `file:local.db` from the monorepo root. In deployment, supply the same primary database URL to the web app and agent service.
+
+Deployment configuration and operator checks are in the [VPS setup guide](../infra/vps/README.md).
+
 ## 1. System Context & Edge Topology
 
-Every request passes through a defense-in-depth edge boundary (`next.config.ts` security headers + `cacheComponents: true` / `partialPrefetching: true` + `src/proxy.ts` cache isolation) before hitting Partial-Prerendered or Dynamic App Router handlers, a strict SOLID domain core, pure zero-I/O domain engines, and decoupled persistence/workflow adapters. Public discovery routes (`/explore`, `/ops/[slug]` public, `/u/[handle]`) use native Next.js 16 `'use cache'` + `cacheTag()` / `updateTag()` strictly over stripped public DTOs, while all private routes (`/app/*`, `/api/*`, `/invite/*`, and unlisted `/ops/*?token=`) enforce `Cache-Control: private, no-store` and direct-Turso authorization.
+Every request passes through a defense-in-depth edge boundary (`apps/web/next.config.ts` security headers + `cacheComponents: true` / `partialPrefetching: true` + `apps/web/src/proxy.ts` cache isolation) before hitting Partial-Prerendered or Dynamic App Router handlers, a strict SOLID domain core, pure zero-I/O domain engines, and decoupled persistence/workflow adapters. Public discovery routes (`/explore`, `/ops/[slug]` public, `/u/[handle]`) use native Next.js 16 `'use cache'` + `cacheTag()` / `updateTag()` strictly over stripped public DTOs, while all private routes (`/app/*`, `/api/*`, `/invite/*`, and unlisted `/ops/*?token=`) enforce `Cache-Control: private, no-store` and direct-Turso authorization.
 
 ```mermaid
 flowchart TB
@@ -17,25 +44,25 @@ flowchart TB
   end
 
   subgraph Edge["Vercel Edge & Next.js 16 Boundary"]
-    HDR["next.config.ts — cacheComponents + partialPrefetching, CSP, DENY, nosniff, staleTimes (60s/180s)"]
-    PRX["src/proxy.ts — Optimistic /app/* Guard + private, no-store on /app/*, /invite/* & /ops/*?token="]
+    HDR["apps/web/next.config.ts — cacheComponents + partialPrefetching, CSP, DENY, nosniff, staleTimes (60s/180s)"]
+    PRX["apps/web/src/proxy.ts — Optimistic /app/* Guard + private, no-store on /app/*, /invite/* & /ops/*?token="]
   end
 
   subgraph App["Next.js App Router (cacheComponents + PPR)"]
     RSC["RSC Pages & Layouts (/, /explore, /ops/[slug], /u/[handle], /login, /app/*, /invite/*)"]
-    ACT["Server Actions (src/actions/*) — Zod -> Auth -> Service -> updateTag() + Targeted Query Invalidation"]
-    API["Route Handlers (/api/workspace/* x13 incl. operations & share, /api/admin/overview, /api/auth, /api/inngest, /api/health)"]
+    ACT["Server Actions (apps/web/src/actions/) — Zod -> Auth -> Service -> updateTag() + Targeted Query Invalidation"]
+    API["Route Handlers (/api/workspace/* x13 incl. operations & share, /api/admin/overview, /api/admin/ai, /api/agent/token, /api/auth, /api/inngest, /api/health)"]
   end
 
-  subgraph Core["SOLID Domain Core (src/server/)"]
-    DOM["Pure Domain Engines (src/server/domain/) — Operations (Interpolator, Secret Scanner, Public DTOs, Handles), Habit Analytics, Month-Lock Policy, Import & Comment Windows"]
-    SVC["17 Domain Services — Task, Note, Reminder, Project, Invite, Habit, Monitor, Comment, Operation, OperationRun, OperationShare, OperationFlag, OperationSocial, Account, Notification, Preferences, Admin"]
+  subgraph Core["Shared Domain Core (packages/core) and Web Adapters"]
+    DOM["Pure Domain Engines (packages/core/src/domain/) — Operations, Habit Analytics, Month-Lock Policy, Import & Comment Windows"]
+    SVC["Shared services and web adapters — Tasks, Notes, Habits, Operations, Projects, Reminders, Accounts, Notifications, Preferences, Admin"]
     DAL["Scoped DAL & Direct-Turso Guards (React.cache requireSession/requireAdmin, resolveOperationAccess, public-operations-cache 'use cache', assertProjectRole, HabitMonitorReadDal, withDbRetry)"]
     PRV["Provider Ports (EventBus, NotificationChannel x3, RateLimiter x9, AuthEmailDispatcher)"]
   end
 
   subgraph Infra["Persistence & External Services"]
-    DB[("Turso / libSQL (SQLite WAL) — 41 tables, primary and composite keys, FKs, CHECK & Partial Unique Indexes")]
+    DB[("Turso / libSQL (SQLite WAL) — 51 tables, primary and composite keys, FKs, CHECK & Partial Unique Indexes")]
     RDS[("Redis 3-Tier (Upstash -> ioredis -> Memory) — RateLimiter")]
     ING["Inngest v4 Durable Engine — 17 Functions, Plan-Safe Concurrency (default 5, crons 1) & LIMIT 200 Crons"]
     EXT["External Delivery & Identity (Resend, VAPID Web Push, Google OAuth)"]
@@ -70,32 +97,32 @@ flowchart TB
 
 ## 2. SOLID Clean Layering & Dependency Direction
 
-Dependencies point strictly inward toward `src/server/db/` and `src/server/domain/`. Pure domain calculations (`operations/*`, `habit-analytics.ts`, `habit-month-lock.ts`, `habit-metadata.ts`, `habit-views.ts`, `effectiveStatus.ts`, `phase-c-day.ts`, `rollups.ts`, `journal-prompts.ts`, `comment-window-policy.ts`, `habit-import.ts`, `habit-evolution.ts`) have zero DB or network imports, while business services commonly accept injected repositories and providers. Integration tests use disposable SQLite databases and controlled provider transports.
+Pure calculations live in `packages/core/src/domain/` and have no DB or network imports. Shared services accept injected repositories and providers. Web authorization and transport adapters live in `apps/web/src/server/`, and Drizzle schemas and migrations live in `packages/db/`. Integration tests use disposable SQLite databases and controlled provider transports.
 
 ```mermaid
 flowchart LR
   subgraph Presentation["Presentation & Client State"]
-    COMP["src/components/ (Pure Mira UI + useOptimistic + Lazy Dynamic Chunks — Zero DB/Provider imports)"]
+    COMP["apps/web/src/components/ (Mira UI + useOptimistic + Lazy Dynamic Chunks)"]
     STATE["Client State Split: TanStack Query v5 (User-Scoped Server Cache) + Zustand v5 (Non-PII UI Chrome)"]
   end
 
   subgraph Boundary["App Boundary"]
-    APP["src/app/ (RSC Pages, Layouts, API Routes)"]
-    ACTS["src/actions/ (Zod Validation -> ActionResult)"]
+    APP["apps/web/src/app/ (RSC Pages, Layouts, API Routes)"]
+    ACTS["apps/web/src/actions/ (Zod Validation -> ActionResult)"]
   end
 
   subgraph Domain["Pure Domain & Service Orchestration"]
-    PURE["src/server/domain/ (operations, habit-analytics, habit-month-lock, comment-window-policy — Zero I/O)"]
-    SVCS["src/server/services/ (17 ACID Services + Env Admin Role Sync — Zero Network I/O inside tx)"]
+    PURE["packages/core/src/domain/ (Operations, Habit Analytics, Month Lock, Comment Policy)"]
+    SVCS["packages/core/src/services/ + apps/web/src/server/services/ (Service Orchestration)"]
   end
 
   subgraph DataAndPorts["Data Access & Provider Ports"]
-    DALS["src/server/dal/ (Scoped Repos, Auth/Admin/Operation Guards, Zero-Leak HabitMonitorReadDal)"]
-    PORTS["src/server/providers/ (EventBus, NotificationChannel, RateLimiter, AuthEmail)"]
+    DALS["packages/core/src/dal/ + apps/web/src/server/dal/ (Scoped Repositories and Access Guards)"]
+    PORTS["packages/core/src/providers/ + apps/web/src/server/providers/ (EventBus, NotificationChannel, RateLimiter, AuthEmail)"]
   end
 
   subgraph Foundations["Schema & Concrete Adapters"]
-    SCHEMA["src/server/db/ (41 Drizzle tables, migrations 0000-0015, authoritative Turso or SQLite WAL, withDbRetry)"]
+    SCHEMA["packages/db/ (Drizzle schema, migrations 0000-0016, authoritative Turso or SQLite WAL, withDbRetry)"]
     ADAPT["External Adapters (Inngest v4, Resend, web-push, Upstash / ioredis / InMemory)"]
   end
 
@@ -117,14 +144,14 @@ flowchart LR
 | :--- | :--- | :--- |
 | `EventBus` | `InngestEventBus`, `InMemoryEventBus` | Post-commit durable event emission with deterministic deduplication `id` |
 | `NotificationChannel` (OCP) | `InAppNotificationChannel`, `WebPushNotificationChannel`, `EmailNotificationChannel` | Isolated per-channel delivery (`Promise.allSettled`, `404`/`410` auto-prune, email fallback) |
-| `RateLimiter` (ISP) | `UpstashRateLimiter`, `IoRedisRateLimiter` (Lua), `InMemoryRateLimiter` | Sliding-window protection (`auth` 10/10m, `project_invite` 20/1h, `habit_monitor_invite` 20/1h, `habit_history_import` 150/10m, `habit_month_pin` 10/15m, `operation_invite` 20/1h, `operation_fork` 30/1h, `operation_flag` 30/1h) |
+| `RateLimiter` (ISP) | `UpstashRateLimiter`, `IoRedisRateLimiter` (Lua), `InMemoryRateLimiter` | Sliding-window protection (`auth` 10/10m, `agent_token` 60/10m, `project_invite` 20/1h, `habit_monitor_invite` 20/1h, `habit_history_import` 150/10m, `habit_month_pin` 10/15m, `operation_invite` 20/1h, `operation_fork` 30/1h, `operation_flag` 30/1h) |
 | `AuthEmailDispatcher` | `InngestAuthEmailDispatcher`, `ResendAuthEmailDispatcher`, `ConsoleAuthEmailDispatcher` | Verification & password-reset emails without logging raw tokens |
 
 The settings action, test API and test worker share a per-account test-email quota on the database primary. One atomic libSQL batch expires old reservations and claims a slot if fewer than two attempts remain active in the rolling 24-hour window. A worker retry reuses its reservation and Resend idempotency key. In the settings test, opted-in email starts alongside push. Fallback email waits for push to finish.
 
 ---
 
-## 3. Unified Entity-Relationship Model (41 Tables)
+## 3. Unified Entity-Relationship Model (51 Tables)
 
 Entity IDs generally use ULIDs. Memberships use composite keys and outbox rows use deterministic event IDs. Timestamps use Unix milliseconds. Recurring events also retain IANA timezones and local calendar keys. Foreign keys specify cascading deletion or nulling according to ownership.
 
@@ -546,6 +573,27 @@ erDiagram
 
 ---
 
+### 3D. Assistant and AI registry (10 tables)
+
+```mermaid
+erDiagram
+  USERS ||--o{ AGENT_THREADS : owns
+  AGENT_THREADS ||--o{ AGENT_MESSAGES : contains
+  AGENT_THREADS ||--o{ AGENT_PROPOSALS : contains
+  AGENT_PROPOSALS ||--o{ AGENT_ACTION_LOGS : records
+  USERS ||--o{ WORKSPACE_EMBEDDINGS : owns
+  AI_PROVIDERS ||--o{ AI_PROVIDER_CREDENTIALS : authorizes
+  AI_PROVIDERS ||--o{ AI_MODELS : offers
+  AI_MODELS ||--o{ AI_ROUTING_RULES : routes
+  AI_QUOTA_SETTINGS { string id PK }
+```
+
+The runtime keeps HTTP, provider adapters, persistence and workspaces outside its domain and use-case layers. Server tools handle authenticated reads and proposals. The ui-sdk browser tools read and stage visible controls, with approvals enforced by the API for durable writes. The router retries provider failures before a visible reply or write and preserves recoverable tool errors in thread history.
+
+Proposal approval and Undo claim their records and mutate workspace state in one transaction. Side effects dispatch after commit. Auto mode requires a clear request and sends shared free-form changes, untrusted-source results, and Operation changes through review. Draft revisions use the current edit version, a secret scan and a private copy for shared Operations.
+
+The embedding adapter resolves current entity content and live permissions from the database. It writes only the source version it embedded. Searches use live excerpts and skip stale vectors for ranking while a bounded refresh runs. Web research checks resolved addresses, pins outbound connections, and screens excerpts and titles.
+
 ## 4. Request Lifecycle, Auth & Multi-Tenant Isolation
 
 Every authenticated read and mutation enforces defense-in-depth directly against Turso—never trusting proxy cookies or cached Redis values for security—and keeps external network I/O strictly outside SQLite transactions.
@@ -554,7 +602,7 @@ Every authenticated read and mutation enforces defense-in-depth directly against
 sequenceDiagram
   autonumber
   actor User as Browser / PWA
-  participant Proxy as src/proxy.ts
+  participant Proxy as apps/web/src/proxy.ts
   participant Action as Server Action / RSC / Route
   participant Guard as Direct-Turso DAL Guards
   participant Service as Domain Service
@@ -591,15 +639,15 @@ sequenceDiagram
 **Authentication & Tenant Security Controls:**
 - **Live revocation and suspension.** Better Auth joins the session to the current user with cookie caching disabled. React memoizes the read within the request. The next protected request checks fresh state. Sensitive admin operations additionally enforce verified email, suspension and the current allowlist.
 - **Environment-Gated Providers (Google-Only in Production):** Better Auth runs **Google OAuth exclusively in production** (`NODE_ENV === "production"`, hiding email/password UI, redirecting `/register`, `/forgot-password`, `/reset-password`, and `/verify-email` to `/login`, disabling `emailAndPassword`, and returning `403 AUTH_METHOD_DISABLED` on credential API endpoints) while keeping **both Email/Password and Google OAuth** active in local development. Better Auth enforces lowercase email normalization, `requireEmailVerification: true`, `revokeSessionsOnPasswordReset: true`, `HttpOnly` / `SameSite=Lax` / `Secure` (prod) cookies, per-IP + per-email auth rate limiting (`Retry-After` + `X-RateLimit-*` headers on `429`), and open-redirect sanitization (`sanitizeCallbackUrl`).
-- **Env-Driven Admin Role Sync & Zero-Discovery Portal (`/app/admin`):** `ADMIN_EMAILS` (comma-separated allowlist, fail-closed when unset/empty) is reconciled automatically across 3 layers: Next.js Node boot (`src/instrumentation.ts`), Better Auth `databaseHooks.user.create/update` (paired with `input: false` on `role` and `isSuspended` to block mass-assignment), and `requireAdmin()`. Matching **verified** users are promoted to `role = "admin"` and any admin removed from `ADMIN_EMAILS` is immediately demoted back to `role = "user"` without re-login. Non-admins never see the sidebar link, receive HTTP `404` on `/app/admin`, and receive HTTP `403` (`private, no-store`) on `/api/admin/overview` and admin Server Actions. Suspended users (`isSuspended = true`) have all sessions revoked, public `'use cache'` entries immediately invalidated, and are blocked in `requireSession()`. Every operational admin action appends an immutable record to `admin_audit_logs` (`target_type`: `system | user | reminder | session`) while enforcing a privacy boundary (aggregated KPIs, 14-day Recharts trends, live subsystem probes, and user metadata only — never exposing private task/note/habit bodies).
-- **Account Takeover, IDOR & Anti-SSRF Prevention:** `databaseHooks.account.create.before` ([auth-policy.ts](../src/server/auth-policy.ts)) rejects OAuth auto-linking into any pre-existing unverified credential account (`emailVerified === false`); `updateMemberRole` strictly updates existing members only; Quick-Pick invites validate `targetUserId` against an authoritative server-side allowlist (followers, circle, or shared project co-members); Smart Dual Invites return uniform anti-enumeration responses (never exposing `inviteUrl`, `tokenHash`, or `targetUserId`); unauthenticated invite previews never serialize plaintext invitee emails; Web Push endpoints enforce strict `https://` + trusted push-service hostname allowlist (anti-SSRF); and `OperationRunService` gates `referenceNotes` strictly to owners while re-checking live operation access on every run read/mutation.
+- **Env-Driven Admin Role Sync & Zero-Discovery Portal (`/app/admin`):** `ADMIN_EMAILS` (comma-separated allowlist, fail-closed when unset/empty) is reconciled automatically across 3 layers: Next.js Node boot (`apps/web/src/instrumentation.ts`), Better Auth `databaseHooks.user.create/update` (paired with `input: false` on `role` and `isSuspended` to block mass-assignment), and `requireAdmin()`. Matching **verified** users are promoted to `role = "admin"` and any admin removed from `ADMIN_EMAILS` is immediately demoted back to `role = "user"` without re-login. Non-admins never see the sidebar link, receive HTTP `404` on `/app/admin`, and receive HTTP `403` (`private, no-store`) on `/api/admin/overview` and admin Server Actions. Suspended users (`isSuspended = true`) have all sessions revoked, public `'use cache'` entries immediately invalidated, and are blocked in `requireSession()`. Every operational admin action appends an immutable record to `admin_audit_logs` (`target_type`: `system | user | reminder | session`) while enforcing a privacy boundary (aggregated KPIs, 14-day Recharts trends, live subsystem probes, and user metadata only — never exposing private task/note/habit bodies).
+- **Account Takeover, IDOR & Anti-SSRF Prevention:** `databaseHooks.account.create.before` ([auth-policy.ts](../packages/core/src/policies/auth-policy.ts)) rejects OAuth auto-linking into any pre-existing unverified credential account (`emailVerified === false`); `updateMemberRole` strictly updates existing members only; Quick-Pick invites validate `targetUserId` against an authoritative server-side allowlist (followers, circle, or shared project co-members); Smart Dual Invites return uniform anti-enumeration responses (never exposing `inviteUrl`, `tokenHash`, or `targetUserId`); unauthenticated invite previews never serialize plaintext invitee emails; Web Push endpoints enforce strict `https://` + trusted push-service hostname allowlist (anti-SSRF); and `OperationRunService` gates `referenceNotes` strictly to owners while re-checking live operation access on every run read/mutation.
 - **Zero-Leak Selective Scope:** `DrizzleHabitMonitorReadDal` resolves `habit_monitors` + `habit_monitor_items` in Turso first and filters habits, logs, analytics, snapshots, and `target_habit_id` comments to `allowedHabitIds` before returning a payload—unshared habits never cross the DAL boundary.
 
 ---
 
 ## 5. Durable Automation Engine: Reminders, Habit Nudges & Review Digests
 
-All asynchronous scheduling and background sweeps run on **Inngest v4** (`17` registered functions in [registry.ts](../src/server/inngest/registry.ts), served via [route.ts](../src/app/api/inngest/route.ts)) with deterministic deduplication IDs, bounded `LIMIT 200` pagination inside `step.run()`, singleton cron concurrency (`1`), configurable worker concurrency (`INNGEST_CONCURRENCY_LIMIT`, default `5` for Inngest Free Plan), and `retries: 4`. Operations Phase 2 adds `operationStalenessAuditCronFn` (`0 7 * * *`, singleton `1`, `LIMIT 200` pagination) → `deliverOperationStalenessNudgeFn` (`op-stale-${id}-${bucket}` dedup), `sendOperationInviteInAppFn` (in-app invites + step-flagged alerts), and `sendOperationInviteEmailFn` (7-day external invite emails via Resend).
+All asynchronous scheduling and background sweeps run on **Inngest v4** (`17` registered functions in [registry.ts](../apps/web/src/server/inngest/registry.ts), served via [route.ts](../apps/web/src/app/api/inngest/route.ts)) with deterministic deduplication IDs, bounded `LIMIT 200` pagination inside `step.run()`, singleton cron concurrency (`1`), configurable worker concurrency (`INNGEST_CONCURRENCY_LIMIT`, default `5` for Inngest Free Plan), and `retries: 4`. Operations Phase 2 adds `operationStalenessAuditCronFn` (`0 7 * * *`, singleton `1`, `LIMIT 200` pagination) → `deliverOperationStalenessNudgeFn` (`op-stale-${id}-${bucket}` dedup), `sendOperationInviteInAppFn` (in-app invites + step-flagged alerts), and `sendOperationInviteEmailFn` (7-day external invite emails via Resend).
 
 Invitations, comments and operation flags enqueue their event inside the domain transaction. The worker acknowledges acceptance before the producer deletes the encrypted row. The cron retries outstanding events with the same ID. Configured provider deduplication windows are finite. A recorded reminder `sent` timestamp denotes the database claim. Per-channel results distinguish bell insertion, push-service acceptance, email submission and a skipped channel.
 
@@ -779,9 +827,9 @@ flowchart TB
 Workspace query data is scoped to the signed-in user. Local UI preferences and ephemeral selections live in Zustand.
 
 - **Server state.** TanStack Query uses keys rooted at `["workspace", userId, ...]`. Workspace pages seed queries from their server render and prefetch on hover or focus. Previous month data for a monitored user stays within the same owner and clears on an access error. The shell remounts on account change. Mutations and Service Worker events invalidate related queries. The bell shows the full SQL unread count alongside the most recent 20 rows.
-- **Unified Chronological Activity Timelines (`src/components/workspace/activity-timeline.tsx`):** A shared Warm Paper / Carbon Ink vertical day-grouped timeline component (`Today` / `Yesterday` / date headers, semantic tone nodes, actor initials, tabular/relative timestamps, category filter pills, and optional deep-link `Inspect` buttons) powers Project Detail (`Activity` tab with click-to-open `440px` Detail Sheet), the Admin Portal (`Activity Timeline` tab aggregating audits, signups, project milestones, and reminder deliveries), Reminders (`Recently triggered` newest-first day-grouped timeline), Accountability Circle (`Cycle Review` threaded spine), and the Notification Bell popover rail.
-- **Client UI State, Performance & Streaming (`src/stores/workspace-ui-store.ts`, `src/app/app/layout.tsx`):** Zustand persists **only** harmless, non-PII layout preferences (`railCollapsed` mirrored to cookie `folio-rail-collapsed` for 0 CLS, `habitsScoringMode`, `habitsShowArchived`) under `folio-ui-prefs` with `skipHydration: true`. Ephemeral session state (`activeDetail`, `projectActiveTabs`, `quickCaptureOpen`, `mobileMenuOpen`, `isOnline`) resets on sign-out, login, and `userId` transitions. Heavy surfaces are code-split per route (zero multi-route query barrels, `chrono-node/en`, lazy `next/dynamic` `DetailSheet`, `QuickCaptureDialog`, `SafeMarkdown`, Habit dialogs, and Recharts), `HabitsMatrix` uses a single hoisted `<Popover>` + `React.memo` rows/cells, and Next.js 16 `cacheComponents: true` routes wrap dynamic/session/URL reads inside explicit `<Suspense>` streaming shells with zero root `<Suspense fallback={null}>`.
-- **Public landing, SEO and installed PWA.** The public `/` page renders its content on the server, with local state for the sample workspace. The workflow tour uses native radio controls. The filament canopy and orbit sculpture use theme-adaptive inline SVG vector graphics in Warm Paper (Light) and Carbon Ink (Dark), with GPU-composited CSS motion that pauses offscreen and when backgrounded, one-time viewport reveals, and full reduced-motion support. The page shares the app theme and includes `WebApplication` JSON-LD, dynamic Open Graph and Twitter images, a sitemap, robots directives, and a canonical URL. Private `/app/*` and `/invite/*` routes emit `noindex, nofollow, nocache`. The installed PWA keeps manifest ID and scope `/` and starts at the public `/launch` document. After its first paint it opens `/app/inbox`, where the normal session checks apply. Standalone visits to `/` open the inbox. The installed app maps `/explore` to the workspace Explore tab and opens shared blueprint and creator URLs under `/app/explore`, preserving the unlisted link token. Workspace loaders check the current session and share the visibility checks and public projections with the browser pages. iOS startup images in `public/splash/` are selected by display size, orientation and system appearance.
+- **Unified Chronological Activity Timelines (`apps/web/src/components/workspace/activity-timeline.tsx`):** A shared Warm Paper / Carbon Ink vertical day-grouped timeline component (`Today` / `Yesterday` / date headers, semantic tone nodes, actor initials, tabular/relative timestamps, category filter pills, and optional deep-link `Inspect` buttons) powers Project Detail (`Activity` tab with click-to-open `440px` Detail Sheet), the Admin Portal (`Activity Timeline` tab aggregating audits, signups, project milestones, and reminder deliveries), Reminders (`Recently triggered` newest-first day-grouped timeline), Accountability Circle (`Cycle Review` threaded spine), and the Notification Bell popover rail.
+- **Client UI State, Performance & Streaming (`apps/web/src/stores/workspace-ui-store.ts`, `apps/web/src/app/app/layout.tsx`):** Zustand persists **only** harmless, non-PII layout preferences (`railCollapsed` mirrored to cookie `folio-rail-collapsed` for 0 CLS, `habitsScoringMode`, `habitsShowArchived`) under `folio-ui-prefs` with `skipHydration: true`. Ephemeral session state (`activeDetail`, `projectActiveTabs`, `quickCaptureOpen`, `mobileMenuOpen`, `isOnline`) resets on sign-out, login, and `userId` transitions. Heavy surfaces are code-split per route (zero multi-route query barrels, `chrono-node/en`, lazy `next/dynamic` `DetailSheet`, `QuickCaptureDialog`, `SafeMarkdown`, Habit dialogs, and Recharts), `HabitsMatrix` uses a single hoisted `<Popover>` + `React.memo` rows/cells, and Next.js 16 `cacheComponents: true` routes wrap dynamic/session/URL reads inside explicit `<Suspense>` streaming shells with zero root `<Suspense fallback={null}>`.
+- **Public landing, SEO and installed PWA.** The public `/` page renders its content on the server, with local state for the sample workspace. The workflow tour uses native radio controls. The filament canopy and orbit sculpture use theme-adaptive inline SVG vector graphics in Warm Paper (Light) and Carbon Ink (Dark), with GPU-composited CSS motion that pauses offscreen and when backgrounded, one-time viewport reveals, and full reduced-motion support. The page shares the app theme and includes `WebApplication` JSON-LD, dynamic Open Graph and Twitter images, a sitemap, robots directives, and a canonical URL. Private `/app/*` and `/invite/*` routes emit `noindex, nofollow, nocache`. The installed PWA keeps manifest ID and scope `/` and starts at the public `/launch` document. After its first paint it opens `/app/inbox`, where the normal session checks apply. Standalone visits to `/` open the inbox. The installed app maps `/explore` to the workspace Explore tab and opens shared blueprint and creator URLs under `/app/explore`, preserving the unlisted link token. Workspace loaders check the current session and share the visibility checks and public projections with the browser pages. iOS startup images in `apps/web/public/splash/` are selected by display size, orientation and system appearance.
 
 ```mermaid
 flowchart TB
@@ -820,5 +868,5 @@ flowchart TB
 | **Authorization and query scope** | Better Auth `cookieCache` is disabled; `assertProjectRole()`, `canUserReadEntity()`, `resolveOperationAccess()`, and `habit_monitors` checks always hit Turso directly (zero Redis security cache); `TaskRepository` and `WorkspaceRepository` enforce active `project_members` checks on all project tasks; `DrizzleHabitMonitorReadDal` strictly projects `allowedHabitIds`; `OperationRunService` gates `referenceNotes` strictly to owners and re-checks access on every run read/mutation. |
 | **Anti-Enumeration & Anti-SSRF** | Both Habit Monitor and Operation email invites return uniform non-enumerating responses (never returning `inviteUrl`, `tokenHash`, or `targetUserId`); unauthenticated invite previews never expose raw invitee emails; Quick-Pick invites enforce a server-side allowlist; Web Push endpoints enforce `https://` + trusted push-service hostname allowlist; all `429` responses emit `Retry-After` and `X-RateLimit-*` headers. |
 | **Read paths** | The sidebar issues one read batch. SQL filters smart-view tasks by due date, authorized reminders and membership before transferring rows. Public lists use bounded queries. Some habit board loads may materialize daily tasks through the service. |
-| **Edge & Client Cache Isolation** | Public discovery routes (`/explore`, `/ops/[slug]` public, `/u/[handle]`) leverage Next.js 16 `cacheComponents: true` + native `'use cache'` (`cacheTag` + `updateTag`/`revalidateTag(..., 'max')`) strictly over stripped public DTOs; ZERO `unstable_cache` is used. Every `/app/*`, `/invite/*`, `/api/*`, and unlisted `/ops/*?token=` response enforces `Cache-Control: private, no-store` alongside strict CSP & `X-Frame-Options: DENY`. Service Worker (`public/sw.js`) stores only the self-contained `/launch` document in Cache Storage and refreshes it in the background. The installed worker imports the offline document from `/pwa-offline.js`. The browser checks the imported script for updates with the worker, and the offline screen remains accessible after Cache Storage eviction while the worker registration exists. Workspace pages load from the network. A stalled workspace or sign-in navigation shows Retry after eight seconds waiting for response headers. An explicit retry allows thirty seconds. Cancelling the original navigation cancels the worker fetch when the browser signals it. TanStack Query keys are user-scoped (`["workspace", userId, ...]`), Zustand persists zero PII, and `performSecureSignOut()` clears QueryClient + offline runs + ephemeral RAM secrets + Zustand + push subscription + hard-navigates to `/login`. |
+| **Edge & Client Cache Isolation** | Public discovery routes (`/explore`, `/ops/[slug]` public, `/u/[handle]`) leverage Next.js 16 `cacheComponents: true` + native `'use cache'` (`cacheTag` + `updateTag`/`revalidateTag(..., 'max')`) strictly over stripped public DTOs; ZERO `unstable_cache` is used. Every `/app/*`, `/invite/*`, `/api/*`, and unlisted `/ops/*?token=` response enforces `Cache-Control: private, no-store` alongside strict CSP & `X-Frame-Options: DENY`. Service Worker (`apps/web/public/sw.js`) stores only the self-contained `/launch` document in Cache Storage and refreshes it in the background. The installed worker imports the offline document from `/pwa-offline.js`. The browser checks the imported script for updates with the worker, and the offline screen remains accessible after Cache Storage eviction while the worker registration exists. Workspace pages load from the network. A stalled workspace or sign-in navigation shows Retry after eight seconds waiting for response headers. An explicit retry allows thirty seconds. Cancelling the original navigation cancels the worker fetch when the browser signals it. TanStack Query keys are user-scoped (`["workspace", userId, ...]`), Zustand persists zero PII, and `performSecureSignOut()` clears QueryClient + offline runs + ephemeral RAM secrets + Zustand + push subscription + hard-navigates to `/login`. |
 | **Design System & Scope** | `shadcn/ui` **Mira** in Warm Paper (Light) and Carbon Ink (Dark) honoring OS `prefers-color-scheme` by default, WCAG AA contrast (including dark-mode Recharts ticks), `Geist` + `Geist Mono tabular-nums`, zero glassmorphism, `>= 36px` mobile / `28px` desktop targets, Skip-to-main-content landmark focus, reduced-motion compliance, and strictly in-app sharing (zero PNG/canvas/image-card exports). |

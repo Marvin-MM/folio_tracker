@@ -1,5 +1,7 @@
 "use server";
 
+import { db } from "@repo/db";
+
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
@@ -81,6 +83,7 @@ export async function adminImportEnvCredentialsAction(): Promise<
   try {
     await requireAdmin();
     const summary = await seedAiCredentialsFromEnv({
+      database: db,
       syncBootstrapSlot: true,
     });
     const bust = await bustAgentRuntimeCache();

@@ -21,7 +21,7 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed-ai": "bun src/seed-ai-defaults.ts",
+    "db:seed-ai": "bun src/cli/seed-ai-defaults.ts",
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {

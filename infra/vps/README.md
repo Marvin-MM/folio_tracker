@@ -36,11 +36,12 @@ openssl rand -hex 32    # -> SEARXNG_SECRET
 
 ## 3. Configure & Launch the VPS Stack
 
-Create `infra/vps/.env.vps` (chmod `600`, never commit):
+Copy [the VPS template](.env.vps.example) to `infra/vps/.env.vps` and set permissions to `600`. Docker Compose builds from the full monorepo so the image can include workspace packages.
 
 ```env
 AGENT_API_DOMAIN=agent.folio.renult.xyz
 CADDY_ACME_EMAIL=ops@folio.renult.xyz
+ADMIN_EMAILS=verified-admin@example.com
 
 TURSO_DATABASE_URL=libsql://your-db-org.turso.io
 TURSO_AUTH_TOKEN=your-turso-auth-token
@@ -97,11 +98,13 @@ TURSO_DATABASE_URL="libsql://..." TURSO_AUTH_TOKEN="..." bun run db:migrate
 TURSO_DATABASE_URL="libsql://..." TURSO_AUTH_TOKEN="..." bun run db:seed-ai
 ```
 
-Alternatively, sign in as an admin at `/app/admin/ai` and click **Seed Defaults**.
+Alternatively, sign in as an admin at `/app/admin/ai` and click **Seed Defaults**. To import provider keys from the server environment, use **Import Env Keys** or `bun run db:seed-ai-env` from the repo root. Both paths write encrypted credential slots. Configure the same verified `ADMIN_EMAILS` allowlist for the web app and VPS.
 
 ---
 
 ## 5. Vercel Monorepo Cutover (`apps/web`)
+
+The web workspace includes [Vercel project settings](../../apps/web/vercel.json).
 
 1. Open your Vercel Project → **Settings → General → Root Directory**:
    - Set **Root Directory** to `apps/web`.

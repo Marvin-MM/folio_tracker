@@ -1,6 +1,5 @@
-import "./bootstrap-env";
 import { and, eq } from "drizzle-orm";
-import { db, dbConnection, type AppDatabase } from "./index";
+import type { AppDatabase } from "./index";
 import {
   aiModels,
   aiProviders,
@@ -424,7 +423,7 @@ export interface SeedAiDefaultsSummary {
  * existing operator customizations.
  */
 export async function seedAiDefaults(
-  database: AppDatabase = db
+  database: AppDatabase
 ): Promise<SeedAiDefaultsSummary> {
   return database.transaction(async (tx) => {
     let providersCreated = 0;
@@ -561,23 +560,4 @@ export async function seedAiDefaults(
       quotaSettingsCreated,
     };
   });
-}
-
-const isDirectEntry =
-  typeof process !== "undefined" &&
-  process.argv[1] !== undefined &&
-  process.argv[1].endsWith("seed-ai-defaults.ts");
-
-if (isDirectEntry) {
-  dbConnection.pragmasReady
-    .then(() => seedAiDefaults(db))
-    .then((summary) => {
-      console.log("Seeded AI defaults:", JSON.stringify(summary));
-      dbConnection.client.close();
-    })
-    .catch((error: unknown) => {
-      console.error("Failed to seed AI defaults:", error);
-      dbConnection.client.close();
-      process.exit(1);
-    });
 }

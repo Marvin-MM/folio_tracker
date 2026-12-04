@@ -7,9 +7,9 @@ import path from "node:path";
  * (for example, inside the production VPS Docker container).
  */
 export function findMonorepoRoot(startDir: string = process.cwd()): string | null {
-  let current = path.resolve(startDir);
+  let current = path.resolve(/* turbopackIgnore: true */ startDir);
   for (let depth = 0; depth < 8; depth += 1) {
-    if (existsSync(path.join(current, "turbo.json"))) {
+    if (existsSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ current, "turbo.json"))) {
       return current;
     }
     const parent = path.dirname(current);
@@ -42,7 +42,7 @@ export interface LoadMonorepoEnvOptions {
  * Hermetic tests (`NODE_ENV === "test"` or `VITEST === "true"`) skip loading automatically.
  */
 export function loadMonorepoEnv(options: LoadMonorepoEnvOptions = {}): string[] {
-  if (typeof process.loadEnvFile !== "function") {
+  if (typeof process.loadEnvFile !== "function" || process.env.VERCEL === "1") {
     return [];
   }
 
@@ -52,7 +52,7 @@ export function loadMonorepoEnv(options: LoadMonorepoEnvOptions = {}): string[] 
     return [];
   }
 
-  const appDir = path.resolve(options.appDir ?? process.cwd());
+  const appDir = path.resolve(/* turbopackIgnore: true */ options.appDir ?? process.cwd());
   const rootDir =
     options.rootDir !== undefined ? options.rootDir : findMonorepoRoot(appDir);
 
@@ -71,9 +71,9 @@ export function loadMonorepoEnv(options: LoadMonorepoEnvOptions = {}): string[] 
   const loaded: string[] = [];
   for (const dir of searchDirs) {
     for (const fileName of fileNames) {
-      const candidate = path.join(dir, fileName);
-      if (existsSync(candidate)) {
-        process.loadEnvFile(candidate);
+      const candidate = path.join(/* turbopackIgnore: true */ dir, fileName);
+      if (existsSync(/* turbopackIgnore: true */ candidate)) {
+        process.loadEnvFile(/* turbopackIgnore: true */ candidate);
         loaded.push(candidate);
       }
     }

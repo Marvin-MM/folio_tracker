@@ -2,7 +2,7 @@
 
 Review of three proposals: a downloadable monthly performance report, the “challenge as rules engine” design, and daily-use improvements. Recommendation: build the report from derived analytics, adopt the challenge model with a leaner MVP, and prioritize friction removal over gamification.
 
-**Status note.** Written against current `main`. **Shipped:** hardened chunked Excel/CSV history import, per-month habit rosters, dynamic month locking & PIN, future-month lock, 15-minute habit nudges, Accountability Circle, Operations Blueprints (Phases 1 & 2 — Explore, Collaboration RBAC, Guest Runner, Staleness Audits), 5-phase security/performance hardening, and Phase A/B/C habit extensions (metadata, 6 built-in + custom saved views, `Low-energy day` Today filter, miss reasons, excuse-range foundation, `/app/day/[date]` Day Ledger with lazy-written energy/sleep/notes/journal & computed rollups, and local `db:backup`/`db:restore` scripts). **In review:** accountability groups (#2), group weekly reviews (#3), and partner streak nudges (#4). Do not treat in-review features as shipped dependencies.
+**Status note.** Written against current `main`. **Shipped:** hardened chunked Excel/CSV history import, per-month habit rosters, dynamic month locking & PIN, future-month lock, 15-minute habit nudges, Accountability Circle, Operations Blueprints (Phases 1 & 2 — Explore, Collaboration RBAC, Guest Runner, Staleness Audits), 5-phase security/performance hardening, and Phase A/B/C habit extensions (metadata, 6 built-in + custom saved views, `Low-energy day` Today filter, miss reasons, excuse-range foundation, `/app/day/[date]` Day Ledger with lazy-written energy/sleep/notes/journal & computed rollups, and local `db:backup`/`db:restore` scripts). **Also shipped:** the Bun monorepo and proposal-driven Folio Assistant with selective approval, Auto mode, private Operation drafts, and conflict-checked Undo. **In review:** accountability groups (#2), group weekly reviews (#3), and partner streak nudges (#4). Do not treat in-review features as shipped dependencies.
 
 ---
 
@@ -84,10 +84,10 @@ Review of three proposals: a downloadable monthly performance report, the “cha
 
 1. **History import, per-month habit rosters & future-month lock — shipped.** The hardened chunked Excel/CSV importer, `habit_month_rosters`, carry-over editing, and future-month lock are on `main`. Keep alias/merge provenance visible.
 2. **Personal weekly review — not shipped; group version in review (#3).** Build the personal view next: every Sunday, show completion, best/worst habit, runs against target, hours logged, and one or two focus habits for the next week. Treat the group board only as a future pattern, not a shipped dependency.
-3. **Low-energy day mode.** A single toggle collapses Today to the six anchor habits. Implement it as a saved **Minimum Day preset** that filters the view; do not create shadow habits or auto-write logs. The win is psychological: “I kept the minimum” instead of “I failed.”
-4. **Range-based excusing.** Let the user pick a date range and mark affected days `skipped` with reason `excused` in one action, plus bulk undo. Respect weekly targets and never overwrite existing `done` logs.
+3. **Low-energy day mode.** The Today filter is shipped. A named Minimum Day preset for user-chosen anchor habits remains a product proposal. The win is psychological: “I kept the minimum” instead of “I failed.”
+4. **Range-based excusing.** The ledger foundation is shipped. For a complete daily workflow, let the user pick a date range and mark affected days `skipped` with reason `excused` in one action, plus bulk undo. Respect weekly targets and never overwrite existing `done` logs.
 5. **Weekly-target habits on Today.** Show “2 of 3, one to go” and do not count blank days as misses. The analytics layer already knows this; it needs better surfacing.
-6. **Backfill + short undo.** Make yesterday easy to edit and add a 5–10 second undo after every tap. This pairs naturally with range excusing.
+6. **Backfill + short undo.** Assistant approvals already have conflict-checked Undo. A 5–10 second Undo for direct tracker taps remains a product proposal. This pairs naturally with range excusing.
 7. **Smarter, fewer reminders.** One conditional midday push-up nudge, one 5 PM workday planning prompt, and one ride-home expense prompt beat fifteen per-habit alarms.
 8. **Numeric habits + 1,000-hour screen.** Add +50 push-up buttons, study-hour entries, and a cumulative goal view with pace, projected finish date, and required hours/day.
 9. **Offline-first, home-screen widget, biometric/app lock.** High value but larger platform work. The scrypt-hashed Accountability PIN for month locking is shipped; device biometric lock is not. Do export/backup before adding more social surface area.
@@ -101,7 +101,7 @@ Review of three proposals: a downloadable monthly performance report, the “cha
 
 ### De-prioritize
 
-Badges, points, leaderboards, an AI coach, a dozen chart types, and a budget module. They add work and noise before the core daily loop is effortless. Social features should stay limited to the shipped, explicit, zero-leak Accountability Circle; member-only groups and partner nudges remain in review (PRs #2–#4).
+Badges, points, leaderboards, proactive AI coaching, a dozen chart types, and a budget module. They add work and noise before the core daily loop is effortless. Social features should stay limited to the shipped, explicit, zero-leak Accountability Circle; member-only groups and partner nudges remain in review (PRs #2–#4).
 
 ---
 

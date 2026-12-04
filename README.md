@@ -10,6 +10,8 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 
 ## Key Capabilities
 
+- **Folio Assistant:** Chat about tasks, notes, habits, projects, and Operation drafts. Use selective approval and conflict-checked Undo for workspace changes. Opt into Auto mode for clear, low-risk requests. Review Operation drafts and publish in Builder.
+
 - **Personal Productivity:** Inbox, Today, Upcoming, and Reminders smart views with optimistic mutations, fractional-index reordering (with automatic keyspace rebalancing), and a non-blocking `440px` desktop inspector.
 - **Quiet & Timed Markdown Notes:** Lightweight markdown notes with tags, pinning, and instant search—quiet by default, with optional timed reminders attached atomically.
 - **Natural-Language Quick Capture (`⌘K`):** Live inline date/time parsing anchored to your IANA timezone (`"Pay invoice tomorrow 9am"`, `"n: Renewal code next Friday 10am"`).
@@ -18,7 +20,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 - **Accountability Circle & Dynamic Review Windows:** Invite accountability monitors via Quick-Pick collaborators or anti-enumeration email/token links (`/invite/habit/[token]`), share all or strictly selected habits (zero-leak DAL projection), enforce global or per-monitor commenting cadences (`weekly_window`, `interval_days`, or `anytime`) evaluated in the owner's IANA timezone, exchange threaded cycle reviews and monochrome reactions (`ack`, `solid`, `push`), and send automated hourly review-open digests.
 - **Universal Operations Blueprints, Collaboration, Public Explore & Guided Runner (`/app/operations`, `/explore`, `/ops/[slug]`, `/u/[handle]` — Phases 1 & 2):** Domain-adaptive playbooks supporting `general`, `tech`, `cooking`, `fitness`, `diy`, `business`, and `study` with immutable version snapshots (`operation_versions`), atomic optimistic concurrency locking (`editVersion`), audit-preserving rollback, pre-publish secret scanning (`secret-scanner.ts` hard-blocking PEM keys, DB credentials, API tokens, and literal passwords + explicit warning-ack gate for advisories), 3-state visibility (`private` / `unlisted` with timing-safe SHA-256 `?token=` + rotation / `public`), **Next.js 16 native `'use cache'`** (`cacheComponents: true` + `cacheTag`/`updateTag`) powering the Public Explore Directory (`/explore`), Creator Profiles with Follows (`/u/[handle]`, editable `@handle` & `bio` in Settings), and logged-out **Guest Browser Runner** (`/ops/[slug]`), strict direct-Turso Private RBAC (`owner` / `collaborator` / `viewer` + opt-in `share_with_project` Project Team inheritance + `404` private isolation), 3-tab Share Modal with anti-enumeration Smart Dual Invites (`/invite/operation/[token]`), attributed Forking (`forkedFromId` with `ON DELETE SET NULL` + atomic `forkCount`), live Step Flagging & Resolution, daily Inngest Staleness Review Audits, single-pass non-recursive `{{variable}}` interpolation, RAM-only `secret` variables, XSS-safe GFM Markdown (`SafeMarkdown`), interactive countdown step timers (`StepTimer`), offline-resilient execution cache + automatic reconnect sync, Task/Reminder scheduling, and atomic run completion → linked Habit auto-logging.
 - **Shared Projects, RBAC & Unified Activity Timelines:** Direct-Turso `owner` / `editor` / `viewer` authorization (viewers remain read-only on shared items while still attaching private personal reminders), single-use 7-day invitation links stored as SHA-256 hashes, with email delivery and an in-app notification plus eligible Web Push for verified existing recipients, and a unified Warm Paper / Carbon Ink day-grouped chronological `<ActivityTimeline />` across Project Activity (with category filters and click-to-inspect Detail Sheet links), Reminders (`Recently triggered`), Accountability Circle cycle reviews, and the Notification Bell popover.
-- **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`src/instrumentation.ts`), on sign-up/update, and at runtime — and reconcile removed administrators at startup and on admin access (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
+- **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`apps/web/src/instrumentation.ts`), on sign-up/update, and at runtime — and reconcile removed administrators at startup and on admin access (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
 - **Instant Cached Navigation & State Management:** Hybrid TanStack React Query v5 (user-scoped server cache with client-clock hydration, `keepPreviousData`, disambiguated habit roots, split stable/volatile shell contexts, and aligned 60s hover/focus prefetching across 13 authenticated `/api/workspace/*` read routes + Next.js 16 `cacheComponents: true` / `partialPrefetching: true` `<Suspense>` streaming shells & `staleTimes`) and Zustand v5 (strictly non-PII UI layout preferences with cookie-backed zero-CLS rail width), with client-side Habits scoring toggles, single hoisted Popover `HabitsMatrix`, per-route code splits, `chrono-node/en`, lazy-loaded `DetailSheet` / `⌘K` Quick Capture / Recharts chunks, Service Worker `BroadcastChannel` sync, and full cache/offline-run/secret/session wipe on sign-out and account switch.
 - **Public landing page and installable PWA.** The public home page introduces Folio through an interactive sample workspace, a workflow tour, illustrated feature cards, and a link to public blueprints. It supports both themes and reduced motion. Folio includes `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, portrait and landscape iOS launch images, a self-contained installed launch screen at `/launch`, and an offline retry screen. The service worker caches the launch document and includes the offline screen in its installed scripts. Installed users follow discovery links into the authenticated workspace. Each workspace launch checks the current session and requests the current app.
 - **Production Hardening:** Live session revocation and suspension checks on subsequent requests (`cookieCache` disabled), sliding-window per-IP + per-email rate limiting (`429` + `Retry-After` + `X-RateLimit-*`), strict anti-SSRF Web Push endpoint allowlist, strict anti-enumeration Smart Dual Invites, delivery-time zero-leak authorization re-checks, shared-device push & client-cache cleanup on sign-out, safe co-owned project reassignment on account offboarding, Migration `0010` FK & composite indexes, global error boundary, strict CSP/security headers, and `/api/health`.
@@ -29,9 +31,11 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 
 | Layer | Technology |
 | :--- | :--- |
-| **Framework & Language** | Next.js 16 (App Router, Turbopack), React 19, TypeScript (`strict`) |
+| **Framework & Language** | Next.js 16 (App Router, Turbopack), React 19, TypeScript (`strict`), Bun, Turborepo |
+| **Assistant Runtime** | Bun, Elysia, AI SDK 7, local ONNX embeddings, SearXNG research |
+| **Deployment** | Vercel for web, Docker Compose and Caddy for the assistant VPS |
 | **Client State & Caching** | TanStack React Query v5 (server state), Zustand v5 (non-PII UI prefs), Next.js `staleTimes` |
-| **UI & Visualization** | Tailwind CSS v4, `shadcn/ui` (Mira preset), Recharts (lazy-loaded) |
+| **UI & Visualization** | Tailwind CSS v4, `shadcn/ui` (Mira preset), `@ui-sdk/react`, Recharts (lazy-loaded) |
 | **Database & ORM** | Turso / libSQL (SQLite locally), Drizzle ORM |
 | **Authentication** | Better Auth (Google OAuth in production; Email/Password + Google OAuth in local dev) |
 | **Durable Workflows** | Inngest v4 (reminders, outbox reconciliation, habit nudges, review digests, async emails) |
@@ -46,13 +50,16 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 flowchart LR
   Browser["Browser / PWA\n(Warm Paper · Carbon Ink)"] --> Edge["Next.js 16 Edge & Proxy\nCSP · cacheComponents ('use cache') · private, no-store on /app, /api, /invite & ?token="]
   Edge --> Core["Server Actions · RSC · API\nZod -> requireSession -> Pure Domain & Services"]
-  Core --> Turso[("Turso / libSQL (41 Tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
+  Core --> Turso[("Turso / libSQL (51 tables)\nACID · Direct-Turso RBAC, Admin, Ops & Circle Scope\nCascading FKs · Versions · Runs · Social/Invites · Flags · Day Ledger & Views · Month Locks · Outbox")]
+  Browser -->|Session-scoped JWT| Agent["Bun / Elysia agent API"]
+  Agent --> Turso
+  Agent --> Models["Configured model providers"]
   Core --> Redis[("Upstash / Local Redis\nRateLimiter")]
   Core -->|"Post-commit deterministic events"| Inngest["Inngest v4 (17 Functions)\nReminders · Nudges · Review Digests · Ops Staleness & Invites\nconcurrency: 5 (env-configurable) · LIMIT 200"]
   Inngest --> Channels["In-App · Web Push · Resend"]
 ```
 
-For full visual flowcharts, the 41-table ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+For full visual flowcharts, the workspace and assistant ER model, Operations Blueprints, Collaboration RBAC & Public Explore caching, env-synced admin role enforcement, per-month habit rosters, saved views, `/app/day/[date]` Day Ledger & dynamic month locking, timeout-proof chunked imports, reminder state machine, Task ↔ Habit sync, Accountability Circle invite/policy flows, and production invariants, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
 
@@ -63,14 +70,14 @@ Folio boots locally with **zero external cloud accounts required**—local SQLit
 ### Prerequisites
 
 - **Node.js 22.16 or newer on 22.x, Node 24.x, or Node 26+**
-- **pnpm 10+** (`corepack enable`)
+- **Bun 1.4.5** for workspaces and Turborepo
 
 ### 1. Clone & Install
 
 ```bash
 git clone <your-repo-url> folio
 cd folio
-pnpm install
+bun install --frozen-lockfile
 ```
 
 ### 2. Configure Environment
@@ -97,28 +104,32 @@ INNGEST_DEV="1"
 *(Optional)* To test PWA Web Push notifications locally, generate a local VAPID keypair and add it to `.env.local`:
 
 ```bash
-pnpm dlx web-push generate-vapid-keys
+bunx web-push generate-vapid-keys
 ```
 
 ### 3. Apply Database Migrations
 
 ```bash
-pnpm db:migrate
+bun run db:migrate
 ```
 
-### 4. Start the App
+### 4. Optional assistant setup
+
+`apps/web` and `apps/agent-api` resolve the same root `file:local.db`. Set a local agent signing secret, an internal service secret, and a 32-byte hex vault key in `.env.local`. Set `ADMIN_EMAILS` to the verified email you use for the QA admin. Run `bun run db:seed-ai` for the provider registry and `bun run db:seed-ai-env` to import any configured provider keys into encrypted credential slots. An admin can also run those operations under **AI Control Plane**. The workspace is usable without provider keys.
+
+### 5. Start the App
 
 ```bash
-# Terminal 1 — Next.js development server
-pnpm dev
+# Terminal 1 — Next.js web app and Bun agent API
+bun run dev
 
 # Terminal 2 (optional) — Local Inngest Dev Server for reminders, nudges & review digests
-pnpm dlx inngest-cli@latest dev
+bunx inngest-cli@latest dev
 ```
 
 Open `http://localhost:3000` (health check: `http://localhost:3000/api/health`, local Inngest dashboard: `http://localhost:8288`).
 
-Stopping `bun start` with Ctrl+C can report exit code 130. When switching to `bun dev`, the first request includes development compilation. An expired workspace session redirects to sign-in and preserves the requested page. A connect timeout to `oauth2.googleapis.com:443` during sign-in means the server could not reach Google's token endpoint. Check DNS, outbound HTTPS and any required proxy from the machine running Next.js, then start a fresh sign-in.
+Stopping the production web server with Ctrl+C can report exit code 130. When switching to `bun dev`, the first request includes development compilation. An expired workspace session redirects to sign-in and preserves the requested page. A connect timeout to `oauth2.googleapis.com:443` during sign-in means the server could not reach Google's token endpoint. Check DNS, outbound HTTPS and any required proxy from the machine running Next.js, then start a fresh sign-in.
 
 ---
 
@@ -145,6 +156,12 @@ All variables are documented in [`.env.example`](.env.example).
 | `REDIS_URL` | Local Dev | Optional local Redis (e.g. `redis://127.0.0.1:6379`); falls back to memory |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Production | Serverless Upstash Redis for rate limiting |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push | The key pair identifies the app to push services. The subject is the operator’s monitored `mailto:` address or public HTTPS contact URL. |
+| `NEXT_PUBLIC_AGENT_API_URL` / `AGENT_API_INTERNAL_URL` | Assistant | Browser and server URLs for the agent API. The public URL is consumed by the production CSP at build time. |
+| `AGENT_JWT_SECRET` or `AGENT_JWT_PRIVATE_KEY` / `AGENT_JWT_PUBLIC_KEY` | Assistant | Sign and verify scoped agent JWTs. Use the same development secret, or give the web app the Ed25519 private key and the agent API its public key. |
+| `AGENT_INTERNAL_SECRET` / `AI_SECRETS_ENCRYPTION_KEY` | Assistant | Authenticate server-to-server requests and encrypt provider credentials. Configure matching values on the web app and agent API. |
+| `WEB_APP_ORIGIN` / `AGENT_API_PORT` | Agent API | Allowed web origin and runtime listener port. |
+| `SEARXNG_BASE_URL`, `EMBEDDING_CACHE_DIR`, `AGENT_WARMUP_EMBEDDINGS` | Agent API | Optional private research endpoint and local embedding runtime settings. |
+| `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Optional server env | Import provider credentials into the encrypted registry. |
 
 ---
 
@@ -153,20 +170,22 @@ Local backups use the SQLite online backup API. Node 22 prints an experimental A
 ## Scripts & Testing
 
 ```bash
-pnpm dev          # Start Next.js dev server (Turbopack)
-pnpm build        # Create optimized production build
-pnpm start        # Serve production build
-pnpm typecheck    # Generate current Next.js route types, then run tsc --noEmit
-pnpm lint         # Run ESLint
-pnpm test         # Run the unit and integration suites with disposable SQLite databases
-pnpm db:generate  # Generate Drizzle SQL migrations after schema changes
-pnpm db:migrate   # Apply Drizzle migrations to TURSO_DATABASE_URL
-pnpm db:backup    # Take a consistent online SQLite snapshot under .backups/
-pnpm db:restore <backup-file>  # Restore after stopping application writes
-pnpm db:studio    # Launch Drizzle Studio
+bun run dev          # Start the web and agent API development tasks
+bun run build        # Create optimized production build
+bun run --cwd apps/web start  # Serve the production web build
+bun run typecheck    # Check all workspaces, including generated Next.js route types
+bun run lint         # Run ESLint
+bun run test         # Run the unit and integration suites with disposable SQLite databases
+bun run db:generate  # Generate Drizzle SQL migrations after schema changes
+bun run db:migrate   # Apply Drizzle migrations to TURSO_DATABASE_URL
+bun run db:seed-ai    # Seed the provider and model registry
+bun run db:seed-ai-env # Import configured provider keys into encrypted vault slots
+bun run db:backup    # Take a consistent online SQLite snapshot under .backups/
+bun run db:restore <backup-file>  # Restore after stopping application writes
+bun run db:studio    # Launch Drizzle Studio
 ```
 
-`pnpm test` executes completely offline against isolated temporary SQLite databases and verifies schema FK/XOR/partial-unique constraints, ACID rollbacks, cross-tenant IDOR protection, env-driven `ADMIN_EMAILS` promotion/demotion/audit-logging/self-suspension guardrails, revoked-access delivery blocking, concurrent double-accept/double-delivery races, outbox recovery, `404`/`410` push pruning, sliding-window HTTP `429` rate limiting, real-calendar habit analytics, bidirectional Task ↔ Habit sync, dynamic global/per-monitor comment windows, zero-leak selective-scope projections, anti-enumeration dual monitor invites, fractional rebalancing, and safe account offboarding.
+`bun run test` executes completely offline against isolated temporary SQLite databases and verifies schema FK/XOR/partial-unique constraints, ACID rollbacks, cross-tenant IDOR protection, env-driven `ADMIN_EMAILS` promotion/demotion/audit-logging/self-suspension guardrails, revoked-access delivery blocking, concurrent double-accept/double-delivery races, outbox recovery, `404`/`410` push pruning, sliding-window HTTP `429` rate limiting, real-calendar habit analytics, bidirectional Task ↔ Habit sync, dynamic global/per-monitor comment windows, zero-leak selective-scope projections, anti-enumeration dual monitor invites, fractional rebalancing, and safe account offboarding.
 
 ---
 
@@ -174,15 +193,15 @@ pnpm db:studio    # Launch Drizzle Studio
 
 Folio uses **one focused branch and one PR per feature**. Never push directly to `main`.
 
-1. **Start current:** `git switch main && git pull --ff-only && corepack pnpm install`.
+1. **Start current:** `git switch main && git pull --ff-only && bun install --frozen-lockfile`.
 2. **Branch per feature:** `git switch -c feat/<short-name>` (or `fix/`, `docs/`). Keep unrelated work out of the branch so review and rollback stay easy.
 3. **Commit small and meaningful:** use conventional prefixes such as `feat(habits):`, `fix(reminders):`, `docs:`. Include generated Drizzle migrations/snapshots with the schema change that produced them, and never commit `.env.local` or local SQLite files.
 4. **Verify before pushing:**
    ```bash
-   corepack pnpm typecheck
-   corepack pnpm lint --max-warnings=0
-   corepack pnpm test
-   corepack pnpm build
+   bun run typecheck
+   bun run lint
+   bun run test
+   bun run build
    ```
 5. **Rebase, don't merge:** `git fetch origin && git rebase origin/<base-branch>`. If this is a stacked PR, base it on the previous feature branch and keep each PR's diff limited to its own feature.
 6. **Push your own branch:** `git push -u origin <branch>`. After a rebase, use `git push --force-with-lease origin <branch>` only on your own branch—never on `main` or a collaborator's branch.
@@ -195,28 +214,12 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
 ## Project Layout
 
 ```text
-├── docs/ARCHITECTURE.md      # Unified visual system architecture & production invariants
-├── drizzle/                  # Versioned Drizzle SQL migrations & snapshots
-├── public/                   # PWA icons, light/dark iOS startup PNGs, and Service Worker (sw.js)
-└── src/
-    ├── instrumentation.ts    # Next.js 16 Node boot hook (automatic ADMIN_EMAILS role reconciliation)
-    ├── proxy.ts              # Next.js 16 edge boundary & cache isolation
-    ├── actions/              # Validated Server Actions (Zod -> Auth/Admin -> Service)
-    ├── app/                  # App Router pages (/, /explore, /ops/[slug], /u/[handle], /login, /offline, /app/*, /invite/*, /api/*)
-    ├── components/           # Warm Paper / Carbon Ink Mira UI primitives, Operations/Explore/Runner, Admin Portal & views
-    ├── hooks/                # TanStack Query workspace & admin hooks, prefetchers & targeted invalidation
-    ├── stores/               # Zustand v5 client-only UI store (non-PII preferences)
-    ├── lib/                  # Pure helpers (query keys/client, site SEO config, chrono NLP, sign-out)
-    └── server/
-        ├── auth.ts           # Better Auth config, anti-mass-assignment fields & unverified-link policy
-        ├── admin-policy.ts   # Fail-closed ADMIN_EMAILS parser & fingerprint helpers
-        ├── db/               # 41 Drizzle tables (incl. operations*, operations-social*, admin_audit_logs, habit_month_*, habit_extensions*)
-        ├── domain/           # Pure zero-I/O engines (operations interpolator/scanner/DTOs/handles, habit analytics, month locks)
-        ├── dal/              # Tenant-scoped repos, direct-Turso RBAC/operation-auth, 'use cache' public readers, HabitMonitorReadDal
-        ├── services/         # 17 ACID domain services + Vitest integration & security suites
-        ├── providers/        # EventBus, NotificationChannels, Redis, Auth Email
-        ├── inngest/          # 17 durable workflows & bounded LIMIT 200 crons
-        └── http/             # Rate-limited HTTP route handlers
+apps/web/          Next.js workspace, auth, Server Actions, Inngest, and ui-sdk
+apps/agent-api/    Elysia chat runtime, routing, research, proposals, and indexing
+packages/core/    Shared authorized repositories, workspace services, and domain rules
+packages/contracts/ Shared chat, tool, action and proposal contracts
+packages/db/      Drizzle schema, connection setup, and migrations 0000–0016
+infra/vps/        Agent runtime, Caddy, and internal SearXNG deployment
 ```
 
 ---
@@ -231,13 +234,14 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
 
    TURSO_DATABASE_URL="libsql://folio-prod-<org>.turso.io" \
    TURSO_AUTH_TOKEN="<token>" \
-   pnpm db:migrate
+   bun run db:migrate
    ```
 2. **Google OAuth (required for production sign-in):** Create a Web OAuth 2.0 Client in Google Cloud Console with callback `https://<your-domain>/api/auth/callback/google`.
-3. **Web Push VAPID Keys:** Run `pnpm dlx web-push generate-vapid-keys` and configure `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT="mailto:notifications@<your-domain>"`.
+3. **Web Push VAPID Keys:** Run `bunx web-push generate-vapid-keys` and configure `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT="mailto:notifications@<your-domain>"`.
 4. Configure the sending identity and key using the Resend setup below.
 5. **Upstash Redis:** Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` for distributed rate limiting.
 6. **Deploy on Vercel & Sync Inngest Cloud:**
+   - Set the Vercel Root Directory to `apps/web` and allow workspace files outside it. For the agent VPS and shared settings, follow the [VPS guide](infra/vps/README.md).
    - Import the repository into Vercel, add all production environment variables (omit `INNGEST_DEV`, set `BETTER_AUTH_URL="https://<your-domain>"`), and deploy.
    - The repository sets Vercel Functions to Mumbai (`bom1`) for the reported `aws-ap-south-1` primary. Confirm the primary location with `turso db show <db-name>` and verify the serving function region after deployment.
    - Connect the Inngest Vercel integration (or sync `https://<your-domain>/api/inngest` with `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`).
@@ -254,7 +258,7 @@ Folio uses **one focused branch and one PR per feature**. Never push directly to
 
 ### Send from folio@example.com with Resend
 
-Apply pending migrations through `0015_test_email_quota` to the intended database before running the updated app and workers.
+Apply pending migrations through `0016_ai_agent_phase_1` to the intended database before starting the updated apps and workers.
 
 1. In Resend → Domains, add **`example.com`**. In the DNS zone for `example.com`, publish the exact sending records shown for that subdomain, including DKIM and the return-path SPF and MX records. A DNS provider that automatically appends `example.com` expects relative record names. Leave existing mailbox MX records in place. Wait for Resend to show **Verified**. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
 2. Create a Resend API key with **Sending access** scoped to `example.com`. Set the two server-side values below in the environment that runs Folio and its notification workers. Restart locally or redeploy the relevant Vercel environment. In the Vercel dashboard, enter the sender value without surrounding quotes. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)

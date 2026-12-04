@@ -1,6 +1,5 @@
-import "@repo/db/bootstrap-env";
 import { and, eq } from "drizzle-orm";
-import { db, dbConnection, type AppDatabase } from "@repo/db";
+import type { AppDatabase } from "@repo/db";
 import {
   seedAiDefaults,
   type SeedAiDefaultsSummary,
@@ -71,7 +70,7 @@ export interface SeedAiCredentialsFromEnvSummary {
 }
 
 export interface SeedAiCredentialsFromEnvOptions {
-  readonly database?: AppDatabase;
+  readonly database: AppDatabase;
   readonly env?: Record<string, string | undefined>;
   readonly encryptionKey?: string;
   /**
@@ -92,9 +91,9 @@ export interface SeedAiCredentialsFromEnvOptions {
  * - Never overwrites or disables operator-managed credentials with other labels.
  */
 export async function seedAiCredentialsFromEnv(
-  options: SeedAiCredentialsFromEnvOptions = {}
+  options: SeedAiCredentialsFromEnvOptions
 ): Promise<SeedAiCredentialsFromEnvSummary> {
-  const database = options.database ?? db;
+  const database = options.database;
   const env = options.env ?? process.env;
   const syncBootstrapSlot = options.syncBootstrapSlot ?? true;
 
@@ -221,30 +220,4 @@ export async function seedAiCredentialsFromEnv(
     updatedCount,
     unchangedCount,
   };
-}
-
-const isDirectEntry =
-  typeof process !== "undefined" &&
-  process.argv[1] !== undefined &&
-  process.argv[1].endsWith("ai-env-seeder.ts");
-
-if (isDirectEntry) {
-  dbConnection.pragmasReady
-    .then(() => seedAiCredentialsFromEnv({ database: db }))
-    .then((summary) => {
-      // Output contains ONLY sanitized metadata and last-4 digits; never plaintext keys.
-      console.log(
-        "Seeded encrypted AI credentials from env:",
-        JSON.stringify(summary)
-      );
-      dbConnection.client.close();
-    })
-    .catch((error: unknown) => {
-      console.error(
-        "Failed to seed encrypted AI credentials from env:",
-        error instanceof Error ? error.message : "Unknown error"
-      );
-      dbConnection.client.close();
-      process.exit(1);
-    });
 }
