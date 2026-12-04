@@ -272,7 +272,7 @@ export function HabitSettingsSheet({
           </SheetDescription>
         </SheetHeader>
 
-        <div className="space-y-5 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
           {/* Calendar Week Alignment */}
           <div className="space-y-2">
             <span className="text-xs font-medium text-foreground">

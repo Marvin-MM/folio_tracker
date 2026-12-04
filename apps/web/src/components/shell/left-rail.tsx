@@ -377,7 +377,7 @@ export function LeftRail({
         {/* Primary Smart Views & Projects */}
         <nav
           aria-label="Workspace views"
-          className="flex-1 overflow-y-auto px-2 py-2.5"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2.5"
         >
           <div className="space-y-0.5">
             {smartViews.map((item) => {

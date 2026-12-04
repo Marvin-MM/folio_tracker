@@ -153,7 +153,7 @@ export function CreateHabitDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="border-border bg-card sm:max-w-[460px]">
+      <DialogContent mobileFullScreen className="max-h-[92dvh] overflow-y-auto border-border bg-card sm:max-w-[460px]">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">New habit</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">

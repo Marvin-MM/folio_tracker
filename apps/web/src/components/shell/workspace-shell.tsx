@@ -100,6 +100,10 @@ export function WorkspaceShell({
   const [assistantMounted, setAssistantMounted] = useState(false);
   const [railHydrated, setRailHydrated] = useState(false);
 
+  useEffect(() => useWorkspaceUIStore.subscribe((state) => {
+    if (state.assistantDrawerOpen) setAssistantMounted(true);
+  }), []);
+
   // Align client Zustand rail state with SSR cookie without triggering 220px -> 52px CLS
   useEffect(() => {
     const syncHydrated = () => {
@@ -127,6 +131,8 @@ export function WorkspaceShell({
   // SPA lifecycle (e.g. session expiry + soft re-login), immediately purge
   // ephemeral UI state, RAM secrets, and any cached queries belonging to another user.
   const activeUserIdRef = useRef<string>(user.id);
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const mobileAssistantTriggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (activeUserIdRef.current !== user.id) {
       activeUserIdRef.current = user.id;
@@ -263,11 +269,12 @@ export function WorkspaceShell({
           Skip to main content
         </a>
 
-        <div className="flex h-screen w-full flex-col overflow-hidden bg-background text-foreground md:flex-row">
+        <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground md:flex-row">
           {/* Mobile header with Sheet drawer trigger, Quick Capture & Bell */}
-          <header className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-sidebar px-2.5 md:hidden">
+          <header className="flex h-[calc(2.75rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-border bg-sidebar px-2.5 pt-[env(safe-area-inset-top)] md:hidden">
             <div className="flex items-center gap-2">
               <Button
+                ref={mobileMenuTriggerRef}
                 type="button"
                 variant="ghost"
                 size="icon"
@@ -284,6 +291,7 @@ export function WorkspaceShell({
             </div>
             <div className="flex items-center gap-1">
               <Button
+                ref={mobileAssistantTriggerRef}
                 type="button"
                 variant={assistantDrawerOpen ? "secondary" : "ghost"}
                 size="icon"
@@ -320,6 +328,12 @@ export function WorkspaceShell({
             <SheetContent
               side="left"
               className="w-[240px] border-r border-sidebar-border bg-sidebar p-0"
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                const { assistantDrawerOpen, quickCaptureOpen } = useWorkspaceUIStore.getState();
+                if (assistantDrawerOpen || quickCaptureOpen) return;
+                mobileMenuTriggerRef.current?.focus({ preventScroll: true });
+              }}
             >
               <SheetTitle className="sr-only">{APP_NAME} navigation</SheetTitle>
               <SheetDescription className="sr-only">
@@ -366,9 +380,8 @@ export function WorkspaceShell({
           {/* Zone 2: Main Canvas */}
           <main
             id="main-content"
-            data-agent-stage-root
             tabIndex={-1}
-            className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-background outline-none"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background outline-none max-md:pb-[env(safe-area-inset-bottom)]"
           >
             {!isOnline ? (
               <div
@@ -391,8 +404,10 @@ export function WorkspaceShell({
           {/* Collapsible Mira Paper & Ink AI Assistant Drawer (⌘J) */}
           {assistantMounted || assistantDrawerOpen ? (
             <AssistantDrawer
+              key={user.id}
               open={assistantDrawerOpen}
               onClose={() => setAssistantDrawerOpen(false)}
+              onMobileCloseAutoFocus={() => mobileAssistantTriggerRef.current?.focus({ preventScroll: true })}
               userId={user.id}
               timezone={liveTimezone}
             />

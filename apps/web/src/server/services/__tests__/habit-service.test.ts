@@ -136,6 +136,7 @@ describe("HabitService ACID sync, tenant isolation, bulk import, and habit nudge
       users: userRepo,
       reminderService: remSvc,
       eventBus: bus,
+      now: () => FIXED_NOW,
     });
   });
 
@@ -371,6 +372,7 @@ describe("HabitService ACID sync, tenant isolation, bulk import, and habit nudge
       habits: failingHabitRepo,
       users: userRepo,
       eventBus: new InMemoryEventBus(),
+      now: () => FIXED_NOW,
     });
 
     await expect(

@@ -1,5 +1,7 @@
 "use server";
 
+import { refreshAgentIndex } from "@/server/services/agent-runtime-client";
+
 import { z } from "zod";
 import {
   actionErr,
@@ -98,6 +100,7 @@ const rollbackVersionSchema = z.object({
 });
 
 const updateVisibilitySchema = z.object({
+  expectedEditVersion: z.number().int().positive(),
   operationId: z.string().trim().min(1),
   visibility: operationVisibilitySchema,
   allowForking: z.boolean().optional(),
@@ -335,6 +338,7 @@ export async function createOperationAction(
     }
 
     const result = await operationService.createOperation(user.id, parsed.data);
+    refreshAgentIndex(user.id, "operation", result.operation.id);
     if (result.operation.visibility === "public") {
       invalidatePublicOperationCacheIfNeeded({
         slug: result.operation.slug,
@@ -368,6 +372,7 @@ export async function publishOperationVersionAction(
       operationId,
       payload
     );
+    refreshAgentIndex(user.id, "operation", result.operation.id);
     if (result.affectsPublicCache || result.operation.visibility === "public") {
       invalidatePublicOperationCacheIfNeeded({
         slug: result.operation.slug,
@@ -397,6 +402,7 @@ export async function updateOperationVisibilityAction(
       parsed.data.operationId,
       {
         visibility: parsed.data.visibility,
+        expectedEditVersion: parsed.data.expectedEditVersion,
         allowForking: parsed.data.allowForking,
         acknowledgeWarnings: parsed.data.acknowledgeWarnings,
       }
@@ -478,6 +484,7 @@ export async function forkOperationAction(
       parsed.data.operationId,
       parsed.data.unlistedToken
     );
+    refreshAgentIndex(user.id, "operation", result.forked.id);
     invalidatePublicOperationCacheIfNeeded({
       slug: result.sourceSlug,
       ownerHandle: result.sourceOwnerHandle,
@@ -516,6 +523,7 @@ export async function rollbackOperationVersionAction(
         acknowledgeWarnings: parsed.data.acknowledgeWarnings,
       }
     );
+    refreshAgentIndex(user.id, "operation", result.operation.id);
     if (result.operation.visibility === "public") {
       invalidatePublicOperationCacheIfNeeded({
         slug: result.operation.slug,
@@ -571,6 +579,7 @@ export async function deleteOperationAction(
         user.id,
         parsed.data.operationId
       );
+    refreshAgentIndex(user.id, "operation", parsed.data.operationId, "delete");
     if (wasPublic) {
       invalidatePublicOperationCacheIfNeeded({
         slug,
@@ -634,6 +643,7 @@ export async function scheduleOperationRunTaskAction(
         timezone: parsed.data.timezone ?? user.timezone ?? "UTC",
       }
     );
+    refreshAgentIndex(user.id, "task", result.task.id);
 
     return actionOk(result);
   } catch (error) {
@@ -836,6 +846,7 @@ export async function createBlockedStepTaskAction(
         markStepBlocked: parsed.data.markStepBlocked,
       }
     );
+    refreshAgentIndex(user.id, "task", result.task.id);
     return actionOk(result);
   } catch (error) {
     return mapErrorToActionResult(error);

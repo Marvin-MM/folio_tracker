@@ -65,6 +65,7 @@ interface OperationShareModalProps {
   userId: string;
   operationId: string;
   operationSlug: string;
+  editVersion: number;
   initialVisibility: OperationVisibility;
   initialAllowForking: boolean;
   initialShareWithProject: boolean;
@@ -80,6 +81,7 @@ export function OperationShareModal({
   userId,
   operationId,
   operationSlug,
+  editVersion,
   initialVisibility,
   initialAllowForking,
   initialShareWithProject,
@@ -111,16 +113,24 @@ export function OperationShareModal({
   );
 
   // Secret Scanner gate state when flipping to Unlisted or Public
-  const [pendingTargetVisibility, setPendingTargetVisibility] =
-    useState<OperationVisibility | null>(null);
+  const [pendingPublication, setPendingPublication] = useState<{
+    visibility: OperationVisibility;
+    editVersion: number;
+  } | null>(null);
   const [secretBlockers, setSecretBlockers] = useState<SecretScanFinding[]>([]);
   const [secretWarnings, setSecretWarnings] = useState<SecretScanFinding[]>([]);
   const [ackWarningsChecked, setAckWarningsChecked] = useState(false);
+  const [savedVisibility, setSavedVisibility] = useState<{
+    id: string; editVersion: number; visibility: OperationVisibility; allowForking: boolean; shareWithProject: boolean;
+  } | null>(null);
 
-  const visibility = dashboard?.visibility ?? initialVisibility;
-  const allowForking = dashboard?.allowForking ?? initialAllowForking;
-  const shareWithProject =
-    dashboard?.shareWithProject ?? initialShareWithProject;
+  const currentDashboard = dashboard && dashboard.editVersion >= editVersion ? dashboard : null;
+  const currentVersion = Math.max(editVersion, currentDashboard?.editVersion ?? 0);
+  const local = savedVisibility?.id === operationId && savedVisibility.editVersion > currentVersion ? savedVisibility : null;
+  const visibility = local?.visibility ?? currentDashboard?.visibility ?? initialVisibility;
+  const allowForking = local?.allowForking ?? currentDashboard?.allowForking ?? initialAllowForking;
+  const visibilityVersion = local?.editVersion ?? currentVersion;
+  const shareWithProject = local?.shareWithProject ?? currentDashboard?.shareWithProject ?? initialShareWithProject;
   const slug = dashboard?.operationSlug ?? operationSlug;
 
   const publicUrl = `${origin}/ops/${slug}`;
@@ -141,26 +151,32 @@ export function OperationShareModal({
 
   const applyVisibility = (
     nextVisibility: OperationVisibility,
-    options: { allowForking?: boolean; acknowledgeWarnings?: boolean } = {}
+    options: { expectedEditVersion?: number; allowForking?: boolean; acknowledgeWarnings?: boolean } = {}
   ) => {
+    if (isPending) return;
+    const expectedEditVersion = options.expectedEditVersion ?? visibilityVersion;
     setSecretBlockers([]);
     setSecretWarnings([]);
-    setPendingTargetVisibility(nextVisibility);
+    setPendingPublication(null);
 
     startTransition(async () => {
       const result = await updateOperationVisibilityAction({
         operationId,
+        expectedEditVersion,
         visibility: nextVisibility,
         allowForking: options.allowForking ?? allowForking,
         acknowledgeWarnings: options.acknowledgeWarnings,
       });
 
       if (!result.ok) {
-        if (result.error.code === "SECRET_SCAN_BLOCKED") {
+        if (result.error.code === "CONCURRENCY_CONFLICT") {
+          await invalidate(["operations"]);
+        } else if (result.error.code === "SECRET_SCAN_BLOCKED") {
           setSecretBlockers(result.error.secretFindings ?? []);
         } else if (
           result.error.code === "SECRET_SCAN_WARNINGS_REQUIRE_ACK"
         ) {
+          setPendingPublication({ visibility: nextVisibility, editVersion: expectedEditVersion });
           setSecretWarnings(result.error.secretWarnings ?? []);
           setAckWarningsChecked(false);
         }
@@ -168,7 +184,7 @@ export function OperationShareModal({
         return;
       }
 
-      setPendingTargetVisibility(null);
+      setSavedVisibility(result.data.operation);
       setAckWarningsChecked(false);
       if (result.data.mintedUnlistedToken) {
         setMintedUnlistedToken(result.data.mintedUnlistedToken);
@@ -182,29 +198,35 @@ export function OperationShareModal({
   };
 
   const handleToggleAllowForking = (next: boolean) => {
+    if (isPending) return;
     startTransition(async () => {
       const result = await updateOperationVisibilityAction({
         operationId,
+        expectedEditVersion: visibilityVersion,
         visibility,
         allowForking: next,
         acknowledgeWarnings: true,
       });
       if (!result.ok) {
+        if (result.error.code === "CONCURRENCY_CONFLICT") await invalidate(["operations"]);
         toast.error(result.error.message);
         return;
       }
+      setSavedVisibility(result.data.operation);
       await invalidate(["operations"]);
       toast.success(next ? "Forking enabled." : "Forking disabled.");
     });
   };
 
   const handleRotateUnlistedLink = () => {
+    if (isPending) return;
     startTransition(async () => {
       const result = await rotateUnlistedOperationLinkAction({ operationId });
       if (!result.ok) {
         toast.error(result.error.message);
         return;
       }
+      setSavedVisibility(result.data.operation);
       setMintedUnlistedToken(result.data.mintedUnlistedToken);
       await invalidate(["operations"]);
       toast.success("New unlisted link generated. Previous links revoked.");
@@ -212,7 +234,7 @@ export function OperationShareModal({
   };
 
   const handleToggleProjectSharing = (next: boolean) => {
-    if (!dashboard?.linkedProject) return;
+    if (isPending || !dashboard?.linkedProject) return;
     startTransition(async () => {
       const result = await updateOperationProjectSharingAction({
         operationId,
@@ -223,6 +245,7 @@ export function OperationShareModal({
         toast.error(result.error.message);
         return;
       }
+      setSavedVisibility(result.data);
       await invalidate(["operations"]);
       toast.success(
         next
@@ -318,14 +341,14 @@ export function OperationShareModal({
   const handleDialogOpenChange = (nextOpen: boolean) => {
     setSecretBlockers([]);
     setSecretWarnings([]);
-    setPendingTargetVisibility(null);
+    setPendingPublication(null);
     setAckWarningsChecked(false);
     onOpenChange(nextOpen);
   };
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent mobileFullScreen className="max-h-[88dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">
             Share &amp; Access Control
@@ -447,7 +470,7 @@ export function OperationShareModal({
             ) : null}
 
             {/* Secret Scanner Soft Warning Acknowledgement */}
-            {secretWarnings.length > 0 && pendingTargetVisibility ? (
+            {secretWarnings.length > 0 && pendingPublication ? (
               <div
                 role="alert"
                 data-testid="share-secret-warnings"
@@ -487,15 +510,16 @@ export function OperationShareModal({
                   type="button"
                   size="sm"
                   disabled={!ackWarningsChecked || isPending}
-                  data-agent-confirm={`Publish this operation as ${pendingTargetVisibility}?`}
+                  data-agent-confirm={`Publish this operation as ${pendingPublication.visibility}?`}
                   onClick={() =>
-                    applyVisibility(pendingTargetVisibility, {
+                    applyVisibility(pendingPublication.visibility, {
+                      expectedEditVersion: pendingPublication.editVersion,
                       acknowledgeWarnings: true,
                     })
                   }
                   className="h-8 text-xs"
                 >
-                  Confirm &amp; Publish as {pendingTargetVisibility}
+                  Confirm &amp; Publish as {pendingPublication.visibility}
                 </Button>
               </div>
             ) : null}

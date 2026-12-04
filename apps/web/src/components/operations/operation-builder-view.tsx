@@ -37,7 +37,6 @@ import {
 } from "@/actions/operations";
 import { useRegisterPageMetadata } from "@/components/agent/page-context-provider";
 import {
-  AgentButton,
   AgentInput,
   AgentSelect,
 } from "@/components/ui-agent";
@@ -105,6 +104,7 @@ interface OperationBuilderViewProps {
   initialDomain?: OperationDomain;
   detail?: OperationDetailPayload;
   linkOptions: OperationLinkOptions;
+  onReloadLatest?: () => Promise<boolean>;
 }
 
 interface EditableStep extends OperationStep {
@@ -166,6 +166,7 @@ export function OperationBuilderView({
   initialDomain = "general",
   detail,
   linkOptions,
+  onReloadLatest,
 }: OperationBuilderViewProps) {
   const router = useRouter();
   const invalidate = useInvalidateWorkspace();
@@ -226,6 +227,7 @@ export function OperationBuilderView({
   const [changeSummary, setChangeSummary] = useState("");
   const [editVersion, setEditVersion] = useState(existingOp?.editVersion ?? 1);
   const [concurrencyConflict, setConcurrencyConflict] = useState(false);
+  const hasNewerVersion = (existingOp?.editVersion ?? editVersion) > editVersion;
   const [serverSecretState, setServerSecretState] = useState<{
     fingerprint: string;
     findings: SecretScanFinding[];
@@ -454,6 +456,7 @@ export function OperationBuilderView({
   };
 
   const handleSubmit = () => {
+    if (hasNewerVersion || concurrencyConflict) return;
     if (!title.trim()) {
       toast.error("Enter a title for this operation.");
       return;
@@ -553,7 +556,7 @@ export function OperationBuilderView({
   };
 
   const handleRollback = (targetVersionNumber: number) => {
-    if (!existingOp) return;
+    if (!existingOp || hasNewerVersion || concurrencyConflict || isPending) return;
     startTransition(async () => {
       const result = await rollbackOperationVersionAction({
         operationId: existingOp.id,
@@ -567,6 +570,7 @@ export function OperationBuilderView({
         toast.error(result.error.message);
         return;
       }
+      setEditVersion(result.data.operation.editVersion);
       setHistoryOpen(false);
       await invalidate(["operations"]);
       toast.success(
@@ -617,15 +621,11 @@ export function OperationBuilderView({
             </Button>
           ) : null}
 
-          <AgentButton
+          <Button
             type="button"
-            variant="primary"
-            disabled={isPending}
-            confirmPrompt={
-              visibility === "public"
-                ? "Publish this operation publicly? Anyone with the link can view it."
-                : "Save changes to this operation?"
-            }
+            data-agent-hidden
+            data-agent-confirm="Save changes to this operation?"
+            disabled={isPending || hasNewerVersion || concurrencyConflict}
             onClick={handleSubmit}
             className="h-9 gap-1.5 px-3 text-xs md:h-8"
           >
@@ -637,7 +637,7 @@ export function OperationBuilderView({
             {mode === "create"
               ? "Save & Create Operation"
               : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
-          </AgentButton>
+          </Button>
         </div>
       </div>
 
@@ -659,7 +659,7 @@ export function OperationBuilderView({
       ) : null}
 
       {/* Optimistic Lock Conflict Banner */}
-      {concurrencyConflict ? (
+      {hasNewerVersion || concurrencyConflict ? (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-overdue/50 bg-overdue/10 px-4 py-3 text-xs text-overdue"
@@ -669,8 +669,8 @@ export function OperationBuilderView({
             <div>
               <p className="font-semibold">Version conflict detected</p>
               <p className="mt-0.5 text-foreground/85">
-                This blueprint was updated in another tab or session. Reload the
-                latest version to avoid overwriting recent changes.
+                This operation has a newer saved version. Reload the latest version before publishing.
+                Reloading clears any unsaved changes in this form.
               </p>
             </div>
           </div>
@@ -678,7 +678,10 @@ export function OperationBuilderView({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => window.location.reload()}
+            disabled={isPending}
+            onClick={() => startTransition(async () => {
+              if (!await onReloadLatest?.()) toast.error("Could not load the latest version.");
+            })}
             className="h-8 gap-1.5 border-overdue/40 text-xs"
           >
             <RefreshCw className="size-3.5" />
@@ -1773,15 +1776,11 @@ export function OperationBuilderView({
           />
         </div>
 
-        <AgentButton
+        <Button
           type="button"
-          variant="primary"
-          disabled={isPending}
-          confirmPrompt={
-            visibility === "public"
-              ? "Publish this operation publicly? Anyone with the link can view it."
-              : "Save changes to this operation?"
-          }
+          data-agent-hidden
+          data-agent-confirm="Save changes to this operation?"
+          disabled={isPending || hasNewerVersion || concurrencyConflict}
           onClick={handleSubmit}
           className="h-9 gap-1.5 px-4 text-xs md:h-8"
         >
@@ -1793,13 +1792,13 @@ export function OperationBuilderView({
           {mode === "create"
             ? "Save & Create Operation"
             : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
-        </AgentButton>
+        </Button>
       </section>
 
       {/* Version History Drawer in Edit Mode */}
       {mode === "edit" && detail ? (
         <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-          <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+          <SheetContent className="w-full sm:max-w-md">
             <SheetHeader>
               <SheetTitle className="text-sm">Version History</SheetTitle>
               <SheetDescription className="text-xs">
@@ -1809,7 +1808,7 @@ export function OperationBuilderView({
               </SheetDescription>
             </SheetHeader>
 
-            <div className="mt-4 space-y-3">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-6 pb-6">
               {detail.versions.map((ver) => {
                 const isCurrent =
                   ver.versionNumber === existingOp?.currentVersion;
@@ -1846,7 +1845,7 @@ export function OperationBuilderView({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={isPending}
+                        disabled={isPending || hasNewerVersion || concurrencyConflict}
                         onClick={() => handleRollback(ver.versionNumber)}
                         className="h-8 gap-1.5 text-xs md:h-7"
                       >

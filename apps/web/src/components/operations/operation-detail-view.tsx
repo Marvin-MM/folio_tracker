@@ -909,7 +909,7 @@ export function OperationDetailView({
 
       {/* Start Run Preflight Dialog */}
       <Dialog open={startDialogOpen} onOpenChange={setStartDialogOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent mobileFullScreen className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-sm">Start Guided Run</DialogTitle>
             <DialogDescription className="text-xs">
@@ -1208,7 +1208,7 @@ export function OperationDetailView({
 
       {/* Version History & Rollback Sheet */}
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+        <SheetContent className="w-full sm:max-w-md">
           <SheetHeader>
             <SheetTitle className="text-sm">Version History</SheetTitle>
             <SheetDescription className="text-xs">
@@ -1217,7 +1217,7 @@ export function OperationDetailView({
             </SheetDescription>
           </SheetHeader>
 
-          <div className="mt-4 space-y-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-6 pb-6">
             {versions.map((ver) => {
               const isCurrent = ver.versionNumber === operation.currentVersion;
               return (
@@ -1286,6 +1286,7 @@ export function OperationDetailView({
           userId={userId}
           operationId={operation.id}
           operationSlug={operation.slug}
+          editVersion={operation.editVersion}
           initialVisibility={operation.visibility}
           initialAllowForking={operation.allowForking}
           initialShareWithProject={operation.shareWithProject}

@@ -10,6 +10,7 @@ import {
   type FormEvent,
 } from "react";
 import { useRouter } from "next/navigation";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 import { formatInTimeZone } from "date-fns-tz";
 import {
   Activity,
@@ -44,7 +45,7 @@ import {
   toggleTaskStatusAction,
 } from "@/actions/tasks";
 import { ProjectShareDialog } from "@/components/projects/project-share-dialog";
-import { useDetailSheet } from "@/components/shell/detail-sheet-context";
+import { syncNoteQuickPin, syncTaskQuickAction, useDetailSheet } from "@/components/shell/detail-sheet-context";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -215,6 +216,8 @@ export function ProjectWorkspaceView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editName, setEditName] = useState(project.name);
   const [editDesc, setEditDesc] = useState(project.description ?? "");
+  const [editProjectVersion, setEditProjectVersion] = useState(project.updatedAt);
+  const [savedProject, setSavedProject] = useState<typeof project | null>(null);
 
   const [isPending, startTransition] = useTransition();
   const deepLinkRef = useRef<string | null>(null);
@@ -532,6 +535,7 @@ export function ProjectWorkspaceView({
         toast.error(res.error.message);
         return;
       }
+      syncTaskQuickAction(res.data.task, "status");
       await invalidate(
         entry.task.habitId
           ? ["projects", "tasks", "reminders", "habits", "sidebar"]
@@ -621,23 +625,28 @@ export function ProjectWorkspaceView({
         toast.error(res.error.message);
         return;
       }
+      syncNoteQuickPin(res.data);
       await invalidate(["projects", "notes"], { projectId: project.id });
     });
   };
 
   const handleSaveSettings = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!isOwner) return;
+    if (!isOwner || isPending) return;
     startTransition(async () => {
       const res = await updateProjectAction({
         projectId: project.id,
+        expectedUpdatedAt: editProjectVersion,
         name: editName,
         description: editDesc.trim() || null,
       });
       if (!res.ok) {
+        if (res.error.code === "CONCURRENCY_CONFLICT") await invalidate(["projects", "sidebar"], { projectId: project.id });
         toast.error(res.error.message);
         return;
       }
+      setSavedProject(res.data);
+      setEditProjectVersion(res.data.updatedAt);
       await invalidate(["projects", "sidebar"], { projectId: project.id });
       toast.success("Project settings saved.");
       setSettingsOpen(false);
@@ -714,7 +723,13 @@ export function ProjectWorkspaceView({
                   type="button"
                   size="icon"
                   variant="ghost"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => {
+                    const current = savedProject?.id === project.id && savedProject.updatedAt > project.updatedAt ? savedProject : project;
+                    setEditName(current.name);
+                    setEditDesc(current.description ?? "");
+                    setEditProjectVersion(current.updatedAt);
+                    setSettingsOpen(true);
+                  }}
                   aria-label="Project settings"
                   className="mira-icon-btn text-muted-foreground hover:text-foreground"
                 >
@@ -726,7 +741,13 @@ export function ProjectWorkspaceView({
         }
       />
 
-      <div className="mx-auto w-full max-w-4xl space-y-4 p-4 md:p-6">
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => {
+          if (value === "tasks" || value === "notes" || value === "activity") setActiveTab(value);
+        }}
+        className="mx-auto w-full max-w-4xl space-y-4 p-4 md:p-6"
+      >
         {/* Viewer Read-Only Notice */}
         {viewerRole === "viewer" ? (
           <div className="flex items-center gap-2 rounded-md border border-collab/35 bg-collab/10 px-3 py-2 text-xs text-foreground">
@@ -739,10 +760,8 @@ export function ProjectWorkspaceView({
           </div>
         ) : null}
 
-        {/* Project Tabs: Tasks | Notes | Activity */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-          <div
-            role="tablist"
+          <TabsList
             aria-label="Project sections"
             className="flex items-center gap-1"
           >
@@ -769,32 +788,21 @@ export function ProjectWorkspaceView({
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
-              const selected = activeTab === tab.key;
               return (
-                <button
+                <TabsTab
                   key={tab.key}
-                  id={`project-tab-${tab.key}`}
-                  role="tab"
-                  type="button"
-                  aria-selected={selected}
-                  aria-controls={`project-panel-${tab.key}`}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={cn(
-                    "mira-row inline-flex items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors",
-                    selected
-                      ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                  )}
+                  value={tab.key}
+                  className="mira-row inline-flex items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring data-selected:bg-accent data-selected:font-medium data-selected:text-foreground"
                 >
-                  <Icon className="size-3.5" />
+                  <Icon className="size-3.5" aria-hidden="true" />
                   <span>{tab.label}</span>
                   <span className="mono-tabular text-[10px] text-muted-foreground">
                     {tab.count}
                   </span>
-                </button>
+                </TabsTab>
               );
             })}
-          </div>
+          </TabsList>
 
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span
@@ -811,13 +819,7 @@ export function ProjectWorkspaceView({
         </div>
 
         {/* TAB 1: TASKS */}
-        {activeTab === "tasks" ? (
-          <div
-            id="project-panel-tasks"
-            role="tabpanel"
-            aria-labelledby="project-tab-tasks"
-            className="space-y-3"
-          >
+        <TabsPanel value="tasks" className="space-y-3">
             {/* Filters */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1">
@@ -1061,17 +1063,10 @@ export function ProjectWorkspaceView({
                 })}
               </div>
             )}
-          </div>
-        ) : null}
+        </TabsPanel>
 
         {/* TAB 2: NOTES */}
-        {activeTab === "notes" ? (
-          <div
-            id="project-panel-notes"
-            role="tabpanel"
-            aria-labelledby="project-tab-notes"
-            className="space-y-3"
-          >
+        <TabsPanel value="notes" className="space-y-3">
             <div className="grid items-start gap-2 sm:grid-cols-[1fr_220px]">
               {canMutate ? (
                 <form
@@ -1212,16 +1207,10 @@ export function ProjectWorkspaceView({
                 })}
               </div>
             )}
-          </div>
-        ) : null}
+        </TabsPanel>
 
         {/* TAB 3: CHRONOLOGICAL ACTIVITY TIMELINE */}
-        {activeTab === "activity" ? (
-          <div
-            id="project-panel-activity"
-            role="tabpanel"
-            aria-labelledby="project-tab-activity"
-          >
+        <TabsPanel value="activity">
             <ActivityTimeline
               items={filteredTimelineItems}
               timezone={timezone}
@@ -1233,9 +1222,8 @@ export function ProjectWorkspaceView({
               emptyDescription="Tasks, notes, invites, and membership changes appear here in chronological order."
               ariaLabel="Project activity timeline"
             />
-          </div>
-        ) : null}
-      </div>
+        </TabsPanel>
+      </Tabs>
 
       {/* Share / Invite Dialog (Owner Only) */}
       {isOwner ? (
@@ -1253,7 +1241,7 @@ export function ProjectWorkspaceView({
       {/* Project Settings Dialog (Owner Only) */}
       {isOwner ? (
         <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-          <DialogContent className="border-border bg-card sm:max-w-[420px]">
+          <DialogContent mobileFullScreen className="border-border bg-card sm:max-w-[420px]">
             <DialogHeader>
               <DialogTitle className="text-sm font-semibold">
                 Project settings

@@ -128,6 +128,8 @@ export function AiControlPlaneView({
               variant="outline"
               disabled={isPending}
               onClick={handleSeedDefaults}
+              aria-label="Seed Defaults"
+              title="Seed Defaults"
               className="mira-row gap-1 border-border bg-card px-2.5 text-xs"
             >
               <Sparkles className="size-3" aria-hidden="true" />
@@ -139,6 +141,8 @@ export function AiControlPlaneView({
               variant="outline"
               disabled={isPending || !vaultConfigured}
               onClick={handleImportEnvKeys}
+              aria-label="Import Env Keys"
+              title="Import Env Keys"
               className="mira-row gap-1 border-border bg-card px-2.5 text-xs"
             >
               <KeyRound className="size-3" aria-hidden="true" />
@@ -150,6 +154,8 @@ export function AiControlPlaneView({
               variant="outline"
               disabled={isPending}
               onClick={handleBustCache}
+              aria-label="Bust Cache"
+              title="Bust Cache"
               className="mira-row gap-1 border-border bg-card px-2.5 text-xs"
             >
               <Zap className="size-3" aria-hidden="true" />

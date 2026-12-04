@@ -22,7 +22,7 @@ function AppShellSkeleton() {
   return (
     <div
       aria-label="Loading workspace"
-      className="flex h-screen w-full flex-col overflow-hidden bg-background text-foreground md:flex-row"
+      className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground md:flex-row"
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-sidebar px-3 md:hidden">
         <Skeleton className="h-5 w-24" />

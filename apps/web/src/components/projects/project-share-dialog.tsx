@@ -166,7 +166,7 @@ export function ProjectShareDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto border-border bg-card sm:max-w-[500px]">
+      <DialogContent mobileFullScreen className="max-h-[85vh] overflow-y-auto border-border bg-card sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
             <Users className="size-4 text-collab" />

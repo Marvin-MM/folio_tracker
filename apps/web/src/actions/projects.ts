@@ -26,6 +26,7 @@ const createProjectSchema = z.object({
 });
 
 const updateProjectSchema = z.object({
+  expectedUpdatedAt: z.number().int().nonnegative(),
   projectId: z.string().min(1),
   name: z.string().trim().min(1, "Project name is required.").max(100).optional(),
   description: z.string().max(1000).nullable().optional(),

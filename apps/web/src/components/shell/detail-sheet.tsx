@@ -32,6 +32,7 @@ import { cancelReminderAction, snoozeReminderAction } from "@/actions/reminders"
 import { deleteTaskAction, updateTaskAction } from "@/actions/tasks";
 import { AddReminderPopover } from "@/components/capture/add-reminder-popover";
 import {
+  sameTaskFormFields,
   useDetailSheet,
   type DetailSheetItem,
 } from "@/components/shell/detail-sheet-context";
@@ -88,6 +89,19 @@ import {
 
 interface DetailSheetProps {
   timezone: string;
+}
+
+const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  todo: "To do",
+  in_progress: "In progress",
+  done: "Done",
+  archived: "Archived",
+};
+
+type SyncInspector<T> = (update: (current: T) => T, resetForm?: boolean) => void;
+
+function updateAttachedReminder(reminders: ReminderRecord[], updated: ReminderRecord) {
+  return reminders.map((reminder) => reminder.id === updated.id && reminder.version <= updated.version ? updated : reminder);
 }
 
 function formatUtcMs(ms: number | null | undefined, timezone: string): string {
@@ -262,13 +276,15 @@ function TaskInspectorForm({
   timezone: string;
   readOnly?: boolean;
   projectMembers?: ProjectMemberWithUser[];
-  onSync: (next: TaskWithReminders) => void;
+  onSync: SyncInspector<TaskWithReminders>;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(item.task.title);
   const invalidate = useInvalidateWorkspace();
   const [description, setDescription] = useState(item.task.description ?? "");
-  const [status, setStatus] = useState<TaskStatus>(item.task.status);
+  const [statusEdit, setStatus] = useState<{ value: TaskStatus; base: TaskStatus }>();
+  const status = statusEdit?.value ?? item.task.status;
+  const statusConflict = statusEdit && item.task.status !== statusEdit.base && item.task.status !== statusEdit.value;
   const [priority, setPriority] = useState<TaskPriority>(item.task.priority);
   const [assigneeId, setAssigneeId] = useState<string>(
     item.task.assigneeId ?? "unassigned"
@@ -279,20 +295,27 @@ function TaskInspectorForm({
   const [dueTime, setDueTime] = useState(
     toLocalTimeInput(item.task.dueAt, timezone)
   );
-  const [isPending, startTransition] = useTransition();
+  const [isMutating, startTransition] = useTransition();
+  const [isSaving, startSaving] = useTransition();
+  const isPending = isMutating || isSaving;
+  const isEditingDisabled = readOnly || isSaving;
 
   const handleSave = () => {
-    if (readOnly) return;
+    if (readOnly || isPending || statusConflict) return;
+    const statusPatch = statusEdit && status !== item.task.status ? status : undefined;
+    const cancellingReminders = statusPatch === "done" || statusPatch === "archived"
+      ? new Set(item.reminders.map(({ id }) => id)) : null;
     const dueAt = dueDate
       ? zonedWallClockToUtcMs(dueDate, dueTime || "09:00", timezone)
       : null;
 
-    startTransition(async () => {
+    startSaving(async () => {
       const result = await updateTaskAction({
         taskId: item.task.id,
+        expectedUpdatedAt: item.task.updatedAt,
         title,
         description: description.trim() || null,
-        status,
+        ...(statusPatch ? { status: statusPatch } : {}),
         priority,
         dueAt,
         ...(projectMembers
@@ -301,16 +324,18 @@ function TaskInspectorForm({
       });
 
       if (!result.ok) {
+        if (result.error.code === "CONCURRENCY_CONFLICT") await invalidate(["tasks", "projects", "reminders", "sidebar"]);
         toast.error(result.error.message);
         return;
       }
 
-      onSync({
-        ...item,
+      onSync((current) => result.data.updatedAt < current.task.updatedAt ? current : ({
+        ...current,
         task: result.data,
-        reminders:
-          status === "done" || status === "archived" ? [] : item.reminders,
-      });
+        reminders: cancellingReminders
+          ? current.reminders.filter(({ id, status }) => !cancellingReminders.has(id) || status === "sent" || status === "cancelled")
+          : current.reminders,
+      }), true);
       await invalidate(
         item.task.habitId
           ? ["tasks", "reminders", "projects", "habits", "sidebar"]
@@ -344,9 +369,12 @@ function TaskInspectorForm({
         toast.error(result.error.message);
         return;
       }
-      onSync({
-        ...item,
-        task: result.data.task,
+      onSync((current) => {
+        const task = result.data.task;
+        if (task.updatedAt < current.task.updatedAt) return current;
+        return { ...current, task: sameTaskFormFields(current.task, task) ? task : {
+          ...current.task, habitId: task.habitId, habitDateKey: task.habitDateKey,
+        } };
       });
       await invalidate(["tasks", "habits", "projects", "sidebar"]);
       toast.success(`"${result.data.habit.title}" is now tracked as a habit.`);
@@ -404,7 +432,7 @@ function TaskInspectorForm({
         <Input
           id="inspector-task-title"
           name="taskTitle"
-          disabled={readOnly}
+          disabled={isEditingDisabled}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           className="mira-row bg-background text-xs font-medium"
@@ -418,18 +446,17 @@ function TaskInspectorForm({
           </Label>
           <Select
             name="taskStatus"
-            disabled={readOnly}
+            disabled={isEditingDisabled}
             value={status}
-            onValueChange={(val) => setStatus(val as TaskStatus)}
+            onValueChange={(val) => setStatus(val === item.task.status ? undefined : { value: val as TaskStatus, base: item.task.status })}
           >
             <SelectTrigger id="inspector-task-status" className="mira-row bg-background text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="todo" className="text-xs">To do</SelectItem>
-              <SelectItem value="in_progress" className="text-xs">In progress</SelectItem>
-              <SelectItem value="done" className="text-xs">Done</SelectItem>
-              <SelectItem value="archived" className="text-xs">Archived</SelectItem>
+              {Object.entries(TASK_STATUS_LABELS).map(([value, label]) => (
+                <SelectItem key={value} value={value} className="text-xs">{label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -440,7 +467,7 @@ function TaskInspectorForm({
           </Label>
           <Select
             name="taskPriority"
-            disabled={readOnly}
+            disabled={isEditingDisabled}
             value={priority}
             onValueChange={(val) => setPriority(val as TaskPriority)}
           >
@@ -455,6 +482,19 @@ function TaskInspectorForm({
             </SelectContent>
           </Select>
         </div>
+        {statusConflict && statusEdit ? (
+          <div className="col-span-2 space-y-2 rounded-md border border-reminder/40 bg-reminder/10 p-2.5">
+            <p role="status" className="text-xs">
+              The current status is {TASK_STATUS_LABELS[item.task.status]}. Your draft is {TASK_STATUS_LABELS[status]}.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" disabled={isSaving} onClick={() => setStatus(undefined)}>Use current status</Button>
+              <Button type="button" size="sm" variant="outline" disabled={isSaving} onClick={() => setStatus({ value: status, base: item.task.status })}>
+                Keep {TASK_STATUS_LABELS[status]}
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {projectMembers && projectMembers.length > 0 ? (
@@ -464,7 +504,7 @@ function TaskInspectorForm({
           </Label>
           <Select
             name="taskAssignee"
-            disabled={readOnly}
+            disabled={isEditingDisabled}
             value={assigneeId}
             onValueChange={setAssigneeId}
           >
@@ -493,6 +533,7 @@ function TaskInspectorForm({
           {dueDate && !readOnly ? (
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => setDueDate("")}
               className="text-[10px] text-muted-foreground hover:text-foreground"
             >
@@ -505,7 +546,7 @@ function TaskInspectorForm({
             id="inspector-task-due-date"
             name="taskDueDate"
             type="date"
-            disabled={readOnly}
+            disabled={isEditingDisabled}
             value={dueDate}
             onChange={(e) => setDueDate(e.target.value)}
             className="mono-tabular mira-row bg-background text-xs"
@@ -515,7 +556,7 @@ function TaskInspectorForm({
             name="taskDueTime"
             type="time"
             value={dueTime}
-            disabled={readOnly || !dueDate}
+            disabled={isEditingDisabled || !dueDate}
             onChange={(e) => setDueTime(e.target.value)}
             className="mono-tabular mira-row bg-background text-xs"
           />
@@ -563,7 +604,7 @@ function TaskInspectorForm({
           id="inspector-task-desc"
           name="taskDescription"
           rows={4}
-          disabled={readOnly}
+          disabled={isEditingDisabled}
           placeholder="Add context, links, or next steps…"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
@@ -587,7 +628,7 @@ function TaskInspectorForm({
           <Button
             type="button"
             size="sm"
-            disabled={isPending || !title.trim()}
+            disabled={isPending || !title.trim() || statusConflict}
             onClick={handleSave}
             className="mira-row px-4 text-xs"
           >
@@ -609,18 +650,10 @@ function TaskInspectorForm({
         reminders={item.reminders}
         timezone={timezone}
         onUpdated={(updated) =>
-          onSync({
-            ...item,
-            reminders: item.reminders.map((r) =>
-              r.id === updated.id ? updated : r
-            ),
-          })
+          onSync((current) => ({ ...current, reminders: updateAttachedReminder(current.reminders, updated) }))
         }
         onCancelled={(reminderId) =>
-          onSync({
-            ...item,
-            reminders: item.reminders.filter((r) => r.id !== reminderId),
-          })
+          onSync((current) => ({ ...current, reminders: current.reminders.filter((r) => r.id !== reminderId) }))
         }
       />
 
@@ -650,7 +683,7 @@ function NoteInspectorForm({
   item: NoteWithReminders;
   timezone: string;
   readOnly?: boolean;
-  onSync: (next: NoteWithReminders) => void;
+  onSync: SyncInspector<NoteWithReminders>;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(item.note.title);
@@ -658,11 +691,15 @@ function NoteInspectorForm({
   const [content, setContent] = useState(item.note.content);
   const [tags, setTags] = useState<string[]>(item.tags);
   const [tagDraft, setTagDraft] = useState("");
-  const [isPinned, setIsPinned] = useState(item.note.isPinned);
+  const [pinEdit, setIsPinned] = useState<boolean>();
+  const isPinned = pinEdit ?? item.note.isPinned;
   const [mode, setMode] = useState<"write" | "preview">(
     readOnly ? "preview" : "write"
   );
-  const [isPending, startTransition] = useTransition();
+  const [isMutating, startTransition] = useTransition();
+  const [isSaving, startSaving] = useTransition();
+  const isPending = isMutating || isSaving;
+  const isEditingDisabled = readOnly || isSaving;
 
   const handleAddTag = () => {
     if (readOnly) return;
@@ -675,26 +712,26 @@ function NoteInspectorForm({
   };
 
   const handleSave = () => {
-    if (readOnly) return;
-    startTransition(async () => {
+    if (readOnly || isPending) return;
+    startSaving(async () => {
       const result = await updateNoteAction({
         noteId: item.note.id,
+        expectedUpdatedAt: item.note.updatedAt,
         title,
         content,
         tags,
-        isPinned,
+        ...(pinEdit !== undefined ? { isPinned } : {}),
       });
 
       if (!result.ok) {
+        if (result.error.code === "CONCURRENCY_CONFLICT") await invalidate(["notes", "projects", "sidebar"]);
         toast.error(result.error.message);
         return;
       }
 
-      onSync({
-        ...item,
-        note: result.data,
-        tags,
-      });
+      onSync((current) => result.data.updatedAt >= current.note.updatedAt
+        ? { ...current, note: result.data, tags }
+        : current, true);
       await invalidate(["notes", "projects", "sidebar"]);
       toast.success("Note saved.");
     });
@@ -727,7 +764,7 @@ function NoteInspectorForm({
           id="inspector-note-title"
           name="noteTitle"
           aria-label="Note title"
-          disabled={readOnly}
+          disabled={isEditingDisabled}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           className="mira-row flex-1 bg-background text-xs font-semibold"
@@ -737,7 +774,11 @@ function NoteInspectorForm({
             type="button"
             variant={isPinned ? "default" : "outline"}
             size="icon"
-            onClick={() => setIsPinned((prev) => !prev)}
+            disabled={isSaving}
+            onClick={() => {
+              const next = !isPinned;
+              setIsPinned(next === item.note.isPinned ? undefined : next);
+            }}
             aria-label={isPinned ? "Unpin note" : "Pin note"}
             title={isPinned ? "Pinned" : "Pin note"}
             className="mira-icon-btn shrink-0"
@@ -763,6 +804,7 @@ function NoteInspectorForm({
               {!readOnly ? (
                 <button
                   type="button"
+                  disabled={isSaving}
                   aria-label={`Remove tag ${tag}`}
                   onClick={() =>
                     setTags((prev) => prev.filter((t) => t !== tag))
@@ -780,6 +822,7 @@ function NoteInspectorForm({
             <Input
               id="inspector-note-tag"
               name="noteTagDraft"
+              disabled={isSaving}
               placeholder="Add tag + Enter"
               value={tagDraft}
               onChange={(e) => setTagDraft(e.target.value)}
@@ -795,6 +838,7 @@ function NoteInspectorForm({
               type="button"
               variant="outline"
               size="sm"
+              disabled={isSaving}
               onClick={handleAddTag}
               className="h-7 px-2.5 text-xs"
             >
@@ -842,6 +886,7 @@ function NoteInspectorForm({
           <Textarea
             id="inspector-note-content"
             name="noteContent"
+            disabled={isSaving}
             rows={9}
             placeholder="Write markdown notes, checklists, or snippets…"
             value={content}
@@ -931,18 +976,10 @@ function NoteInspectorForm({
         reminders={item.reminders}
         timezone={timezone}
         onUpdated={(updated) =>
-          onSync({
-            ...item,
-            reminders: item.reminders.map((r) =>
-              r.id === updated.id ? updated : r
-            ),
-          })
+          onSync((current) => ({ ...current, reminders: updateAttachedReminder(current.reminders, updated) }))
         }
         onCancelled={(reminderId) =>
-          onSync({
-            ...item,
-            reminders: item.reminders.filter((r) => r.id !== reminderId),
-          })
+          onSync((current) => ({ ...current, reminders: current.reminders.filter((r) => r.id !== reminderId) }))
         }
       />
 
@@ -1674,7 +1711,7 @@ function getServerDesktopViewportSnapshot(): boolean {
  * including the header "Add reminder" popover.
  */
 export function DetailSheet({ timezone }: DetailSheetProps) {
-  const { activeItem, isOpen, updateActiveDetail, closeDetail } =
+  const { activeItem, detailSession, isOpen, updateActiveDetail, closeDetail } =
     useDetailSheet();
   const isDesktop = useSyncExternalStore(
     subscribeDesktopViewport,
@@ -1716,25 +1753,27 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
             };
 
   const HeaderIcon = headerMeta.icon;
+  const updateOpenInspector = (update: (prev: DetailSheetItem | null) => DetailSheetItem | null) =>
+    updateActiveDetail(update, detailSession);
+  const closeOpenInspector = () => updateOpenInspector(() => null);
 
   const renderContent = (item: DetailSheetItem) => {
     if (item.kind === "task") {
       return (
         <TaskInspectorForm
-          key={`${item.data.task.id}-${item.data.task.updatedAt}-${item.data.reminders.length}`}
+          key={`${detailSession}-${item.formRevision ?? item.data.task.updatedAt}`}
           item={item.data}
           timezone={timezone}
           readOnly={item.readOnly}
           projectMembers={item.projectMembers}
-          onSync={(next) =>
-            updateActiveDetail(() => ({
-              kind: "task",
-              data: next,
-              readOnly: item.readOnly,
-              projectMembers: item.projectMembers,
-            }))
-          }
-          onClose={closeDetail}
+          onSync={(update, resetForm) => updateOpenInspector((prev) => {
+            if (prev?.kind !== "task") return prev;
+            const data = update(prev.data);
+            return data === prev.data ? prev : {
+              ...prev, data, formRevision: resetForm ? undefined : prev.formRevision ?? prev.data.task.updatedAt,
+            };
+          })}
+          onClose={closeOpenInspector}
         />
       );
     }
@@ -1742,18 +1781,18 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
     if (item.kind === "note") {
       return (
         <NoteInspectorForm
-          key={`${item.data.note.id}-${item.data.note.updatedAt}-${item.data.reminders.length}`}
+          key={`${detailSession}-${item.formRevision ?? item.data.note.updatedAt}`}
           item={item.data}
           timezone={timezone}
           readOnly={item.readOnly}
-          onSync={(next) =>
-            updateActiveDetail(() => ({
-              kind: "note",
-              data: next,
-              readOnly: item.readOnly,
-            }))
-          }
-          onClose={closeDetail}
+          onSync={(update, resetForm) => updateOpenInspector((prev) => {
+            if (prev?.kind !== "note") return prev;
+            const data = update(prev.data);
+            return data === prev.data ? prev : {
+              ...prev, data, formRevision: resetForm ? undefined : prev.formRevision ?? prev.data.note.updatedAt,
+            };
+          })}
+          onClose={closeOpenInspector}
         />
       );
     }
@@ -1761,31 +1800,30 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
     if (item.kind === "habit") {
       return (
         <HabitInspectorForm
-          key={`${item.data.habit.id}-${item.data.habit.updatedAt}`}
+          key={`${detailSession}-${item.data.habit.updatedAt}`}
           habit={item.data.habit}
           summary={item.data.summary}
           projects={item.data.projects}
           timezone={timezone}
           onSync={(nextHabit) =>
-            updateActiveDetail(() => ({
-              kind: "habit",
-              data: { ...item.data, habit: nextHabit },
-            }))
+            updateOpenInspector((prev) => prev?.kind === "habit" && nextHabit.updatedAt >= prev.data.habit.updatedAt
+              ? { ...prev, data: { ...prev.data, habit: nextHabit } } : prev)
           }
-          onClose={closeDetail}
+          onClose={closeOpenInspector}
         />
       );
     }
 
     return (
       <ReminderInspectorBody
-        key={`${item.data.reminder.id}-${item.data.reminder.version}`}
+        key={`${detailSession}-${item.data.reminder.version}`}
         item={item.data}
         timezone={timezone}
         onSync={(next) =>
-          updateActiveDetail(() => ({ kind: "reminder", data: next }))
+          updateOpenInspector((prev) => prev?.kind === "reminder" && next.reminder.version >= prev.data.reminder.version
+            ? { ...prev, data: next } : prev)
         }
-        onClose={closeDetail}
+        onClose={closeOpenInspector}
       />
     );
   };
@@ -1797,9 +1835,8 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
         entityId={headerMeta.entityId}
         timezone={timezone}
         onAttached={(createdReminder) => {
-          updateActiveDetail((prev) => {
-            if (!prev) return prev;
-            if (prev.kind === "task") {
+          updateOpenInspector((prev) => {
+            if (prev?.kind === "task" && prev.data.task.id === createdReminder.taskId) {
               return {
                 ...prev,
                 data: {
@@ -1810,7 +1847,7 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
                 },
               };
             }
-            if (prev.kind === "note") {
+            if (prev?.kind === "note" && prev.data.note.id === createdReminder.noteId) {
               return {
                 ...prev,
                 data: {
@@ -1865,7 +1902,7 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
         side="right"
         className="w-full border-l border-border bg-card p-0 data-[side=right]:sm:max-w-[440px]"
       >
-        <SheetHeader className="flex-row items-center justify-between border-b border-border px-4 py-2.5 pr-12 text-left">
+        <SheetHeader className="flex-row items-center justify-between border-b border-border px-4 py-2.5 text-start">
           <div>
             <SheetTitle className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <HeaderIcon className="size-3.5" />
@@ -1877,7 +1914,7 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
           </div>
           {headerActions}
         </SheetHeader>
-        <div className="overflow-y-auto p-4">{renderContent(activeItem)}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{renderContent(activeItem)}</div>
       </SheetContent>
     </Sheet>
   );

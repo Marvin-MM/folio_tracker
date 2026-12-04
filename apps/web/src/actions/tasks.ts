@@ -1,5 +1,7 @@
 "use server";
 
+import { refreshAgentIndex } from "@/server/services/agent-runtime-client";
+
 import { z } from "zod";
 import { requireSession } from "@/server/dal/auth-guard";
 import {
@@ -33,6 +35,7 @@ const toggleTaskStatusSchema = z.object({
 });
 
 const updateTaskSchema = z.object({
+  expectedUpdatedAt: z.number().int().nonnegative(),
   taskId: z.string().min(1),
   title: z.string().trim().min(1, "Task title is required.").max(280).optional(),
   description: z.string().max(10_000).nullable().optional(),
@@ -76,6 +79,7 @@ export async function createTaskAction(
       ...parsed.data,
       timezone: user.timezone || "UTC",
     });
+    refreshAgentIndex(user.id, "task", created.task.id);
     revalidateWorkspacePaths();
     return actionOk(created);
   } catch (error) {
@@ -127,6 +131,7 @@ export async function updateTaskAction(
     const updated = await taskService.updateTask(user.id, taskId, patch, {
       timezone: user.timezone || "UTC",
     });
+    refreshAgentIndex(user.id, "task", updated.id);
     revalidateWorkspacePaths();
     return actionOk(updated);
   } catch (error) {
@@ -166,6 +171,7 @@ export async function deleteTaskAction(
   try {
     const { user } = await requireSession();
     await taskService.deleteTask(user.id, parsed.data.taskId);
+    refreshAgentIndex(user.id, "task", parsed.data.taskId, "delete");
     revalidateWorkspacePaths();
     return actionOk({ deletedId: parsed.data.taskId });
   } catch (error) {

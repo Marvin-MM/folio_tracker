@@ -141,7 +141,7 @@ export function BulkImportHabitsDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto border-border bg-card sm:max-w-[720px]">
+      <DialogContent mobileFullScreen className="max-h-[92dvh] overflow-y-auto border-border bg-card sm:max-w-[720px]">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">
             Bulk import habits

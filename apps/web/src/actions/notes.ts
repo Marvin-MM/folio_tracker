@@ -1,5 +1,7 @@
 "use server";
 
+import { refreshAgentIndex } from "@/server/services/agent-runtime-client";
+
 import { z } from "zod";
 import { requireSession } from "@/server/dal/auth-guard";
 import type { NoteRecord, ReminderRecord } from "@repo/db/schema";
@@ -21,6 +23,7 @@ const createNoteSchema = z.object({
 });
 
 const updateNoteSchema = z.object({
+  expectedUpdatedAt: z.number().int().nonnegative(),
   noteId: z.string().min(1),
   title: z.string().trim().min(1, "Note title is required.").max(240).optional(),
   content: z.string().max(100_000).optional(),
@@ -55,6 +58,7 @@ export async function createNoteAction(
       ...parsed.data,
       timezone: user.timezone || "UTC",
     });
+    refreshAgentIndex(user.id, "note", created.note.id);
     revalidateNotePaths();
     return actionOk(created);
   } catch (error) {
@@ -78,6 +82,7 @@ export async function updateNoteAction(
     const { user } = await requireSession();
     const { noteId, ...patch } = parsed.data;
     const updated = await noteService.updateNote(user.id, noteId, patch);
+    refreshAgentIndex(user.id, "note", updated.id);
     revalidateNotePaths();
     return actionOk(updated);
   } catch (error) {
@@ -114,6 +119,7 @@ export async function deleteNoteAction(
   try {
     const { user } = await requireSession();
     await noteService.deleteNote(user.id, parsed.data.noteId);
+    refreshAgentIndex(user.id, "note", parsed.data.noteId, "delete");
     revalidateNotePaths();
     return actionOk({ deletedId: parsed.data.noteId });
   } catch (error) {

@@ -267,7 +267,7 @@ export function QuickCaptureDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="gap-3 border-border bg-card p-4 sm:max-w-[540px]">
+      <DialogContent mobileFullScreen className="gap-3 border-border bg-card p-4 sm:max-w-[540px]">
         <DialogHeader className="space-y-1 text-left">
           <div className="flex items-center justify-between pr-6">
             <DialogTitle className="text-sm font-semibold tracking-tight">

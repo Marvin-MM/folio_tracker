@@ -45,7 +45,7 @@ import {
   toggleTaskStatusAction,
 } from "@/actions/tasks";
 import { CaptureParsePreview } from "@/components/capture/capture-parse-preview";
-import { useDetailSheet } from "@/components/shell/detail-sheet-context";
+import { syncNoteQuickPin, syncTaskQuickAction, useDetailSheet } from "@/components/shell/detail-sheet-context";
 import { AgentInput, AgentTabs } from "@/components/ui-agent";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -248,6 +248,7 @@ export function TaskListView({
         return;
       }
 
+      syncTaskQuickAction(result.data.task, "status");
       await invalidate(
         entry.task.habitId
           ? ["tasks", "reminders", "habits", "projects", "sidebar"]
@@ -309,6 +310,7 @@ export function TaskListView({
         toast.error(result.error.message);
         return;
       }
+      syncTaskQuickAction(result.data, "position");
       await invalidate(["tasks"]);
     });
   };
@@ -1245,6 +1247,7 @@ export function NoteListView({
         toast.error(result.error.message);
         return;
       }
+      syncNoteQuickPin(result.data);
       await invalidate(["notes"]);
     });
   };

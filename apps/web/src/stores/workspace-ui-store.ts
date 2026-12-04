@@ -28,6 +28,7 @@ export interface WorkspaceUIState extends PersistedWorkspaceUIPrefs {
   assistantDrawerOpen: boolean;
   activeAgentThreadId: string | null;
   activeDetail: DetailSheetItem | null;
+  detailSession: number;
   selectedHabitsMonth: string | null;
   projectActiveTabs: Record<string, ProjectTabKey>;
   notesSearchQuery: string;
@@ -44,7 +45,8 @@ export interface WorkspaceUIState extends PersistedWorkspaceUIPrefs {
   setWebMcpEnabled: (enabled: boolean) => void;
   openDetail: (item: DetailSheetItem) => void;
   updateActiveDetail: (
-    updater: (prev: DetailSheetItem | null) => DetailSheetItem | null
+    updater: (prev: DetailSheetItem | null) => DetailSheetItem | null,
+    expectedSession?: number
   ) => void;
   closeDetail: () => void;
   setHabitsScoringMode: (mode: ScoringMode) => void;
@@ -95,6 +97,7 @@ export const useWorkspaceUIStore = create<WorkspaceUIState>()(
       habitsShowArchived: false,
       webMcpEnabled: false,
       ...EPHEMERAL_INITIAL_STATE,
+      detailSession: 0,
       isOnline: true,
 
       setRailCollapsed: (railCollapsed) => {
@@ -118,9 +121,11 @@ export const useWorkspaceUIStore = create<WorkspaceUIState>()(
       setActiveAgentThreadId: (activeAgentThreadId) =>
         set({ activeAgentThreadId }),
       setWebMcpEnabled: (webMcpEnabled) => set({ webMcpEnabled }),
-      openDetail: (activeDetail) => set({ activeDetail }),
-      updateActiveDetail: (updater) =>
-        set((state) => ({ activeDetail: updater(state.activeDetail) })),
+      openDetail: (activeDetail) => set((state) => ({ activeDetail, detailSession: state.detailSession + 1 })),
+      updateActiveDetail: (updater, expectedSession) =>
+        set((state) => expectedSession === undefined || expectedSession === state.detailSession
+          ? { activeDetail: updater(state.activeDetail) }
+          : state),
       closeDetail: () => set({ activeDetail: null }),
       setHabitsScoringMode: (habitsScoringMode) => set({ habitsScoringMode }),
       setHabitsShowArchived: (habitsShowArchived) =>

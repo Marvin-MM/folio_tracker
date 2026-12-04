@@ -416,7 +416,7 @@ export function SettingsPanel({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
-          <AgentSwitch
+          <div data-agent-hidden><AgentSwitch
             label="Enable WebMCP Browser Tools"
             description="Every button press and sensitive action still requires explicit confirmation. Hidden sections and secret inputs stay protected."
             checked={webMcpEnabled}
@@ -429,7 +429,7 @@ export function SettingsPanel({
               );
             }}
             className="bg-background"
-          />
+          /></div>
         </CardContent>
       </Card>
 
@@ -464,7 +464,7 @@ export function SettingsPanel({
                 Delete account
               </Button>
             </DialogTrigger>
-            <DialogContent data-agent-hidden className="sm:max-w-[400px]">
+            <DialogContent mobileFullScreen data-agent-hidden className="sm:max-w-[400px]">
               <DialogHeader>
                 <DialogTitle className="text-sm font-semibold text-foreground">
                   Delete account permanently
