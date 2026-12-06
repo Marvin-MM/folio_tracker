@@ -1,5 +1,7 @@
 # Folio AI Agent — VPS Deployment & Vercel Cutover Guide
 
+For a VPS already running k3s and Nginx, follow the [Vercel and k3s guide](../k3s/README.md).
+
 This directory packages the production VPS runtime (`apps/agent-api`, private `SearXNG`, and unbuffered `Caddy` TLS reverse proxy) paired with the Vercel-hosted Next.js web application (`apps/web`).
 
 ---
@@ -9,7 +11,7 @@ This directory packages the production VPS runtime (`apps/agent-api`, private `S
 - **VPS:** Ubuntu 24.04 / Debian 12 with Docker Engine (`>= 26`) and Docker Compose v2, ports `80` and `443` open.
 - **DNS:** Point an `A` / `AAAA` record for your agent runtime domain (e.g. `agent.folio.renult.xyz`) to your VPS IP.
 - **Shared Services:**
-  - Production **Turso** database (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`) migrated through `0016_ai_agent_phase_1.sql`.
+  - Production **Turso** database (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`) migrated through `0018_operation_draft_status.sql`.
   - Production **Upstash Redis** (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) for distributed circuit breakers, rate limits, and per-user daily AI quotas.
 
 ---
@@ -109,10 +111,11 @@ The web workspace includes [Vercel project settings](../../apps/web/vercel.json)
 1. Open your Vercel Project → **Settings → General → Root Directory**:
    - Set **Root Directory** to `apps/web`.
    - Enable **"Include files outside the root directory in the Build Step"** (required for Bun workspaces `@repo/db`, `@repo/core`, `@repo/contracts`).
-2. **Build & Development Settings:**
-   - Install Command: `bun install --frozen-lockfile` (or Vercel's automatic Bun 1.4+ workspace install).
-   - Build Command: `cd ../.. && bun x turbo build --filter=web`
-   - Output Directory: `.next`
+2. **Build & Development Settings (managed directly via Vercel Dashboard Git integration):**
+   - Install Command: `bun install --frozen-lockfile` (picked up from `apps/web/vercel.json`).
+   - Build Command: `bun run build` (picked up from `apps/web/vercel.json`).
+   - Output Directory: Framework default (`.next`).
+   - Keep database migrations out of Vercel’s build command (`bun run db:migrate` runs from GitHub Actions or manually before rollout).
 3. **Environment Variables (Production & Preview):**
    - `NEXT_PUBLIC_AGENT_API_URL=https://agent.folio.renult.xyz` *(must be present at build time so `apps/web/next.config.ts` adds the VPS origin to the CSP `connect-src` header)*.
    - `AGENT_API_INTERNAL_URL=https://agent.folio.renult.xyz`

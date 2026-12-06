@@ -10,7 +10,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 
 ## Key Capabilities
 
-- **Folio Assistant:** Chat about tasks, notes, habits, projects, and Operation drafts. Use selective approval and conflict-checked Undo for workspace changes. Opt into Auto mode for clear, low-risk requests. Review Operation drafts and publish in Builder.
+- **Panda AI Assistant:** Chat about tasks, notes, habits, projects, visual Recharts analytics, and Operation drafts with a live 3D Panda presence. Switch between **Review Mode** (selective approval cards) and **Auto Mode (Full Access)** with an explicit opt-in confirmation dialog, clean read-only executed receipts, 24-hour conflict-checked 1-click Undo, broken-turn Retry, and Private Draft isolation for agent-authored Operations.
 
 - **Personal Productivity:** Inbox, Today, Upcoming, and Reminders smart views with optimistic mutations, fractional-index reordering (with automatic keyspace rebalancing), and a non-blocking `440px` desktop inspector.
 - **Quiet & Timed Markdown Notes:** Lightweight markdown notes with tags, pinning, and instant search—quiet by default, with optional timed reminders attached atomically.
@@ -22,7 +22,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 - **Shared Projects, RBAC & Unified Activity Timelines:** Direct-Turso `owner` / `editor` / `viewer` authorization (viewers remain read-only on shared items while still attaching private personal reminders), single-use 7-day invitation links stored as SHA-256 hashes, with email delivery and an in-app notification plus eligible Web Push for verified existing recipients, and a unified Warm Paper / Carbon Ink day-grouped chronological `<ActivityTimeline />` across Project Activity (with category filters and click-to-inspect Detail Sheet links), Reminders (`Recently triggered`), Accountability Circle cycle reviews, and the Notification Bell popover.
 - **Env-Synced Admin Operations Portal (`/app/admin`):** Configure comma-separated `ADMIN_EMAILS` in your environment to automatically promote matching verified accounts at boot (`apps/web/src/instrumentation.ts`), on sign-up/update, and at runtime — and reconcile removed administrators at startup and on admin access (fail-closed when empty). Includes instant streaming shell (`loading.tsx`), per-request `React.cache()` auth deduplication, Turso `db.batch()` KPIs + SQL `GROUP BY` 14-day analytics, lazy section-scoped Users & Activity Timeline tabs (`?section=overview|users|timeline`), timed parallel subsystem health probes (Turso/libSQL, Redis, Inngest v4, Auth & Admin Policy, Push/Email), safe session-revoke/suspension controls (blocking self/admin suspension), and an immutable `admin_audit_logs` timeline. Non-admins never see the link and receive HTTP `404` (`Not Found`) on `/app/admin` and `403` on `/api/admin/overview`.
 - **Instant Cached Navigation & State Management:** Hybrid TanStack React Query v5 (user-scoped server cache with client-clock hydration, `keepPreviousData`, disambiguated habit roots, split stable/volatile shell contexts, and aligned 60s hover/focus prefetching across 13 authenticated `/api/workspace/*` read routes + Next.js 16 `cacheComponents: true` / `partialPrefetching: true` `<Suspense>` streaming shells & `staleTimes`) and Zustand v5 (strictly non-PII UI layout preferences with cookie-backed zero-CLS rail width), with client-side Habits scoring toggles, single hoisted Popover `HabitsMatrix`, per-route code splits, `chrono-node/en`, lazy-loaded `DetailSheet` / `⌘K` Quick Capture / Recharts chunks, Service Worker `BroadcastChannel` sync, and full cache/offline-run/secret/session wipe on sign-out and account switch.
-- **Public landing page and installable PWA.** The public home page introduces Folio through an interactive sample workspace, a workflow tour, illustrated feature cards, and a link to public blueprints. It supports both themes and reduced motion. Folio includes `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, portrait and landscape iOS launch images, a self-contained installed launch screen at `/launch`, and an offline retry screen. The service worker caches the launch document and includes the offline screen in its installed scripts. Installed users follow discovery links into the authenticated workspace. Each workspace launch checks the current session and requests the current app.
+- **Public landing page and installable PWA.** The public home page introduces Folio through an interactive sample workspace, an interactive **Panda AI** playground (comparing Review Mode and Auto Mode live), a workflow tour, illustrated feature cards, and a link to public blueprints. It supports both themes and reduced motion. Folio includes `WebApplication` JSON-LD, dynamic Open Graph/Twitter cards, `robots.txt`/`sitemap.xml`, `noindex` guards on private routes, portrait and landscape iOS launch images, a self-contained installed launch screen at `/launch`, and an offline retry screen. The service worker caches the launch document and includes the offline screen in its installed scripts. Installed users follow discovery links into the authenticated workspace. Each workspace launch checks the current session and requests the current app.
 - **Production Hardening:** Live session revocation and suspension checks on subsequent requests (`cookieCache` disabled), sliding-window per-IP + per-email rate limiting (`429` + `Retry-After` + `X-RateLimit-*`), strict anti-SSRF Web Push endpoint allowlist, strict anti-enumeration Smart Dual Invites, delivery-time zero-leak authorization re-checks, shared-device push & client-cache cleanup on sign-out, safe co-owned project reassignment on account offboarding, Migration `0010` FK & composite indexes, global error boundary, strict CSP/security headers, and `/api/health`.
 
 ---
@@ -33,7 +33,7 @@ Designed around a tactile **Warm Paper (Light)** and **Carbon Ink (Dark)** aesth
 | :--- | :--- |
 | **Framework & Language** | Next.js 16 (App Router, Turbopack), React 19, TypeScript (`strict`), Bun, Turborepo |
 | **Assistant Runtime** | Bun, Elysia, AI SDK 7, local ONNX embeddings, SearXNG research |
-| **Deployment** | Vercel for web, Docker Compose and Caddy for the assistant VPS |
+| **Deployment** | Vercel for web, Docker Hub and k3s for the agent behind Nginx |
 | **Client State & Caching** | TanStack React Query v5 (server state), Zustand v5 (non-PII UI prefs), Next.js `staleTimes` |
 | **UI & Visualization** | Tailwind CSS v4, `shadcn/ui` (Mira preset), `@ui-sdk/react`, Recharts (lazy-loaded) |
 | **Database & ORM** | Turso / libSQL (SQLite locally), Drizzle ORM |
@@ -123,11 +123,13 @@ bun run db:migrate
 # Terminal 1 — Next.js web app and Bun agent API
 bun run dev
 
-# Terminal 2 (optional) — Local Inngest Dev Server for reminders, nudges & review digests
-bunx inngest-cli@latest dev
+# Terminal 2 — Local reminder delivery, nudges and review digests
+bun run dev:inngest
 ```
 
 Open `http://localhost:3000` (health check: `http://localhost:3000/api/health`, local Inngest dashboard: `http://localhost:8288`).
+
+For a different web port, pass that web server's `/api/inngest` URL to `inngest-cli dev -u`. If you also change the Inngest port, set `INNGEST_BASE_URL` in both apps. Reminder changes are committed while the Dev Server is unavailable, then the outbox reconciler delivers eligible reminders after it reconnects.
 
 Stopping the production web server with Ctrl+C can report exit code 130. When switching to `bun dev`, the first request includes development compilation. An expired workspace session redirects to sign-in and preserves the requested page. A connect timeout to `oauth2.googleapis.com:443` during sign-in means the server could not reach Google's token endpoint. Check DNS, outbound HTTPS and any required proxy from the machine running Next.js, then start a fresh sign-in.
 
@@ -151,6 +153,7 @@ All variables are documented in [`.env.example`](.env.example).
 | `ADMIN_EMAILS` | Optional | Comma-separated allowlist of verified user emails automatically promoted to `admin` at boot/runtime and automatically demoted when removed (fail-closed when unset) |
 | `RESEND_API_KEY` / `EMAIL_FROM` | Email delivery | The key authorizes sending. `EMAIL_FROM` supplies the full sender, such as `Folio <folio@example.com>`. With no key, reminders skip email and invitation and auth flows use redacted logs. |
 | `INNGEST_DEV` | Local Dev | Set `"1"` locally; omit in production |
+| `INNGEST_BASE_URL` | Optional | Custom Inngest endpoint. By default, local development uses `http://localhost:8288`. |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | Production | Inngest Cloud authentication |
 | `INNGEST_CONCURRENCY_LIMIT` | Optional | Per-function worker concurrency cap (defaults to `5` for Inngest Free Plan) |
 | `REDIS_URL` | Local Dev | Optional local Redis (e.g. `redis://127.0.0.1:6379`); falls back to memory |
@@ -218,31 +221,31 @@ apps/web/          Next.js workspace, auth, Server Actions, Inngest, and ui-sdk
 apps/agent-api/    Elysia chat runtime, routing, research, proposals, and indexing
 packages/core/    Shared authorized repositories, workspace services, and domain rules
 packages/contracts/ Shared chat, tool, action and proposal contracts
-packages/db/      Drizzle schema, connection setup, and migrations 0000–0016
-infra/vps/        Agent runtime, Caddy, and internal SearXNG deployment
+packages/db/      Drizzle schema, connection setup, and migrations 0000–0018
+infra/k3s/        Agent workloads, Nginx configuration, and production deployment guide
+infra/vps/        Alternative single-host Compose deployment
 ```
 
 ---
 
 ## Production Deployment (Vercel + Turso + Inngest + Upstash + Resend)
 
-1. **Provision Turso & Migrate:**
+Use the [Vercel and k3s deployment guide](infra/k3s/README.md) for project settings, production secrets, and the GitHub Actions release. Vercel’s dashboard Git integration deploys `apps/web` directly on pushes to `main`, while GitHub Actions runs CI checks, migrates the shared Turso database, and rolls out the immutable `apps/agent-api` image to k3s.
+
+1. **Provision Turso:**
    ```bash
    turso db create folio-prod
    turso db show folio-prod --url
    turso db tokens create folio-prod
 
-   TURSO_DATABASE_URL="libsql://folio-prod-<org>.turso.io" \
-   TURSO_AUTH_TOKEN="<token>" \
-   bun run db:migrate
    ```
 2. **Google OAuth (required for production sign-in):** Create a Web OAuth 2.0 Client in Google Cloud Console with callback `https://<your-domain>/api/auth/callback/google`.
 3. **Web Push VAPID Keys:** Run `bunx web-push generate-vapid-keys` and configure `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT="mailto:notifications@<your-domain>"`.
 4. Configure the sending identity and key using the Resend setup below.
 5. **Upstash Redis:** Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` for distributed rate limiting.
 6. **Deploy on Vercel & Sync Inngest Cloud:**
-   - Set the Vercel Root Directory to `apps/web` and allow workspace files outside it. For the agent VPS and shared settings, follow the [VPS guide](infra/vps/README.md).
-   - Import the repository into Vercel, add all production environment variables (omit `INNGEST_DEV`, set `BETTER_AUTH_URL="https://<your-domain>"`), and deploy.
+   - Set the Vercel Root Directory to `apps/web` and allow workspace files outside it.
+   - Configure the production environment variables in the Vercel dashboard (Vercel deploys `apps/web` automatically on pushes to `main`, while GitHub Actions handles migrations and the k3s `agent-api` release).
    - The repository sets Vercel Functions to Mumbai (`bom1`) for the reported `aws-ap-south-1` primary. Confirm the primary location with `turso db show <db-name>` and verify the serving function region after deployment.
    - Connect the Inngest Vercel integration (or sync `https://<your-domain>/api/inngest` with `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`).
 7. **Post-Deploy Verification:**
@@ -258,7 +261,7 @@ infra/vps/        Agent runtime, Caddy, and internal SearXNG deployment
 
 ### Send from folio@example.com with Resend
 
-Apply pending migrations through `0016_ai_agent_phase_1` to the intended database before starting the updated apps and workers.
+Apply pending migrations through `0018_operation_draft_status` to the intended database before starting the updated apps and workers.
 
 1. In Resend → Domains, add **`example.com`**. In the DNS zone for `example.com`, publish the exact sending records shown for that subdomain, including DKIM and the return-path SPF and MX records. A DNS provider that automatically appends `example.com` expects relative record names. Leave existing mailbox MX records in place. Wait for Resend to show **Verified**. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
 2. Create a Resend API key with **Sending access** scoped to `example.com`. Set the two server-side values below in the environment that runs Folio and its notification workers. Restart locally or redeploy the relevant Vercel environment. In the Vercel dashboard, enter the sender value without surrounding quotes. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)

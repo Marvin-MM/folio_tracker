@@ -1,0 +1,124 @@
+name: Deploy Folio production
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "packages/**"
+      - "infra/k3s/**"
+      - ".github/workflows/deploy-production.yml"
+      - ".dockerignore"
+      - "bun.lock"
+      - "package.json"
+      - "tsconfig.base.json"
+      - "turbo.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: folio-production
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck --concurrency=2
+      - run: bun run lint --concurrency=2
+      - run: bun run test --concurrency=1 -- --maxWorkers=4
+
+  image:
+    needs: checks
+    runs-on: ubuntu-24.04
+    outputs:
+      reference: ${{ steps.image.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build, smoke test, and publish agent image
+        id: image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          [[ "$DOCKERHUB_REPOSITORY" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_.-]*$ ]]
+          image="docker.io/$DOCKERHUB_REPOSITORY"
+          tag="$image:sha-$GITHUB_SHA"
+          docker build --platform linux/amd64 --file apps/agent-api/Dockerfile --tag "$tag" .
+          container=$(docker run -d -p 127.0.0.1::4000 --read-only --tmpfs /tmp:mode=1777 \
+            -e TURSO_DATABASE_URL=file:/tmp/smoke.db "$tag")
+          trap 'docker rm -f "$container" >/dev/null; docker logout >/dev/null 2>&1 || true' EXIT
+          endpoint=$(docker port "$container" 4000/tcp)
+          if ! curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 --max-time 8 "http://$endpoint/livez"; then
+            docker logs "$container" >&2
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker push "$tag"
+          repo_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$tag")
+          digest=${repo_digest##*@}
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'reference=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: image
+    environment: production
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Migrate the shared production Turso database
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$TURSO_DATABASE_URL" == libsql://* || "$TURSO_DATABASE_URL" == https://* ]]
+          [[ -n "$TURSO_AUTH_TOKEN" ]]
+          bun run db:migrate
+      - name: Apply the immutable agent image to k3s
+        env:
+          IMAGE: ${{ needs.image.outputs.reference }}
+          K3S_SSH_HOST: ${{ vars.K3S_SSH_HOST }}
+          K3S_SSH_PORT: ${{ vars.K3S_SSH_PORT }}
+          K3S_SSH_USER: ${{ vars.K3S_SSH_USER }}
+          K3S_SSH_PRIVATE_KEY: ${{ secrets.K3S_SSH_PRIVATE_KEY }}
+          K3S_SSH_KNOWN_HOSTS: ${{ secrets.K3S_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$K3S_SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
+          [[ "$K3S_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          port=${K3S_SSH_PORT:-22}
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          umask 077
+          release_files=$(mktemp -d)
+          trap 'rm -rf "$release_files"' EXIT
+          printf '%s\n' "$K3S_SSH_PRIVATE_KEY" > "$release_files/key"
+          printf '%s\n' "$K3S_SSH_KNOWN_HOSTS" > "$release_files/known_hosts"
+          bash infra/k3s/render-agent.sh "$IMAGE" > "$release_files/agent.yaml"
+          ssh -T -p "$port" -i "$release_files/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$release_files/known_hosts" \
+            "$K3S_SSH_USER@$K3S_SSH_HOST" \
+            'kubectl -n folio-agent apply --server-side --field-manager=folio-agent-release -f - &&
+             kubectl -n folio-agent rollout status deployment/folio-agent-api --timeout=5m' < "$release_files/agent.yaml"
+          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 \
+            --max-time 10 https://agent-api.renult.xyz/readyz
