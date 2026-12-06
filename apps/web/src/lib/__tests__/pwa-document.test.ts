@@ -17,6 +17,9 @@ it("paints the neutral launch screen before entering the authenticated route", (
   frames.shift()!();
   expect(replace).toHaveBeenCalledWith("/app/inbox");
   expect(pwaDocumentHtml("launch")).toContain("Opening Folio");
+  expect(pwaDocumentHtml("launch")).toContain("<svg ");
+  expect(pwaDocumentHtml("launch")).not.toContain(">F</b>");
+  expect(pwaDocumentHtml("offline")).toContain("<svg ");
 });
 
 afterEach(() => vi.useRealTimers());

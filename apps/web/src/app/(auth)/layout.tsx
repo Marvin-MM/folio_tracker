@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BrandMark } from "@/components/brand-mark";
+import { BrandLogo } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { APP_NAME } from "@/lib/constants";
 
@@ -13,10 +13,9 @@ export default function AuthLayout({
       <header className="flex h-12 items-center justify-between border-b border-border px-4 md:px-6">
         <Link
           href="/login"
-          className="inline-flex items-center gap-2 text-sm font-medium tracking-tight text-foreground"
+          className="inline-flex items-center text-foreground"
         >
-          <BrandMark />
-          <span>{APP_NAME}</span>
+          <BrandLogo height={22} priority />
         </Link>
         <ThemeToggle compact />
       </header>

@@ -1,3 +1,4 @@
+import { FOLIO_MARK_PATH } from "./brand-mark-path";
 import { APP_NAME, DEFAULT_AUTHENTICATED_PATH } from "./constants";
 
 // These two public documents must paint and work with no React, fonts, or
@@ -62,11 +63,11 @@ export function pwaDocumentHtml(kind: "launch" | "offline") {
   :root{color-scheme:light dark;--bg:#F9F8F6;--fg:#171614;--mark-bg:#171614;--mark-fg:#F9F8F6}
   @media(prefers-color-scheme:dark){:root{--bg:#111110;--fg:#F2F1EE;--mark-bg:#22221F;--mark-fg:#F2F1EE}}
   body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:1rem system-ui,sans-serif;text-align:center}
-  main{padding:24px} b{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:12px;background:var(--mark-bg);color:var(--mark-fg);font-size:28px}
+  main{padding:24px} .mark{display:inline-grid;place-items:center;width:56px;height:56px;margin:0 auto;color:var(--fg)} .mark svg{width:56px;height:56px;display:block}
   h1{font-size:1.15rem;margin:16px 0 4px} p{margin:0;font-size:.875rem}
   a[aria-disabled]{cursor:wait} a{display:inline-block;margin-top:12px;padding:12px;color:inherit}
 </style>
-</head><body><main><b aria-hidden="true">F</b><h1>${title}</h1>${body}</main><script>${script}</script></body></html>`;
+</head><body><main><span class="mark" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path fill="currentColor" fill-rule="evenodd" d="${FOLIO_MARK_PATH}"/></svg></span><h1>${title}</h1>${body}</main><script>${script}</script></body></html>`;
 }
 
 export function pwaDocument(kind: "launch" | "offline") {

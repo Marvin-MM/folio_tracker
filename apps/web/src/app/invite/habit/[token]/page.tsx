@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BrandMark } from "@/components/brand-mark";
+import { BrandLogo } from "@/components/brand-mark";
 import { HabitInviteAcceptCard } from "@/components/habits/habit-invite-accept-card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -68,10 +68,9 @@ export default function HabitInvitePage({ params }: HabitInvitePageProps) {
       <header className="flex h-12 items-center justify-between border-b border-border px-4 md:px-6">
         <Link
           href="/login"
-          className="inline-flex items-center gap-2 text-sm font-medium tracking-tight text-foreground"
+          className="inline-flex items-center text-foreground"
         >
-          <BrandMark />
-          <span>{APP_NAME}</span>
+          <BrandLogo height={22} priority />
         </Link>
         <ThemeToggle compact />
       </header>

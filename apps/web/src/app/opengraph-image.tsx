@@ -1,8 +1,9 @@
 import { ImageResponse } from "next/og";
+import { FOLIO_MARK_PATH } from "@/lib/brand-mark-path";
 import { APP_NAME } from "@/lib/constants";
 
 export const alt =
-  "Folio — Calm personal tasks, quiet notes, durable reminders, and honest habits";
+  "Folio — Calm personal tasks, quiet notes, honest habits, and Panda AI assistant";
 export const size = {
   width: 1200,
   height: 630,
@@ -36,27 +37,23 @@ export default function OpenGraphImage() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-            <div
-              style={{
-                width: "40px",
-                height: "40px",
-                borderRadius: "8px",
-                backgroundColor: "#171614",
-                color: "#F9F8F6",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: "22px",
-                fontWeight: 700,
-              }}
+            <svg
+              width="42"
+              height="42"
+              viewBox="0 0 100 100"
+              style={{ display: "flex" }}
             >
-              F
-            </div>
+              <path
+                d={FOLIO_MARK_PATH}
+                fill="#171614"
+                fillRule="evenodd"
+              />
+            </svg>
             <span
               style={{
-                fontSize: "24px",
-                fontWeight: 600,
-                letterSpacing: "-0.02em",
+                fontSize: "28px",
+                fontWeight: 700,
+                letterSpacing: "-0.03em",
               }}
             >
               {APP_NAME}
@@ -99,11 +96,11 @@ export default function OpenGraphImage() {
               fontSize: "24px",
               lineHeight: 1.4,
               color: "#6E6B64",
-              maxWidth: "820px",
+              maxWidth: "860px",
             }}
           >
-            Natural-language quick capture, durable multi-channel reminders,
-            shared projects with RBAC, and an Accountability Circle.
+            Natural-language quick capture, Panda AI assistant with 1-click Undo,
+            durable reminders, shared projects, and repeatable blueprints.
           </div>
         </div>
 
@@ -119,10 +116,10 @@ export default function OpenGraphImage() {
         >
           <div style={{ display: "flex", gap: "12px" }}>
             {[
-              { label: "Tasks & Quick Capture", color: "#171614" },
+              { label: "Panda AI Assistant", color: "#171614" },
               { label: "Durable Reminders", color: "#B4690E" },
               { label: "Real-Calendar Habits", color: "#2E7D5B" },
-              { label: "Shared Projects & Circle", color: "#3B5B8A" },
+              { label: "Shared Blueprints", color: "#3B5B8A" },
             ].map((pill) => (
               <div
                 key={pill.label}

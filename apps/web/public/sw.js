@@ -3,7 +3,7 @@
 importScripts("/pwa-offline.js");
 
 const PUBLIC_CACHE_PREFIX = "folio-public-";
-const PUBLIC_CACHE_NAME = PUBLIC_CACHE_PREFIX + "v3";
+const PUBLIC_CACHE_NAME = PUBLIC_CACHE_PREFIX + "v4";
 const LAUNCH_URL = "/launch";
 const NAVIGATION_TIMEOUT_MS = 8_000;
 const RETRY_TIMEOUT_MS = 30_000;

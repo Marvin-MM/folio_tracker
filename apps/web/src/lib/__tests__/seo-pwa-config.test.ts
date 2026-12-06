@@ -113,4 +113,23 @@ describe("SEO & PWA configuration", () => {
       expect(urls.has(`/splash/splash-${theme}-2556x1179.png`)).toBe(true);
     }
   });
+
+  it("ships exact PNG dimensions for all PWA app icons and trimmed light/dark brand logos", () => {
+    const expectedAssets: ReadonlyArray<readonly [string, number, number]> = [
+      ["icons/icon-192.png", 192, 192],
+      ["icons/icon-512.png", 512, 512],
+      ["icons/icon-512-maskable.png", 512, 512],
+      ["icons/apple-touch-icon.png", 180, 180],
+      ["logo/folio-wordmark-light.png", 656, 200],
+      ["logo/folio-wordmark-dark.png", 656, 200],
+      ["logo/folio-mark-light.png", 256, 256],
+      ["logo/folio-mark-dark.png", 256, 256],
+    ];
+    for (const [relPath, w, h] of expectedAssets) {
+      const raster = readFileSync(path.join("public", relPath));
+      expect(raster.toString("ascii", 12, 16)).toBe("IHDR");
+      expect(raster.readUInt32BE(16)).toBe(w);
+      expect(raster.readUInt32BE(20)).toBe(h);
+    }
+  });
 });

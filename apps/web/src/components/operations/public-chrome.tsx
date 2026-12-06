@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Compass, LayoutGrid, LogIn } from "lucide-react";
-import { BrandMark } from "@/components/brand-mark";
+import { BrandLogo } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { APP_NAME } from "@/lib/constants";
@@ -27,10 +27,9 @@ export function PublicChrome({
           <div className="flex items-center gap-4">
             <Link
               href={isAuthenticated ? "/app/operations" : "/"}
-              className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-foreground"
+              className="inline-flex items-center text-foreground"
             >
-              <BrandMark />
-              <span>{APP_NAME}</span>
+              <BrandLogo height={21} priority />
             </Link>
 
             <nav aria-label="Public navigation" className="flex items-center gap-1">
