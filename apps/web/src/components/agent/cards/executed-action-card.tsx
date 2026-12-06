@@ -97,17 +97,28 @@ function bundleChangeTitle(change: WorkspaceBundleChange): string {
     case "note.create": return `Created note · ${change.title}`;
     case "note.update": return `Updated note · ${change.noteTitle}`;
     case "reminder.schedule": return `Scheduled ${change.targetType} reminder · ${change.targetTitle}`;
+    case "reminder.reschedule": return `Rescheduled ${change.targetType} reminder · ${change.targetTitle}`;
+    case "reminder.cancel": return `Cancelled ${change.targetType} reminder · ${change.targetTitle}`;
+    case "habit.create": return `Created habit · ${change.title}`;
+    case "habit.update": return `Updated habit · ${change.habitTitle}`;
+    case "habit.check_in": return `Logged ${change.entries.length} habit ${change.entries.length === 1 ? "check-in" : "check-ins"} · ${change.dateKey}`;
+    case "operation.create_draft": return `Drafted private Operation · ${change.title}`;
+    case "operation.revise_draft": return `Revised Operation · ${change.operationTitle}`;
   }
 }
 
 function bundleChangeMeta(change: WorkspaceBundleChange, timezone: string): string[] {
   return [
     "projectName" in change && change.kind !== "project.update" && change.projectName ? `Project · ${change.projectName}` : null,
+    "linkedProjectName" in change && change.linkedProjectName ? `Project · ${change.linkedProjectName}` : null,
     "assigneeName" in change && change.assigneeName ? `Assignee · ${change.assigneeName}` : null,
     "status" in change && change.status ? `Status · ${change.status.replace("_", " ")}` : null,
     "priority" in change && change.priority && change.priority !== "none" ? `Priority · ${change.priority}` : null,
+    "cadenceType" in change && change.cadenceType ? `Cadence · ${change.cadenceType.replace("_", " ")}` : null,
     "dueAtUtcMs" in change && change.dueAtUtcMs ? `Due · ${formatStamp(change.dueAtUtcMs, timezone)}` : null,
     "remindAtUtcMs" in change && change.remindAtUtcMs ? `Reminder · ${formatStamp(change.remindAtUtcMs, timezone)}` : null,
+    change.kind === "habit.check_in" ? change.entries.map((e) => `${e.habitTitle ?? "Habit"}: ${e.status}`).join(", ") : null,
+    change.kind === "operation.create_draft" ? `${change.steps.length} steps · Private Draft` : null,
   ].filter((item): item is string => Boolean(item));
 }
 
@@ -120,6 +131,10 @@ function categoryMeta(payload: AgentProposalPayload): {
     case "habit.check_in":
     case "habit.log":
       return { label: "Habits Logged", icon: CalendarCheck2, badgeText: payload.dateKey };
+    case "habit.create":
+      return { label: "Habit Created", icon: CalendarCheck2 };
+    case "habit.update":
+      return { label: "Habit Updated", icon: CalendarCheck2 };
     case "habit.month_rollover":
       return { label: "Habit Rollover", icon: Repeat2, badgeText: `${payload.sourceYearMonth} → ${payload.targetYearMonth}` };
     case "operation.create_draft":
@@ -133,6 +148,10 @@ function categoryMeta(payload: AgentProposalPayload): {
       return { label: payload.proposalType === "project.create" ? "Project Created" : "Project Updated", icon: FolderKanban };
     case "reminder.schedule":
       return { label: "Reminder Scheduled", icon: Bell };
+    case "reminder.reschedule":
+      return { label: "Reminder Rescheduled", icon: Bell };
+    case "reminder.cancel":
+      return { label: "Reminder Cancelled", icon: Bell };
     case "workspace.bundle":
       return { label: "Workspace Plan", icon: Layers, badgeText: `${payload.changes.length} changes` };
     case "task.actions":
@@ -341,12 +360,32 @@ export function ExecutedActionCard({
         </div>
       ) : null}
 
-      {payload.proposalType === "reminder.schedule" ? (
+      {payload.proposalType === "reminder.schedule" || payload.proposalType === "reminder.reschedule" ? (
         <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2">
-          <span className="font-medium text-foreground">{summary}</span>
+          <span className="font-medium text-foreground">{payload.targetTitle ?? summary}</span>
           <span className="mono-tabular text-[11px] text-reminder">
             {formatStamp(payload.remindAtUtcMs, payload.timezone || timezone)}
           </span>
+        </div>
+      ) : null}
+
+      {payload.proposalType === "reminder.cancel" ? (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+          <span className="font-medium text-foreground">{payload.targetTitle}</span>
+          <span className="text-[11px] text-muted-foreground">Cancelled</span>
+        </div>
+      ) : null}
+
+      {payload.proposalType === "habit.create" || payload.proposalType === "habit.update" ? (
+        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-2">
+          <p className="font-medium text-foreground">
+            {payload.proposalType === "habit.create" ? payload.title : (payload.title ?? payload.habitTitle)}
+          </p>
+          <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
+            {payload.cadenceType ? <span className="capitalize">Cadence · {payload.cadenceType.replace("_", " ")}</span> : null}
+            {payload.preferredTime ? <span className="mono-tabular">Time · {payload.preferredTime}</span> : null}
+            {payload.linkedProjectName ? <span>Project · {payload.linkedProjectName}</span> : null}
+          </div>
         </div>
       ) : null}
 
@@ -441,7 +480,11 @@ export function ExecutedActionCard({
             </Badge>
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Applied {payload.changes.length} step {payload.changes.length === 1 ? "revision" : "revisions"}. Review and publish in Builder.
+            {[
+              payload.metadata?.title ? `Renamed to "${payload.metadata.title}"` : null,
+              payload.changes.length > 0 ? `Applied ${payload.changes.length} step ${payload.changes.length === 1 ? "revision" : "revisions"}` : null,
+              !payload.metadata?.title && payload.changes.length === 0 ? "Updated operation metadata" : null,
+            ].filter(Boolean).join(" · ")}. Review and publish in Builder.
           </p>
         </div>
       ) : null}

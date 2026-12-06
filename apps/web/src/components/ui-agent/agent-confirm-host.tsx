@@ -70,7 +70,7 @@ export function AgentConfirmHost({
       }}
     >
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 z-[60] bg-foreground/35" />
+        <AlertDialog.Overlay className="fixed inset-0 z-[60] bg-black/45 dark:bg-black/75" />
         <AlertDialog.Content
           data-agent-hidden
           onCloseAutoFocus={(event) => {

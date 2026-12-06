@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,7 +13,13 @@ import {
 import dynamic from "next/dynamic";
 import { useQueryClient } from "@tanstack/react-query";
 import { Menu, Plus, WifiOff } from "lucide-react";
-import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable";
+import {
+  createResizableController,
+  Resizable,
+  ResizableHandle,
+  ResizablePanel,
+  type ResizableSize,
+} from "@ui-sdk/react/resizable";
 import { PandaIcon } from "@/components/agent/panda-icon";
 import { PageContextProvider } from "@/components/agent/page-context-provider";
 import { WebMcpBridgeEffect } from "@/components/agent/webmcp-bridge-effect";
@@ -64,7 +71,32 @@ const AssistantDrawer = dynamic(
 
 const dockQuery = "(min-width: 1024px)";
 const alongsideInspectorQuery = "(min-width: 1440px)";
-const closedPandaLayout = [100, 0];
+const PANDA_WIDTH_STORAGE_KEY = "folio-panda-panel-size";
+const DEFAULT_PANDA_SIZE: ResizableSize = "410px";
+const CLOSED_PANDA_LAYOUT = [100, 0];
+
+function readSavedPandaSize(): ResizableSize {
+  if (typeof window === "undefined") return DEFAULT_PANDA_SIZE;
+  try {
+    const raw = window.localStorage.getItem(PANDA_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_PANDA_SIZE;
+    const px = Number.parseFloat(raw);
+    if (Number.isFinite(px) && px >= 320 && px <= 640) return `${Math.round(px)}px`;
+  } catch {
+    // Ignore storage read errors in restricted contexts
+  }
+  return DEFAULT_PANDA_SIZE;
+}
+
+function savePandaSize(px: number): void {
+  if (typeof window === "undefined" || !Number.isFinite(px)) return;
+  const clamped = Math.round(Math.min(640, Math.max(320, px)));
+  try {
+    window.localStorage.setItem(PANDA_WIDTH_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 function subscribePanelViewport(onChange: () => void) {
   const queries = [window.matchMedia(dockQuery), window.matchMedia(alongsideInspectorQuery)];
@@ -117,10 +149,24 @@ export function WorkspaceShell({
   const [quickCaptureMounted, setQuickCaptureMounted] = useState(false);
   const [assistantMounted, setAssistantMounted] = useState(false);
   const [railHydrated, setRailHydrated] = useState(false);
-  const [pandaLayout, setPandaLayout] = useState([64, 36]);
+  const [resizableController] = useState(createResizableController);
+  const pandaPanelRef = useRef<HTMLDivElement | null>(null);
+  const savedPandaSizeRef = useRef<ResizableSize>(DEFAULT_PANDA_SIZE);
   const panelViewport = useSyncExternalStore(subscribePanelViewport, readPanelViewport, () => "compact" as const);
   const showPanda = assistantDrawerOpen && (!hasActiveDetail || panelViewport === "wide");
   const dockPanda = showPanda && panelViewport !== "compact";
+
+  useEffect(() => {
+    savedPandaSizeRef.current = readSavedPandaSize();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (dockPanda) {
+      resizableController.resize("panda-content-panel", savedPandaSizeRef.current);
+    } else {
+      resizableController.collapse("panda-content-panel");
+    }
+  }, [dockPanda, resizableController]);
 
   useEffect(() => useWorkspaceUIStore.subscribe((state) => {
     if (state.assistantDrawerOpen) setAssistantMounted(true);
@@ -402,22 +448,32 @@ export function WorkspaceShell({
           </aside>
 
           <Resizable
-            className="flex h-full max-h-full min-h-0 min-w-0 flex-1 overflow-hidden"
-            layout={dockPanda ? pandaLayout : closedPandaLayout}
+            controller={resizableController}
+            defaultLayout={CLOSED_PANDA_LAYOUT}
             disabled={!dockPanda}
-            onLayoutChange={(layout, details) => {
+            onLayoutChange={(_layout, details) => {
               if (details.source === "agent") details.cancel();
-              else if (dockPanda && (details.reason === "drag" || details.reason === "step-key")) setPandaLayout(layout);
             }}
+            onLayoutCommit={(_layout, details) => {
+              if (!dockPanda || (details.reason !== "drag" && details.reason !== "step-key")) return;
+              const width = pandaPanelRef.current?.getBoundingClientRect().width;
+              if (width && width >= 300) {
+                const clamped = Math.round(Math.min(640, Math.max(320, width)));
+                savedPandaSizeRef.current = `${clamped}px`;
+                savePandaSize(clamped);
+              }
+            }}
+            className="flex h-full max-h-full min-h-0 min-w-0 flex-1 overflow-hidden"
           >
-            <ResizablePanel id="workspace-content-panel" defaultSize={100}
-              minSize={dockPanda && hasActiveDetail ? "600px" : dockPanda ? "360px" : 0}
+            <ResizablePanel
+              id="workspace-content-panel"
+              minSize={dockPanda && hasActiveDetail ? "520px" : dockPanda ? "360px" : 0}
               className="flex h-full max-h-full min-h-0 min-w-0 overflow-hidden"
             >
               <main
                 id="main-content"
                 tabIndex={-1}
-                className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-background outline-none max-md:pb-[env(safe-area-inset-bottom)]"
+                className="folio-scroll flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-background outline-none max-md:pb-[env(safe-area-inset-bottom)]"
               >
                 {!isOnline ? (
                   <div
@@ -437,11 +493,22 @@ export function WorkspaceShell({
 
               {hasActiveDetail ? <DetailSheet timezone={liveTimezone} compact={dockPanda} /> : null}
             </ResizablePanel>
-            <ResizableHandle aria-label="Resize Panda panel" data-agent-hidden
-              className={cn("h-full w-px shrink-0 bg-border outline-none focus-visible:bg-ring focus-visible:ring-2 focus-visible:ring-ring data-dragging:bg-ring data-hovering:bg-ring", !dockPanda && "hidden")}
+            <ResizableHandle
+              aria-label="Resize Panda panel"
+              data-agent-hidden
+              className={cn(
+                "group relative z-20 -ml-1 h-full w-2 shrink-0 cursor-col-resize select-none outline-none after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-border after:transition-[width,background-color] after:duration-100 hover:after:w-0.5 hover:after:bg-ring focus-visible:after:w-0.5 focus-visible:after:bg-ring data-dragging:after:w-0.5 data-dragging:after:bg-ring",
+                !dockPanda && "hidden"
+              )}
             />
-            <ResizablePanel id="panda-content-panel" defaultSize={0} minSize={dockPanda ? "320px" : 0}
-              maxSize={dockPanda ? "560px" : 0} className="flex h-full max-h-full min-h-0 min-w-0 flex-col overflow-hidden"
+            <ResizablePanel
+              ref={pandaPanelRef}
+              id="panda-content-panel"
+              collapsible={!dockPanda}
+              collapsedSize={0}
+              minSize={dockPanda ? "320px" : 0}
+              maxSize={dockPanda ? "640px" : 0}
+              className="flex h-full max-h-full min-h-0 min-w-0 flex-col overflow-hidden"
             >
               {assistantMounted || assistantDrawerOpen ? (
                 <AssistantDrawer

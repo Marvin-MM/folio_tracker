@@ -48,6 +48,7 @@ interface CachedAgentJwt {
 interface LiveTransportContext {
   threadId: string | null;
   pageContext: ReturnType<typeof usePageContext>["pageContext"];
+  approvalMode: AgentApprovalMode;
 }
 
 async function fetchFreshAgentJwt(): Promise<CachedAgentJwt> {
@@ -95,7 +96,7 @@ export function useAgentChat(params: {
     (s) => s.setActiveAgentThreadId
   );
 
-  const liveContext = useRef<LiveTransportContext>({ threadId: activeThreadId, pageContext });
+  const liveContext = useRef<LiveTransportContext>({ threadId: activeThreadId, pageContext, approvalMode: "review" });
   const threadSelection = useRef(0);
   const threadLoad = useRef<AbortController | null>(null);
   const threadListLoad = useRef<AbortController | null>(null);
@@ -226,10 +227,12 @@ export function useAgentChat(params: {
   }, [fetchAgent, getBearerToken, refreshThreads, setActiveThreadId]);
 
   const prepareChat = useCallback<PrepareSendMessagesRequest<UIMessage>>(({ messages, body, trigger }) => {
-    const { threadId, pageContext } = liveContext.current;
+    const { threadId, pageContext, approvalMode } = liveContext.current;
+    const bodyObj = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
     return {
       body: {
-        ...body,
+        ...bodyObj,
+        approvalMode: (bodyObj.approvalMode as AgentApprovalMode | undefined) ?? approvalMode,
         ...(threadId ? { threadId } : {}),
         ...(trigger === "regenerate-message" && threadId ? { retryLastTurn: true } : {}),
         messages: messages.slice(-1),
@@ -676,10 +679,15 @@ export function useAgentChat(params: {
     [apiBase, fetchAgent, getBearerToken, queryClient, router, userId]
   );
 
+  const setLiveApprovalMode = useCallback((mode: AgentApprovalMode) => {
+    liveContext.current.approvalMode = mode;
+  }, []);
+
   const sendPrompt = useCallback(
     async (text: string, approvalMode?: AgentApprovalMode) => {
       const trimmed = text.trim();
       if (!trimmed || pendingUiTools > 0 || chat.status === "submitted" || chat.status === "streaming") return;
+      if (approvalMode) liveContext.current.approvalMode = approvalMode;
       threadLoad.current?.abort();
       threadLoad.current = null;
       setThreadLoading(false);
@@ -687,15 +695,17 @@ export function useAgentChat(params: {
       uiToolController.current?.abort();
       uiToolController.current = new AbortController();
       uiToolCalls.current.clear();
-      await chat.sendMessage({ text: trimmed }, approvalMode ? { body: { approvalMode } } : undefined);
+      const effectiveMode = approvalMode ?? liveContext.current.approvalMode;
+      await chat.sendMessage({ text: trimmed }, { body: { approvalMode: effectiveMode } });
     },
     [chat, pendingUiTools]
   );
 
-  const retryLastTurn = useCallback(async () => {
+  const retryLastTurn = useCallback(async (approvalMode?: AgentApprovalMode) => {
     if (pendingUiTools > 0 || chat.status === "submitted" || chat.status === "streaming") return;
     const hasUser = chat.messages.some((m) => m.role === "user");
     if (!hasUser) return;
+    if (approvalMode) liveContext.current.approvalMode = approvalMode;
     threadLoad.current?.abort();
     threadLoad.current = null;
     setThreadLoading(false);
@@ -704,11 +714,12 @@ export function useAgentChat(params: {
     uiToolController.current = new AbortController();
     uiToolCalls.current.clear();
     chat.clearError();
-    await chat.regenerate();
+    await chat.regenerate({ body: { approvalMode: approvalMode ?? liveContext.current.approvalMode } });
   }, [chat, pendingUiTools]);
 
   return {
     assistantPreference,
+    setLiveApprovalMode,
     messages: chat.messages,
     status: chat.status,
     uiToolsPending: pendingUiTools > 0,

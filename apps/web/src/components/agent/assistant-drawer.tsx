@@ -110,6 +110,10 @@ const TOOL_LABELS: Record<string, string> = {
   proposeOperationRevision: "Preparing private operation draft",
   findOwnedOperations: "Finding the operation",
   findWritableNotes: "Finding the note",
+  findWritableHabits: "Finding the habit",
+  findWritableReminders: "Finding active reminders",
+  proposeHabitChange: "Preparing habit change",
+  proposeReminderChange: "Preparing reminder change",
   proposeHabitCheckIn: "Preparing habit check-in",
   proposeHabitMonthRollover: "Computing monthly rollover",
   proposeOperationDraft: "Drafting private operation",
@@ -158,6 +162,7 @@ export function AssistantDrawer({
 
   const {
     assistantPreference,
+    setLiveApprovalMode,
     messages,
     historyRevision,
     status,
@@ -209,6 +214,10 @@ export function AssistantDrawer({
     },
   });
   const autoApply = approval.data === true;
+
+  useEffect(() => {
+    setLiveApprovalMode(autoApply ? "auto" : "review");
+  }, [autoApply, setLiveApprovalMode]);
 
   const isStreaming = status === "submitted" || status === "streaming" || uiToolsPending;
 
@@ -277,20 +286,20 @@ export function AssistantDrawer({
     if (isStreaming || threadLoading || saveApproval.isPending) return;
     focusComposer();
     followTranscript.current = true;
-    await sendPrompt(prompt, mode);
+    await sendPrompt(prompt, mode ?? (autoApply ? "auto" : "review"));
   };
 
   const handleSubmit = async () => {
     const trimmed = draft.trim();
     if (!trimmed || isStreaming || threadLoading || saveApproval.isPending) return;
     setDraft("");
-    await submitPrompt(trimmed);
+    await submitPrompt(trimmed, autoApply ? "auto" : "review");
   };
 
   const handleRetry = () => {
     if (isStreaming || threadLoading) return;
     followTranscript.current = true;
-    void retryLastTurn();
+    void retryLastTurn(autoApply ? "auto" : "review");
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -450,7 +459,12 @@ export function AssistantDrawer({
       payload.proposalType === "operation.revise_draft" ||
       payload.proposalType === "note.update" ||
       payload.proposalType === "project.create" ||
-      payload.proposalType === "project.update"
+      payload.proposalType === "project.update" ||
+      payload.proposalType === "habit.create" ||
+      payload.proposalType === "habit.update" ||
+      payload.proposalType === "reminder.schedule" ||
+      payload.proposalType === "reminder.reschedule" ||
+      payload.proposalType === "reminder.cancel"
     ) {
       return (
         <WorkspaceChangeCard
@@ -735,7 +749,7 @@ export function AssistantDrawer({
           const region = event.currentTarget;
           followTranscript.current = region.scrollHeight - region.scrollTop - region.clientHeight < 48;
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3"
+        className="folio-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3"
       >
         {messages.length === 0 ? (
           <div className="flex flex-col space-y-4 py-2">
@@ -881,41 +895,46 @@ export function AssistantDrawer({
 
       {/* Composer Footer */}
       <footer className="shrink-0 border-t border-border bg-card p-2.5">
-        <div className="flex items-end gap-1.5 rounded-md border border-input bg-background p-1.5 focus-within:ring-1 focus-within:ring-ring">
+        <div className="flex flex-col rounded-lg border border-input bg-background transition-shadow focus-within:ring-1 focus-within:ring-ring">
           <textarea
             ref={attachComposer}
-            rows={1}
+            rows={2}
             maxLength={8000}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
             aria-label="Message Panda"
-            placeholder="Ask Panda…"
-            className="max-h-[min(9rem,28dvh)] min-h-9 min-w-0 flex-1 field-sizing-content resize-none overflow-y-auto overscroll-contain bg-transparent px-1.5 py-1 text-base md:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            placeholder="Ask Panda to organize, edit, chart, or draft…"
+            className="folio-scroll max-h-[min(10.5rem,30dvh)] min-h-[2.75rem] w-full field-sizing-content resize-none overflow-y-auto overscroll-contain bg-transparent px-2.5 pt-2 pb-1 text-base md:text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          <Button
-            type="button"
-            size={isStreaming ? "sm" : "icon"}
-            variant={isStreaming ? "outline" : "default"}
-            aria-label={isStreaming ? "Stop generating" : "Send message"}
-            aria-disabled={!isStreaming && (!draft.trim() || threadLoading || saveApproval.isPending)}
-            onClick={() => {
-              if (isStreaming) {
-                focusComposer();
-                void stop();
-              } else {
-                void handleSubmit();
-              }
-            }}
-            className={isStreaming
-              ? "h-9 shrink-0 gap-1 border-overdue/40 bg-overdue/10 px-2.5 text-xs text-overdue hover:bg-overdue/15 md:h-8"
-              : "size-9 shrink-0 aria-disabled:opacity-50 md:size-8"}
-          >
-            {isStreaming ? <>
-              <Square className="size-3 fill-current" aria-hidden="true" />
-              Stop
-            </> : <ArrowUp className="size-3.5" aria-hidden="true" />}
-          </Button>
+          <div className="flex items-center justify-between gap-2 px-2 pb-1.5 pt-0.5">
+            <span className="truncate text-[10px] text-muted-foreground/80">
+              {autoApply ? "Auto Mode · instant execution" : "Review Mode · asks first"}
+            </span>
+            <Button
+              type="button"
+              size={isStreaming ? "sm" : "icon"}
+              variant={isStreaming ? "outline" : "default"}
+              aria-label={isStreaming ? "Stop generating" : "Send message"}
+              aria-disabled={!isStreaming && (!draft.trim() || threadLoading || saveApproval.isPending)}
+              onClick={() => {
+                if (isStreaming) {
+                  focusComposer();
+                  void stop();
+                } else {
+                  void handleSubmit();
+                }
+              }}
+              className={isStreaming
+                ? "h-8 shrink-0 gap-1 border-overdue/40 bg-overdue/10 px-2.5 text-xs text-overdue hover:bg-overdue/15 md:h-7"
+                : "size-8 shrink-0 rounded-md aria-disabled:opacity-50 md:size-7"}
+            >
+              {isStreaming ? <>
+                <Square className="size-3 fill-current" aria-hidden="true" />
+                Stop
+              </> : <ArrowUp className="size-3.5" aria-hidden="true" />}
+            </Button>
+          </div>
         </div>
         <AgentSwitch
           label="Auto Mode (Full Access)"
@@ -935,6 +954,7 @@ export function AssistantDrawer({
               details.cancel();
               setAutoConfirmOpen(true);
             } else {
+              setLiveApprovalMode("review");
               saveApproval.mutate(false);
             }
           }}
@@ -947,7 +967,10 @@ export function AssistantDrawer({
         open={autoConfirmOpen}
         pending={saveApproval.isPending}
         onOpenChange={setAutoConfirmOpen}
-        onConfirm={() => saveApproval.mutate(true)}
+        onConfirm={async () => {
+          const enabled = await saveApproval.mutateAsync(true);
+          setLiveApprovalMode(enabled ? "auto" : "review");
+        }}
       />
     </aside>
   );

@@ -14,7 +14,7 @@ export interface AutoModeConfirmDialogProps {
   readonly open: boolean;
   readonly pending?: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onConfirm: () => void;
+  readonly onConfirm: () => void | Promise<unknown>;
 }
 
 export function AutoModeConfirmDialog({
@@ -28,12 +28,12 @@ export function AutoModeConfirmDialog({
       open={open}
       onOpenChange={(next, details) => {
         if (!next && details.returnValue === "confirm") {
-          onConfirm();
+          void onConfirm();
         }
         onOpenChange(next);
       }}
     >
-      <AlertDialogBackdrop className="fixed inset-0 z-[70] bg-foreground/40 backdrop-blur-[1px] transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
+      <AlertDialogBackdrop className="fixed inset-0 z-[70] bg-black/45 dark:bg-black/75 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0" />
       <AlertDialogContent
         data-agent-hidden=""
         className="fixed top-1/2 left-1/2 z-[70] w-[min(calc(100vw-2rem),28rem)] -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl transition-[opacity,scale] duration-150 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0"

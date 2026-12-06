@@ -14,6 +14,13 @@ function title(change: WorkspaceBundleChange) {
     case "note.create": return `New note · ${change.title}`;
     case "note.update": return `Edit note · ${change.noteTitle}`;
     case "reminder.schedule": return `Reminder for ${change.targetType} · ${change.targetTitle}`;
+    case "reminder.reschedule": return `Reschedule ${change.targetType} reminder · ${change.targetTitle}`;
+    case "reminder.cancel": return `Cancel ${change.targetType} reminder · ${change.targetTitle}`;
+    case "habit.create": return `New habit · ${change.title}`;
+    case "habit.update": return `Edit habit · ${change.habitTitle}`;
+    case "habit.check_in": return `Habit check-in · ${change.dateKey} (${change.entries.length})`;
+    case "operation.create_draft": return `New private Operation draft · ${change.title}`;
+    case "operation.revise_draft": return `Revise Operation · ${change.operationTitle}`;
   }
 }
 
@@ -21,22 +28,31 @@ function details(change: WorkspaceBundleChange, timezone: string) {
   const stamp = (ms: number) => formatInTimeZone(ms, timezone, "EEE, MMM d, yyyy · HH:mm zzz");
   return [
     "projectName" in change && change.kind !== "project.update" && change.projectName && `Project · ${change.projectName}`,
+    "linkedProjectName" in change && change.linkedProjectName && `Project · ${change.linkedProjectName}`,
     change.kind === "project.update" && change.name && `New name · ${change.name}`,
-    (change.kind === "task.update" || change.kind === "note.update") && change.title && `New title · ${change.title}`,
+    (change.kind === "task.update" || change.kind === "note.update" || change.kind === "habit.update") && change.title && `New title · ${change.title}`,
     "description" in change && change.description !== undefined &&
       (change.description || (change.kind.endsWith(".update") && "Clear description")),
     "assigneeId" in change && change.assigneeId !== undefined &&
       (change.assigneeId ? `Assignee · ${change.assigneeName ?? "Me"}` : change.kind === "task.update" && "Unassign task"),
     "status" in change && change.status && `Status · ${change.status.replace("_", " ")}`,
     "priority" in change && change.priority && `Priority · ${change.priority}`,
+    "cadenceType" in change && change.cadenceType && `Cadence · ${change.cadenceType.replace("_", " ")}`,
+    "preferredTime" in change && change.preferredTime && `Preferred time · ${change.preferredTime}`,
     "dueAtUtcMs" in change && change.dueAtUtcMs !== undefined &&
       (change.dueAtUtcMs ? `Due · ${stamp(change.dueAtUtcMs)}` : change.kind === "task.update" && "Clear due date"),
     "remindAtUtcMs" in change && change.remindAtUtcMs && `Remind · ${stamp(change.remindAtUtcMs)}`,
-    "tags" in change && change.tags.length > 0 && `Tags · ${change.tags.join(", ")}`,
+    "tags" in change && Array.isArray(change.tags) && change.tags.length > 0 && `Tags · ${change.tags.join(", ")}`,
     "append" in change && change.append && `Append · ${change.append}`,
     "content" in change && change.content !== undefined &&
       (change.content ? `${change.kind === "note.update" ? "Replace content · " : ""}${change.content}`
         : change.kind === "note.update" && "Clear note content"),
+    change.kind === "habit.check_in" && change.entries.map((e) => `${e.habitTitle ?? "Habit"}: ${e.status}`).join(" · "),
+    change.kind === "operation.create_draft" && `${change.steps.length} ${change.steps.length === 1 ? "step" : "steps"} · private draft`,
+    change.kind === "operation.revise_draft" && [
+      change.metadata?.title && `New title · ${change.metadata.title}`,
+      change.changes.length > 0 && `${change.changes.length} step ${change.changes.length === 1 ? "revision" : "revisions"}`,
+    ].filter(Boolean).join(" · "),
   ].filter((value): value is string => typeof value === "string" && value.length > 0);
 }
 
