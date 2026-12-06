@@ -1,4 +1,5 @@
 import type {
+  AffectedEntityRef,
   AgentAffectedDomain,
   AgentApprovalMode,
   AgentProposalPayload,
@@ -21,6 +22,7 @@ export interface WorkspaceExecutionResult {
   readonly beforeSnapshot: Record<string, unknown>;
   readonly afterSnapshot: Record<string, unknown>;
   readonly createdEntityUrl?: string;
+  readonly affectedEntities?: readonly AffectedEntityRef[];
   readonly indexItems: readonly EntityToIndex[];
 }
 

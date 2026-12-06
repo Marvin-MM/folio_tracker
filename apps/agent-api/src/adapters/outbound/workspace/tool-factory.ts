@@ -1,11 +1,14 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import {
+  CreateHabitProposalSchema,
   CreateNoteProposalSchema,
   CreateProjectProposalSchema,
+  UpdateHabitProposalSchema,
   UpdateNoteProposalSchema,
   UpdateProjectProposalSchema,
   CreateOperationDraftProposalSchema,
+  OperationMetadataPatchSchema,
   ReviseOperationDraftProposalSchema,
   HabitCheckInProposalSchema,
   HabitMonthRolloverProposalSchema,
@@ -15,7 +18,6 @@ import {
   TaskActionsProposalSchema,
   VisualReportInputSchema,
   WorkspaceBundleInputSchema,
-  WorkspaceCreateBundleInputSchema,
   WorkspaceAnalyticsInputSchema,
   WorkspaceReadInputSchema,
   uiActInputSchema,
@@ -49,8 +51,8 @@ import { zonedWallClockToUtcMs } from "@repo/core/lib/reminder-presets";
 import { AgentDomainError, AgentValidationError } from "../../../domain/errors/agent-errors";
 import type { ProposalLifecycleService } from "../../../application/services/proposal-lifecycle-service";
 import { evaluateAutoExecutionPolicy, mentions, resolveRequestedTaskTitle, type AutoApprovalHabit } from "../../../domain/policies/auto-approval-policy";
-import { getTaskRequestRequirements, getWorkspaceBundleRequirements, hasExistingWorkspaceTarget } from "../../../domain/policies/prompt-policy";
-import { completeExplicitBundleFields, explicitBundleLocalTime, validateWorkspaceBundleScope } from "../../../domain/policies/workspace-bundle-policy";
+import { getTaskRequestRequirements, getWorkspaceBundleRequirements } from "../../../domain/policies/prompt-policy";
+import { bundleTimesMatchRequest, completeExplicitBundleFields, explicitBundleLocalTime, validateWorkspaceBundleScope } from "../../../domain/policies/workspace-bundle-policy";
 import { wrapUntrustedData } from "../../../domain/policies/prompt-guard-policy";
 import {
   matchHabitByName,
@@ -80,6 +82,8 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   "findWritableTasks",
   "findWritableProjects",
   "findWritableNotes",
+  "findWritableHabits",
+  "findWritableReminders",
   "findAssignableMembers",
   "resolveLocalTimes",
   "getHabitsForDate",
@@ -94,6 +98,8 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   "proposeNoteCreate",
   "proposeNoteUpdate",
   "proposeProjectChange",
+  "proposeReminderChange",
+  "proposeHabitChange",
   "proposeWorkspaceBundle",
   "proposeHabitCheckIn",
   "proposeHabitMonthRollover",
@@ -159,9 +165,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         if (utcMs != null && roundTrip?.dateKey === requested.date && roundTrip.localTime === requested.time) resolvedTimes.add(utcMs);
       }
     }
-    const newProjectOnly = requirements.projectCreate && requirements.relatedToNewProject && !requirements.projectUpdate &&
-      !hasExistingWorkspaceTarget(scopeText);
-    const bundleInput = newProjectOnly ? WorkspaceCreateBundleInputSchema : WorkspaceBundleInputSchema;
+    const bundleInput = WorkspaceBundleInputSchema;
     const readSharedTitle = (title: string, projectId: string | null) => {
       if (!projectId) return title;
       return wrapUntrustedData(title, "shared-project-title");
@@ -365,11 +369,35 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Find editable notes by title. Returns matching IDs and optional project IDs.",
         inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
         execute: async ({ title }) => {
+          hasVerifiedReadInTurn = true;
           const matches = await workspace.findWritableNotes(verifiedUserId, title);
           const exact = title ? matches.filter((entry) => isRequestedTitle(entry.title, title)) : [];
           return title && exact.length
             ? exact.map((entry) => ({ ...entry, title }))
             : matches.map((entry) => ({ ...entry, title: readSharedTitle(entry.title, entry.projectId) }));
+        },
+      }),
+
+      findWritableHabits: tool({
+        description: "Find the user's habits by title (active by default, or set includeArchived to search archived habits). Returns habit IDs, titles, cadences, preferred times, categories, and linkedProjectId.",
+        inputSchema: z.object({
+          title: z.string().trim().min(1).max(160).optional(),
+          includeArchived: z.boolean().default(false),
+        }),
+        execute: async ({ title, includeArchived }) => {
+          hasVerifiedReadInTurn = true;
+          return workspace.findWritableHabits(verifiedUserId, title, includeArchived);
+        },
+      }),
+
+      findWritableReminders: tool({
+        description: "Find the user's active reminders (scheduled, pending_far, or snoozed) optionally filtered by task or note title. Returns reminderId, targetType, targetId, targetTitle, remindAtUtcMs, status, and version.",
+        inputSchema: z.object({
+          query: z.string().trim().min(1).max(160).optional(),
+        }),
+        execute: async ({ query }) => {
+          hasVerifiedReadInTurn = true;
+          return workspace.findWritableReminders(verifiedUserId, query);
         },
       }),
 
@@ -834,26 +862,27 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             const task = action.kind === "create" || !action.taskId
               ? null
               : await workspace.getTaskForProposal(verifiedUserId, action.taskId);
-            if (task && action.projectId != null && action.projectId !== task.projectId) {
-              throw new AgentValidationError("This task belongs to a different project.");
-            }
-            const projectId = task ? task.projectId : action.projectId;
-            const project = projectId
-              ? await workspace.assertCanWriteProject(verifiedUserId, projectId)
+            const targetProjectId = task
+              ? (action.projectId !== undefined ? action.projectId : task.projectId)
+              : action.projectId;
+            const project = targetProjectId
+              ? await workspace.assertCanWriteProject(verifiedUserId, targetProjectId)
               : null;
-            if (action.assigneeId && !project) {
+            const resolvedAssigneeId = action.assigneeId === "self" ? verifiedUserId : action.assigneeId;
+            if (resolvedAssigneeId && !project) {
               throw new AgentValidationError("Choose a project before assigning a task.");
             }
-            const assignee = action.assigneeId && project
-              ? await workspace.getAssignableMember(verifiedUserId, project.id, action.assigneeId)
+            const assignee = resolvedAssigneeId && project
+              ? await workspace.getAssignableMember(verifiedUserId, project.id, resolvedAssigneeId)
               : null;
             return {
               ...action,
+              assigneeId: resolvedAssigneeId,
               title: action.kind === "create" ? resolveRequestedTaskTitle(ctx.userText ?? "", action.title) :
                 action.kind === "update" ? action.title : (task?.title ?? action.title),
               taskTitle: task?.title,
               expectedUpdatedAt: task?.updatedAt,
-              projectId: project?.id ?? null,
+              projectId: task ? (action.projectId !== undefined ? (project?.id ?? null) : task.projectId) : (project?.id ?? null),
               projectName: project?.name ?? null,
               assigneeName: assignee?.name ?? null,
               timezone: userTimezone,
@@ -909,10 +938,10 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       }),
 
       proposeNoteUpdate: tool({
-        description: "Propose a rename or update of an existing note. For additions use append and preserve the current content.",
-        inputSchema: UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true })
+        description: "Propose a rename, edit, tag update, or project move for an existing note. For additions use append and preserve the current content.",
+        inputSchema: UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true, tags: true, projectId: true })
           .extend({ summary: z.string().trim().min(1).max(240) }),
-        execute: async ({ summary, noteId, title, append, content }) => {
+        execute: async ({ summary, noteId, title, append, content, tags, projectId }) => {
           if (append !== undefined && content !== undefined) {
             throw new AgentValidationError("Choose to append or replace the note content.");
           }
@@ -920,15 +949,141 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           if (note.projectId) {
             await workspace.assertCanWriteProject(verifiedUserId, note.projectId);
           }
+          let projectName: string | null | undefined = undefined;
+          if (projectId !== undefined) {
+            if (projectId) {
+              const proj = await workspace.assertCanWriteProject(verifiedUserId, projectId);
+              projectName = proj.name;
+            } else {
+              projectName = null;
+            }
+          }
           const nextTitle = title === note.title ? undefined : title;
           const nextContent = content === note.content ? undefined : content;
-          if (nextTitle === undefined && append === undefined && nextContent === undefined) {
+          const nextProjectId = projectId === note.projectId ? undefined : projectId;
+          if (nextTitle === undefined && append === undefined && nextContent === undefined && tags === undefined && nextProjectId === undefined) {
             throw new AgentValidationError("Specify what should change in the note.");
           }
           return persistProposal(summary, {
             proposalType: "note.update", noteId, noteTitle: note.title, expectedUpdatedAt: note.updatedAt,
-            title: nextTitle, append, content: nextContent,
+            title: nextTitle, append, content: nextContent, tags,
+            projectId: nextProjectId,
+            ...(nextProjectId !== undefined ? { projectName } : {}),
           });
+        },
+      }),
+
+      proposeReminderChange: tool({
+        description: "Schedule a reminder on an existing task or note, reschedule an existing reminder to a new future time, or cancel an existing reminder. Resolve local times with resolveLocalTimes and find existing reminders with findWritableReminders.",
+        inputSchema: z.discriminatedUnion("action", [
+          z.object({
+            action: z.literal("schedule"),
+            summary: z.string().trim().min(1).max(240),
+            targetType: z.enum(["task", "note"]),
+            targetId: z.string().min(1).max(128),
+            remindAtUtcMs: z.number().int().positive(),
+          }),
+          z.object({
+            action: z.literal("reschedule"),
+            summary: z.string().trim().min(1).max(240),
+            reminderId: z.string().min(1).max(128),
+            remindAtUtcMs: z.number().int().positive(),
+          }),
+          z.object({
+            action: z.literal("cancel"),
+            summary: z.string().trim().min(1).max(240),
+            reminderId: z.string().min(1).max(128),
+          }),
+        ]),
+        execute: async (input) => {
+          if (input.action === "schedule") {
+            if (input.remindAtUtcMs <= Date.now()) {
+              throw new AgentValidationError("Reminder time must be in the future.");
+            }
+            const target = input.targetType === "task"
+              ? await workspace.getTaskForProposal(verifiedUserId, input.targetId)
+              : await workspace.getWritableNote(verifiedUserId, input.targetId);
+            return persistProposal(input.summary, {
+              proposalType: "reminder.schedule",
+              targetType: input.targetType,
+              targetId: target.id,
+              targetTitle: target.title,
+              remindAtUtcMs: input.remindAtUtcMs,
+              timezone: userTimezone,
+            });
+          }
+          const { reminder, targetType, targetTitle } = await workspace.getOwnedReminder(verifiedUserId, input.reminderId);
+          if (input.action === "reschedule") {
+            if (input.remindAtUtcMs <= Date.now()) {
+              throw new AgentValidationError("Reminder time must be in the future.");
+            }
+            return persistProposal(input.summary, {
+              proposalType: "reminder.reschedule",
+              reminderId: reminder.id,
+              expectedVersion: reminder.version,
+              targetType,
+              targetTitle,
+              remindAtUtcMs: input.remindAtUtcMs,
+              timezone: userTimezone,
+            });
+          }
+          return persistProposal(input.summary, {
+            proposalType: "reminder.cancel",
+            reminderId: reminder.id,
+            expectedVersion: reminder.version,
+            targetType,
+            targetTitle,
+            previousRemindAtUtcMs: reminder.remindAt,
+          });
+        },
+      }),
+
+      proposeHabitChange: tool({
+        description: "Create a new habit (omit habitId) OR edit an existing habit's title, description, category, cadenceType, scheduledDays, weeklyTargetCount, preferredTime, energyNeed, place, tags, linkedProjectId, autoSyncDailyTask, or archive status (pass habitId from findWritableHabits or prior executed turn).",
+        inputSchema: CreateHabitProposalSchema.omit({ proposalType: true, linkedProjectName: true })
+          .partial()
+          .extend({
+            summary: z.string().trim().min(1).max(240),
+            habitId: UpdateHabitProposalSchema.shape.habitId.optional(),
+            isArchived: z.boolean().optional(),
+          }),
+        execute: async ({ summary, habitId, isArchived, ...fields }) => {
+          let linkedProjectName: string | null | undefined = undefined;
+          if (fields.linkedProjectId !== undefined) {
+            if (fields.linkedProjectId) {
+              const proj = await workspace.assertCanWriteProject(verifiedUserId, fields.linkedProjectId);
+              linkedProjectName = proj.name;
+            } else {
+              linkedProjectName = null;
+            }
+          }
+          if (!habitId) {
+            if (!fields.title?.trim()) {
+              throw new AgentValidationError("A habit title is required to create a new habit.");
+            }
+            const payload = CreateHabitProposalSchema.parse({
+              proposalType: "habit.create",
+              ...fields,
+              title: fields.title.trim(),
+              linkedProjectName: linkedProjectName ?? null,
+            });
+            return persistProposal(summary, payload);
+          }
+          const existing = await workspace.getOwnedHabit(verifiedUserId, habitId);
+          const hasAnyField = Object.values(fields).some((v) => v !== undefined) || isArchived !== undefined;
+          if (!hasAnyField) {
+            throw new AgentValidationError("Specify what should change in the habit.");
+          }
+          const payload = UpdateHabitProposalSchema.parse({
+            proposalType: "habit.update",
+            habitId: existing.id,
+            habitTitle: existing.title,
+            expectedUpdatedAt: existing.updatedAt,
+            ...fields,
+            ...(fields.linkedProjectId !== undefined ? { linkedProjectName } : {}),
+            ...(isArchived !== undefined ? { isArchived } : {}),
+          });
+          return persistProposal(summary, payload);
         },
       }),
 
@@ -957,24 +1112,26 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       }),
 
       proposeWorkspaceBundle: tool({
-        description: "Prepare one atomic proposal for multiple project, task, note or reminder changes. Include the whole request. Use a prior item's local id in projectRef or targetRef for dependencies. Use UTC times returned by resolveLocalTimes when needed. The server can attach one explicit date and time to a clearly requested new task or note reminder.",
+        description: "Prepare ONE atomic proposal for any combination of related/nested AND unrelated project, task, note, reminder, habit, habit check-in, and Operation changes (up to 24 changes). Include the whole request. Use a prior item's local id in projectRef, targetRef, linkedProjectRef, or habitRef for dependencies; omit projectRef for unrelated standalone/personal items. Use UTC times returned by resolveLocalTimes when explicit times are mentioned.",
         inputSchema: bundleInput,
         execute: async ({ changes }) => {
           const text = ctx.requestedScopeText ?? ctx.userText ?? "";
           let completed: typeof changes;
-          let payload: Awaited<ReturnType<typeof prepareWorkspaceBundle>>;
+          let prepared: Awaited<ReturnType<typeof prepareWorkspaceBundle>>;
           try {
             completed = completeExplicitBundleFields(text, changes, resolvedTimes);
             validateWorkspaceBundleScope(text, completed);
-            for (const change of completed) {
+            prepared = await prepareWorkspaceBundle(workspace, verifiedUserId, userTimezone, text,
+              completed, () => {});
+            const getLocal = (ts: number) => workspace.getLocalDateInfo(userTimezone, ts);
+            const hasUnresolvedTime = completed.some((change) => {
               const due = "dueAtUtcMs" in change ? change.dueAtUtcMs : null;
               const reminder = "remindAtUtcMs" in change ? change.remindAtUtcMs : null;
-              if ([due, reminder].some((time) => time != null && !resolvedTimes.has(time))) {
-                throw new AgentValidationError("Resolve the requested local times before preparing the plan.");
-              }
+              return [due, reminder].some((time) => time != null && !resolvedTimes.has(time));
+            });
+            if (hasUnresolvedTime && !bundleTimesMatchRequest(text, prepared.payload.changes, getLocal)) {
+              throw new AgentValidationError("Resolve the requested local times with resolveLocalTimes before preparing the plan.");
             }
-            payload = await prepareWorkspaceBundle(workspace, verifiedUserId, userTimezone, text,
-              completed, () => {});
           } catch (error) {
             if (!(error instanceof AgentDomainError) || error.statusCode >= 500) throw error;
             return {
@@ -983,7 +1140,11 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               nextStep: "No changes were made. Call proposeWorkspaceBundle again with the complete corrected plan, or ask the user about any ambiguity.",
             };
           }
-          return persistProposal(`Workspace plan · ${completed.length} ${completed.length === 1 ? "change" : "changes"}`, payload);
+          return persistProposal(
+            `Workspace plan · ${completed.length} ${completed.length === 1 ? "change" : "changes"}`,
+            prepared.payload,
+            { hasSecretBlockers: prepared.hasSecretBlockers },
+          );
         },
       }),
 
@@ -1165,39 +1326,50 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       }),
 
       proposeOperationRevision: tool({
-        description: "Implement specific step edits after reading getOperationDetails. Save privately. Make a private revision copy if the original is shared. Use existing step keys for update, move and remove. Null afterStepKey inserts at the beginning, omitted appends.",
+        description: "Edit an owned Operation's metadata (title, summary, domain, difficulty, estimatedMinutes, tags, prerequisites, variables) and/or steps (add, update, move, remove) after reading getOperationDetails. Save privately. Make a private revision copy if the original is shared. Use existing step keys for update, move and remove. Null afterStepKey inserts at the beginning, omitted appends.",
         inputSchema: z.object({
           summary: z.string().trim().min(1).max(240),
           operationId: ReviseOperationDraftProposalSchema.shape.operationId,
-          expectedEditVersion: ReviseOperationDraftProposalSchema.shape.expectedEditVersion,
-          changes: ReviseOperationDraftProposalSchema.shape.changes,
+          expectedEditVersion: ReviseOperationDraftProposalSchema.shape.expectedEditVersion.optional(),
+          metadata: OperationMetadataPatchSchema.optional(),
+          changes: ReviseOperationDraftProposalSchema.shape.changes.default([]),
         }),
-        execute: async ({ summary, operationId, expectedEditVersion, changes }) => {
+        execute: async ({ summary, operationId, expectedEditVersion, metadata, changes = [] }) => {
           const detail = await workspace.operationService.getOperationDetail(verifiedUserId, operationId);
           const operation = detail.operation;
           if (operation.ownerId !== verifiedUserId || operation.isArchived) {
             throw new AgentValidationError("Choose an active operation you own.");
           }
-          if (operation.editVersion !== expectedEditVersion) {
+          if (expectedEditVersion !== undefined && operation.editVersion !== expectedEditVersion) {
             throw new AgentValidationError("Read the operation again before proposing a revision.");
           }
-          const steps = workspace.buildOperationRevisionSteps(detail.currentVersion.steps, changes);
+          const hasMeta = Boolean(metadata && Object.values(metadata).some((v) => v !== undefined));
+          if (!hasMeta && changes.length === 0) {
+            throw new AgentValidationError("Specify at least one metadata edit or step change for this Operation.");
+          }
+          const steps = changes.length > 0
+            ? workspace.buildOperationRevisionSteps(detail.currentVersion.steps, changes)
+            : detail.currentVersion.steps;
           const report = scanOperationForSecrets({
-            title: operation.title, summary: operation.summary, steps,
-            variables: detail.currentVersion.variables, prerequisites: detail.currentVersion.prerequisites,
+            title: metadata?.title ?? operation.title,
+            summary: metadata?.summary ?? operation.summary,
+            steps,
+            variables: detail.currentVersion.variables,
+            prerequisites: detail.currentVersion.prerequisites,
           });
           if (report.blockers.length) throw new AgentValidationError("Remove hardcoded secrets from the revision before saving it.");
           return persistProposal(summary, {
             proposalType: "operation.revise_draft",
             operationId,
             operationTitle: operation.title,
-            expectedEditVersion,
+            expectedEditVersion: operation.editVersion,
             saveAsCopy: !await workspace.canReviseOperationInPlace(verifiedUserId, operation),
+            metadata,
             changes,
             secretScanFindings: report.findings.slice(0, 50).map((finding) => ({
               field: finding.location, ruleId: finding.ruleId, label: finding.ruleLabel, snippet: finding.redactedMatch,
             })),
-          });
+          }, { hasSecretBlockers: report.blockers.length > 0 });
         },
       }),
 

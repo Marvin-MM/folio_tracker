@@ -335,13 +335,76 @@ export class RunAgentTurnUseCase {
       : "");
     const simpleTabNavigation = isSimpleTabNavigation(lastUserText);
     if (simpleTabNavigation && continuationParts.some((part) => part.type === "tool-ui_act")) finalUiResponse = true;
+    const threadProposals = await repo.listProposalsForThread(userId, thread.id).catch(() => []);
+    const proposalsById = new Map(threadProposals.map((item) => [item.id, item]));
+    const extractAffectedEntities = (
+      proposalId: string,
+      executionObj?: unknown,
+    ): Array<{ entityType: string; id: string; title?: string; action?: string }> => {
+      if (executionObj && typeof executionObj === "object" && "affectedEntities" in executionObj) {
+        const list = (executionObj as { affectedEntities?: unknown }).affectedEntities;
+        if (Array.isArray(list) && list.length > 0) {
+          return list as Array<{ entityType: string; id: string; title?: string; action?: string }>;
+        }
+      }
+      const record = proposalsById.get(proposalId);
+      const rawAfter = record?.actionLog?.afterSnapshotJson;
+      if (!rawAfter) return [];
+      try {
+        const snap = JSON.parse(rawAfter) as Record<string, unknown>;
+        if (Array.isArray(snap.affectedEntities) && snap.affectedEntities.length > 0) {
+          return snap.affectedEntities as Array<{ entityType: string; id: string; title?: string; action?: string }>;
+        }
+        const entities: Array<{ entityType: string; id: string }> = [];
+        const collect = (s: Record<string, unknown>) => {
+          if (typeof s.projectId === "string") entities.push({ entityType: "project", id: s.projectId });
+          if (Array.isArray(s.createdTaskIds)) for (const id of s.createdTaskIds) if (typeof id === "string") entities.push({ entityType: "task", id });
+          if (Array.isArray(s.updatedTaskIds)) for (const id of s.updatedTaskIds) if (typeof id === "string") entities.push({ entityType: "task", id });
+          if (typeof s.createdNoteId === "string") entities.push({ entityType: "note", id: s.createdNoteId });
+          if (typeof s.updatedNoteId === "string") entities.push({ entityType: "note", id: s.updatedNoteId });
+          if (typeof s.createdHabitId === "string") entities.push({ entityType: "habit", id: s.createdHabitId });
+          if (typeof s.updatedHabitId === "string") entities.push({ entityType: "habit", id: s.updatedHabitId });
+          if (typeof s.createdOperationId === "string") entities.push({ entityType: "operation", id: s.createdOperationId });
+          if (typeof s.operationId === "string") entities.push({ entityType: "operation", id: s.operationId });
+          if (typeof s.reminderId === "string") entities.push({ entityType: "reminder", id: s.reminderId });
+          if (Array.isArray(s.createdReminderIds)) for (const id of s.createdReminderIds) if (typeof id === "string") entities.push({ entityType: "reminder", id });
+          if (Array.isArray(s.actions)) {
+            for (const sub of s.actions) {
+              if (sub && typeof sub === "object" && "afterSnapshot" in sub && sub.afterSnapshot && typeof sub.afterSnapshot === "object") {
+                collect(sub.afterSnapshot as Record<string, unknown>);
+              }
+            }
+          }
+        };
+        collect(snap);
+        return entities;
+      } catch {
+        return [];
+      }
+    };
+
     const previousAssistant = conversation.slice(0, lastUserIndex).findLast(({ role }) => role === "assistant");
     const priorProposalId = previousAssistant && getPersistedParts(previousAssistant.partsJson).flatMap((part) => {
       const output = part.output;
       return output !== null && typeof output === "object" && "proposalId" in output && typeof output.proposalId === "string"
         ? [output.proposalId] : [];
     }).at(-1);
-    const liveProposal = priorProposalId ? await repo.getProposalForUser(userId, priorProposalId) : null;
+    const liveProposal = priorProposalId ? (proposalsById.get(priorProposalId) ?? await repo.getProposalForUser(userId, priorProposalId)) : null;
+
+    const priorProposalTypes: string[] = [];
+    if (liveProposal && (liveProposal.status === "executed" || liveProposal.status === "pending")) {
+      priorProposalTypes.push(liveProposal.proposalType);
+      try {
+        const parsedPayload = JSON.parse(liveProposal.payloadJson) as { proposalType?: string; changes?: Array<{ kind?: string }> };
+        if (parsedPayload.proposalType === "workspace.bundle" && Array.isArray(parsedPayload.changes)) {
+          for (const c of parsedPayload.changes) {
+            if (typeof c.kind === "string") priorProposalTypes.push(c.kind);
+          }
+        }
+      } catch {
+        // Ignore malformed legacy payload JSON
+      }
+    }
 
     const checkpoint = compactedThrough ?? thread.compactedUpToMessageId;
     const start = checkpoint ? persisted.findIndex(({ id }) => id === checkpoint) + 1 : 0;
@@ -366,10 +429,17 @@ export class RunAgentTurnUseCase {
         if (part.state !== "output-available" || !part.type || output === undefined) return [];
         if (output && typeof output === "object" && "proposalId" in output) {
           const proposal = output as Record<string, unknown>;
-          const facts = { type: proposal.proposalType,
-            status: liveProposal && liveProposal.id === proposal.proposalId ? liveProposal.status : proposal.status,
-            summary: proposal.summary, payload: proposal.payload };
-          return [{ type: "text", text: wrapUntrustedData(JSON.stringify(facts).slice(0, 2_500), "prior-proposal") }];
+          const pid = String(proposal.proposalId);
+          const matchedRecord = proposalsById.get(pid);
+          const entities = extractAffectedEntities(pid, proposal.execution);
+          const facts = {
+            type: proposal.proposalType,
+            status: matchedRecord?.status ?? (liveProposal && liveProposal.id === pid ? liveProposal.status : proposal.status),
+            summary: proposal.summary,
+            ...(entities.length > 0 ? { entities } : {}),
+            payload: proposal.payload,
+          };
+          return [{ type: "text", text: wrapUntrustedData(JSON.stringify(facts).slice(0, 3_200), "prior-proposal") }];
         }
         if (!isContinuation || !isCurrentTurn) return [];
         if (!finalUiResponse && message.id === last?.id && isClientTool(part)) return [part];
@@ -422,10 +492,13 @@ export class RunAgentTurnUseCase {
       activeProjectId: request.pageContext?.activeProjectId ?? undefined,
       activeEntityId: request.pageContext?.activeEntityId ?? undefined,
       abortSignal,
-    }), routingText, request.pageContext);
+    }), routingText, request.pageContext, priorProposalTypes);
     if (finalUiResponse) {
       tools = Object.fromEntries(Object.entries(tools).filter(([name]) => !name.startsWith("ui_")));
     }
+    const activeModeDirective = !isContinuation && request.approvalMode === "auto"
+      ? "\nAuto apply is enabled (CURRENT MODE: AUTO MODE / Full Access). Execute clear requested workspace changes directly using the normal proposal tools — the server applies them automatically and returns status \"executed\" (even if earlier turns in this chat ran in Review Mode). Do not ask the user to click Approve when the tool returned status \"executed\"; confirm concisely what was applied and note that Undo is available. Operations are always saved strictly as Private Drafts for the user to open in Builder and publish."
+      : "\nCURRENT MODE: REVIEW MODE. Proposals you prepare wait for the user's explicit approval before taking effect (even if earlier turns in this chat ran in Auto Mode). Never claim a pending proposal has already been applied; concisely summarize what is ready for review.";
     const instructions = buildFullAgentInstructions({
       nowLocalIso,
       userTimezone: timezone,
@@ -435,9 +508,7 @@ export class RunAgentTurnUseCase {
       recentUiChanges: tools.ui_act ? (request.recentUiChanges ?? []).slice(-4)
         .map(({ valuePreview: _value, ...change }): ObservedUiChange => ({ ...change, valuePreview: null })) : [],
       enabledTools: new Set(Object.keys(tools)),
-    }) + (!isContinuation && request.approvalMode === "auto"
-      ? "\nAuto apply is enabled (Full Access Mode). Execute clear requested workspace changes directly using the normal proposal tools — the server applies them automatically and returns their executed status. Do not ask for confirmation unless a target or time is genuinely ambiguous. After the tool returns, stream one concise sentence confirming what was done. Operations are always saved strictly as Private Drafts for the user to open in Builder and publish."
-      : "") + (finalUiResponse
+    }) + activeModeDirective + (finalUiResponse
       ? "\nBrowser inspection is finished. Use the final observation for the outcome. A successful ui_act is newer than any earlier snapshot. If the action did not run and the requested value is not observed, say it was not confirmed. Workspace search results cannot confirm a UI action."
       : "");
 

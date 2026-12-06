@@ -93,7 +93,7 @@ function extractErrorMeta(error: unknown): {
 // Retry after local reads only. UI continuations, external research and proposals
 // can have observable effects and must never be run again by failover.
 const RETRYABLE_LOOKUP_TOOLS = new Set([
-  "getWorkspaceSnapshot", "getWorkspaceAnalytics", "readWorkspace", "findWritableProjects", "findWritableNotes", "findAssignableMembers",
+  "getWorkspaceSnapshot", "getWorkspaceAnalytics", "readWorkspace", "findWritableProjects", "findWritableNotes", "findWritableHabits", "findWritableReminders", "findAssignableMembers",
   "resolveLocalTimes", "getTasks", "findWritableTasks", "getHabitsForDate", "getHabitMonthSummary",
   "semanticSearchWorkspace", "findOwnedOperations",
 ]);
@@ -105,6 +105,8 @@ const LOOKUP_STATUS_LABELS: Record<string, string> = {
   findWritableProjects: "Checking your projects…",
   findWritableNotes: "Checking your notes…",
   findWritableTasks: "Checking your tasks…",
+  findWritableHabits: "Checking your habits…",
+  findWritableReminders: "Checking your reminders…",
   findAssignableMembers: "Checking project members…",
   resolveLocalTimes: "Resolving local times…",
   getTasks: "Loading tasks…",

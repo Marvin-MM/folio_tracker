@@ -58,8 +58,14 @@ export function completeExplicitBundleFields(
   const tasks = changes.filter((change): change is Extract<BundleInputChange, { kind: "task.create" | "task.update" }> =>
     change.kind === "task.create" || change.kind === "task.update");
   const notes = changes.filter((change) => change.kind === "note.create");
-  const hasSeparateScope = /\b(?:personal|inbox|separate project|(?:existing|other|another) project)\b/i.test(text);
-  const newProjectRef = requirements.relatedToNewProject && projects.length === 1 && !hasSeparateScope ? projects[0]!.id : undefined;
+  const hasSeparateScope = /\b(?:personal|inbox|separate|unrelated|not related|outside|independent|standalone|general|(?:existing|other|another) project)\b/i.test(text);
+  const alreadyHasExplicitLinks = changes.some(
+    (change) => (change.kind === "task.create" || change.kind === "note.create") && Boolean(change.projectRef),
+  );
+  const newProjectRef =
+    requirements.relatedToNewProject && projects.length === 1 && !hasSeparateScope && !alreadyHasExplicitLinks
+      ? projects[0]!.id
+      : undefined;
   const quotedNoteText = text.match(/\bnote\b[^.!?\n]{0,180}?\b(?:with (?:the )?(?:exact )?(?:text|content)|should (?:say|read)|saying|reading|containing)\s*[:=]?\s*(?:"([^"]+)"|“([^”]+)”|'([^']+)')/i);
   const noteText = notes.length === 1 ? quotedNoteText?.slice(1).find(Boolean) : undefined;
   const [onlyTime] = resolvedTimes;
@@ -71,19 +77,19 @@ export function completeExplicitBundleFields(
       changes.push({ id: nextId("reminder"), kind: "reminder.schedule", targetType: "task", targetRef: tasks[0]!.id, remindAtUtcMs: onlyTime });
     }
   }
-  if (changes.length > 16) throw new AgentValidationError("A workspace plan can contain up to 16 changes.");
+  if (changes.length > 24) throw new AgentValidationError("A workspace plan can contain up to 24 changes.");
   return changes.map((change) => {
     switch (change.kind) {
       case "project.create":
         return projectName && projects.length === 1 ? { ...change, name: projectName } : change;
       case "task.create":
-        return { ...change, projectRef: change.projectRef ?? (change.projectId ? undefined : newProjectRef),
+        return { ...change, projectRef: change.projectRef ?? (change.projectId !== undefined ? undefined : newProjectRef),
           title: tasks.length === 1 ? taskTitle ?? change.title : change.title,
           assigneeId: change.assigneeId === undefined && self && tasks.length === 1 ? "self" : change.assigneeId };
       case "task.update":
         return { ...change, assigneeId: change.assigneeId === undefined && self && tasks.length === 1 ? "self" : change.assigneeId };
       case "note.create":
-        return { ...change, projectRef: change.projectRef ?? (change.projectId ? undefined : newProjectRef),
+        return { ...change, projectRef: change.projectRef ?? (change.projectId !== undefined ? undefined : newProjectRef),
           title: notes.length === 1 ? noteTitle ?? change.title : change.title,
           content: noteText ?? change.content };
       case "reminder.schedule": {
@@ -104,9 +110,22 @@ export function validateWorkspaceBundle(changes: readonly BundleInputChange[]) {
   const updated = new Set<string>();
   for (const change of changes) {
     if (seen.has(change.id)) throw new AgentValidationError("Each change needs a distinct ID.");
-    if (change.kind === "task.create" || change.kind === "note.create") {
+    if (change.kind === "task.create" || change.kind === "task.update" || change.kind === "note.create" || change.kind === "note.update") {
       if (change.projectRef && (change.projectId || seen.get(change.projectRef) !== "project.create")) {
         throw new AgentValidationError("Link the item to an existing project or to one earlier project in the plan.");
+      }
+    }
+    if (change.kind === "habit.create" || change.kind === "habit.update") {
+      if (change.linkedProjectRef && (change.linkedProjectId || seen.get(change.linkedProjectRef) !== "project.create")) {
+        throw new AgentValidationError("Link the habit to an existing project or to one earlier project in the plan.");
+      }
+    }
+    if (change.kind === "habit.check_in") {
+      for (const entry of change.entries) {
+        if (Boolean(entry.habitId) === Boolean(entry.habitRef) ||
+          entry.habitRef && seen.get(entry.habitRef) !== "habit.create") {
+          throw new AgentValidationError("Each habit check-in entry must target an existing habit or an earlier habit.create in the plan.");
+        }
       }
     }
     if (change.kind === "reminder.schedule") {
@@ -118,7 +137,10 @@ export function validateWorkspaceBundle(changes: readonly BundleInputChange[]) {
 
     const existing = change.kind === "project.update" ? change.projectId
       : change.kind === "task.update" ? change.taskId
-      : change.kind === "note.update" ? change.noteId : undefined;
+      : change.kind === "note.update" ? change.noteId
+      : change.kind === "habit.update" ? change.habitId
+      : change.kind === "reminder.reschedule" || change.kind === "reminder.cancel" ? change.reminderId
+      : change.kind === "operation.revise_draft" ? change.operationId : undefined;
     if (existing) {
       const key = `${change.kind}:${existing}`;
       if (updated.has(key)) throw new AgentValidationError("Combine edits to the same item into a single change.");
@@ -135,13 +157,25 @@ export function validateWorkspaceBundleScope(text: string, changes: readonly Bun
   const tasks = changes.filter((change): change is Extract<BundleInputChange, { kind: "task.create" | "task.update" }> =>
     change.kind === "task.create" || change.kind === "task.update");
   const notes = changes.filter(({ kind }) => kind === "note.create" || kind === "note.update");
-  const reminders = changes.filter((change) => "remindAtUtcMs" in change && change.remindAtUtcMs != null);
+  const reminders = changes.filter((change) =>
+    ("remindAtUtcMs" in change && change.remindAtUtcMs != null) ||
+    change.kind === "reminder.cancel" ||
+    change.kind === "reminder.reschedule"
+  );
+  const habits = changes.filter(({ kind }) =>
+    kind === "habit.create" || kind === "habit.update" || kind === "habit.check_in"
+  );
+  const ops = changes.filter(({ kind }) =>
+    kind === "operation.create_draft" || kind === "operation.revise_draft"
+  );
   const missing = [
     projects.length < Math.max(requirements.projects, Number(requirements.projectCreate)) && "new project",
     changes.filter(({ kind }) => kind === "project.update").length <
       Math.max(requirements.projectEdits, Number(requirements.projectUpdate)) && "project edit",
     tasks.length < Math.max(requirements.tasks, Number(requirements.task)) && "task",
     notes.length < Math.max(requirements.notes, Number(requirements.note)) && "note",
+    requirements.habit && !habits.length && "habit",
+    requirements.operation && !ops.length && "operation",
     requirements.reminder && !reminders.length && "reminder",
     taskRequirements.assign && !tasks.some((task) => task.assigneeId) && "assignee",
     taskRequirements.due && !tasks.some((task) => task.dueAtUtcMs != null) && "task due date",
@@ -152,11 +186,18 @@ export function validateWorkspaceBundleScope(text: string, changes: readonly Bun
   ].filter(Boolean);
   if (missing.length) throw new AgentValidationError(`Include all requested changes in the plan: ${missing.join(", ")}.`);
   if (requirements.relatedToNewProject) {
-    const createdItems = changes.filter((change) => change.kind === "task.create" || change.kind === "note.create");
-    const hasSeparateScope = /\b(?:personal|inbox|separate project|(?:existing|other|another) project)\b/i.test(text);
-    if (!createdItems.some((change) => change.projectRef) ||
-      projects.length === 1 && !hasSeparateScope && createdItems.some(({ projectRef }) => !projectRef)) {
-      throw new AgentValidationError("Use projectRef to link the requested tasks and notes to their new project.");
+    const createdItems = changes.filter((change) =>
+      change.kind === "task.create" || change.kind === "note.create" || change.kind === "habit.create"
+    );
+    const hasSeparateScope = /\b(?:personal|inbox|separate|unrelated|not related|outside|independent|standalone|general|(?:existing|other|another) project)\b/i.test(text);
+    const hasLink = createdItems.some((change) =>
+      change.kind === "habit.create" ? Boolean(change.linkedProjectRef) : Boolean(change.projectRef)
+    );
+    const mislinkedToOtherProject = !hasSeparateScope && projects.length === 1 && createdItems.some((change) =>
+      change.kind === "habit.create" ? Boolean(change.linkedProjectId) : Boolean(change.projectId)
+    );
+    if (createdItems.length > 0 && (!hasLink || mislinkedToOtherProject)) {
+      throw new AgentValidationError("Use projectRef to link the items belonging to the new project (unrelated standalone items can omit projectRef).");
     }
   }
 }
@@ -214,7 +255,7 @@ export function materializeBundleChange(
           kind: change.kind === "task.create" ? "create" : "update",
           selected: true,
           title: change.kind === "task.create" ? change.title : change.title ?? change.taskTitle,
-          projectId: change.kind === "task.create" && change.projectRef ? resolveRef(change.projectRef) : change.projectId,
+          projectId: change.projectRef ? resolveRef(change.projectRef) : change.projectId,
         }],
       };
     case "note.create":
@@ -223,11 +264,120 @@ export function materializeBundleChange(
         projectId: change.projectRef ? resolveRef(change.projectRef) : change.projectId,
       };
     case "note.update":
-      return { ...change, proposalType: change.kind };
+      return {
+        ...change, proposalType: change.kind,
+        projectId: change.projectRef ? resolveRef(change.projectRef) : change.projectId,
+      };
     case "reminder.schedule": {
       const targetId = change.targetRef ? resolveRef(change.targetRef) : change.targetId;
       if (!targetId) throw new AgentValidationError("Choose the reminder's task or note.");
-      return { proposalType: change.kind, targetId, targetType: change.targetType, remindAtUtcMs: change.remindAtUtcMs, timezone };
+      return {
+        proposalType: change.kind,
+        targetId,
+        targetType: change.targetType,
+        targetTitle: change.targetTitle,
+        remindAtUtcMs: change.remindAtUtcMs,
+        timezone,
+      };
     }
+    case "reminder.reschedule":
+      return {
+        proposalType: "reminder.reschedule",
+        reminderId: change.reminderId,
+        expectedVersion: change.expectedVersion,
+        targetType: change.targetType,
+        targetTitle: change.targetTitle,
+        remindAtUtcMs: change.remindAtUtcMs,
+        timezone,
+      };
+    case "reminder.cancel":
+      return {
+        proposalType: "reminder.cancel",
+        reminderId: change.reminderId,
+        expectedVersion: change.expectedVersion,
+        targetType: change.targetType,
+        targetTitle: change.targetTitle,
+        previousRemindAtUtcMs: change.previousRemindAtUtcMs,
+      };
+    case "habit.create":
+      return {
+        proposalType: "habit.create",
+        title: change.title,
+        description: change.description,
+        category: change.category,
+        cadenceType: change.cadenceType,
+        scheduledDays: change.scheduledDays,
+        weeklyTargetCount: change.weeklyTargetCount,
+        preferredTime: change.preferredTime,
+        energyNeed: change.energyNeed,
+        place: change.place,
+        tags: change.tags,
+        linkedProjectId: change.linkedProjectRef ? resolveRef(change.linkedProjectRef) : change.linkedProjectId,
+        linkedProjectName: change.linkedProjectName,
+        autoSyncDailyTask: change.autoSyncDailyTask,
+        targetYearMonth: change.targetYearMonth,
+      };
+    case "habit.update":
+      return {
+        proposalType: "habit.update",
+        habitId: change.habitId,
+        habitTitle: change.habitTitle,
+        expectedUpdatedAt: change.expectedUpdatedAt,
+        title: change.title,
+        description: change.description,
+        category: change.category,
+        cadenceType: change.cadenceType,
+        scheduledDays: change.scheduledDays,
+        weeklyTargetCount: change.weeklyTargetCount,
+        preferredTime: change.preferredTime,
+        energyNeed: change.energyNeed,
+        place: change.place,
+        tags: change.tags,
+        linkedProjectId: change.linkedProjectRef ? resolveRef(change.linkedProjectRef) : change.linkedProjectId,
+        linkedProjectName: change.linkedProjectName,
+        autoSyncDailyTask: change.autoSyncDailyTask,
+        isArchived: change.isArchived,
+      };
+    case "habit.check_in":
+      return {
+        proposalType: "habit.check_in",
+        dateKey: change.dateKey,
+        timezone,
+        entries: change.entries.map((entry) => ({
+          habitId: entry.habitRef ? resolveRef(entry.habitRef) : entry.habitId!,
+          habitTitle: entry.habitTitle ?? "Habit",
+          status: entry.status,
+          note: entry.note ?? null,
+          missReason: entry.missReason ?? null,
+          remindAtUtcMs: entry.remindAtUtcMs ?? null,
+        })),
+      };
+    case "operation.create_draft":
+      return {
+        proposalType: "operation.create_draft",
+        title: change.title,
+        summary: change.summary,
+        domain: change.domain,
+        difficulty: change.difficulty,
+        estimatedMinutes: change.estimatedMinutes,
+        tags: change.tags,
+        prerequisites: change.prerequisites,
+        variables: change.variables,
+        visibility: "private",
+        steps: change.steps,
+        secretScanFindings: change.secretScanFindings,
+        citations: change.citations,
+      };
+    case "operation.revise_draft":
+      return {
+        proposalType: "operation.revise_draft",
+        operationId: change.operationId,
+        operationTitle: change.operationTitle,
+        expectedEditVersion: change.expectedEditVersion,
+        saveAsCopy: change.saveAsCopy,
+        metadata: change.metadata,
+        changes: change.changes,
+        secretScanFindings: change.secretScanFindings,
+      };
   }
 }

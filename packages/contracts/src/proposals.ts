@@ -133,15 +133,84 @@ export const UpdateNoteProposalSchema = z.object({
   append: z.string().trim().min(1).max(30000).optional(),
   title: z.string().trim().min(1).max(300).optional(),
   content: z.string().max(50_000).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  projectName: z.string().max(120).nullable().optional(),
 });
 
 export const ScheduleReminderProposalSchema = z.object({
   proposalType: z.literal("reminder.schedule"),
   targetType: z.enum(["task", "note"]),
   targetId: z.string().min(1),
+  targetTitle: z.string().trim().min(1).max(300).optional(),
   remindAtUtcMs: z.number().int().positive(),
   timezone: z.string().min(1).max(100),
 });
+
+export const RescheduleReminderProposalSchema = z.object({
+  proposalType: z.literal("reminder.reschedule"),
+  reminderId: z.string().min(1).max(128),
+  expectedVersion: z.number().int().positive(),
+  targetType: z.enum(["task", "note"]),
+  targetTitle: z.string().trim().min(1).max(300),
+  remindAtUtcMs: z.number().int().positive(),
+  timezone: z.string().min(1).max(100),
+});
+export type RescheduleReminderProposal = z.infer<typeof RescheduleReminderProposalSchema>;
+
+export const CancelReminderProposalSchema = z.object({
+  proposalType: z.literal("reminder.cancel"),
+  reminderId: z.string().min(1).max(128),
+  expectedVersion: z.number().int().positive(),
+  targetType: z.enum(["task", "note"]),
+  targetTitle: z.string().trim().min(1).max(300),
+  previousRemindAtUtcMs: z.number().int().positive().optional(),
+});
+export type CancelReminderProposal = z.infer<typeof CancelReminderProposalSchema>;
+
+export const PROPOSAL_HABIT_ENERGY_NEEDS = ["low", "medium", "high"] as const;
+export const PROPOSAL_HABIT_PLACES = ["home", "commute", "work", "anywhere"] as const;
+
+export const CreateHabitProposalSchema = z.object({
+  proposalType: z.literal("habit.create"),
+  title: z.string().trim().min(1).max(160),
+  description: z.string().max(500).nullable().optional(),
+  category: z.string().trim().max(80).nullable().optional(),
+  cadenceType: z.enum(PROPOSAL_HABIT_CADENCES).default("daily"),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  weeklyTargetCount: z.number().int().min(1).max(7).nullable().optional(),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional(),
+  energyNeed: z.enum(PROPOSAL_HABIT_ENERGY_NEEDS).optional(),
+  place: z.enum(PROPOSAL_HABIT_PLACES).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
+  linkedProjectId: z.string().min(1).max(128).nullable().optional(),
+  linkedProjectName: z.string().max(120).nullable().optional(),
+  autoSyncDailyTask: z.boolean().optional(),
+  targetYearMonth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+});
+export type CreateHabitProposal = z.infer<typeof CreateHabitProposalSchema>;
+
+export const UpdateHabitProposalSchema = z.object({
+  proposalType: z.literal("habit.update"),
+  habitId: z.string().min(1).max(128),
+  habitTitle: z.string().trim().min(1).max(160),
+  expectedUpdatedAt: z.number().int().positive(),
+  title: z.string().trim().min(1).max(160).optional(),
+  description: z.string().max(500).nullable().optional(),
+  category: z.string().trim().max(80).nullable().optional(),
+  cadenceType: z.enum(PROPOSAL_HABIT_CADENCES).optional(),
+  scheduledDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  weeklyTargetCount: z.number().int().min(1).max(7).nullable().optional(),
+  preferredTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional(),
+  energyNeed: z.enum(PROPOSAL_HABIT_ENERGY_NEEDS).optional(),
+  place: z.enum(PROPOSAL_HABIT_PLACES).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+  linkedProjectId: z.string().min(1).max(128).nullable().optional(),
+  linkedProjectName: z.string().max(120).nullable().optional(),
+  autoSyncDailyTask: z.boolean().optional(),
+  isArchived: z.boolean().optional(),
+});
+export type UpdateHabitProposal = z.infer<typeof UpdateHabitProposalSchema>;
 
 export const LogHabitProposalSchema = z.object({
   proposalType: z.literal("habit.log"),
@@ -302,13 +371,26 @@ export const OperationStepChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("remove"), stepKey: OperationStepKey }),
 ]);
 
+export const OperationMetadataPatchSchema = z.object({
+  title: CreateOperationDraftProposalSchema.shape.title.optional(),
+  summary: CreateOperationDraftProposalSchema.shape.summary.optional(),
+  domain: CreateOperationDraftProposalSchema.shape.domain.unwrap().optional(),
+  difficulty: CreateOperationDraftProposalSchema.shape.difficulty,
+  estimatedMinutes: CreateOperationDraftProposalSchema.shape.estimatedMinutes,
+  tags: CreateOperationDraftProposalSchema.shape.tags.unwrap().optional(),
+  prerequisites: CreateOperationDraftProposalSchema.shape.prerequisites.unwrap().optional(),
+  variables: CreateOperationDraftProposalSchema.shape.variables.unwrap().optional(),
+});
+export type OperationMetadataPatch = z.infer<typeof OperationMetadataPatchSchema>;
+
 export const ReviseOperationDraftProposalSchema = z.object({
   proposalType: z.literal("operation.revise_draft"),
   operationId: z.string().min(1).max(128),
   operationTitle: z.string().min(1).max(160),
   expectedEditVersion: z.number().int().positive(),
   saveAsCopy: z.boolean(),
-  changes: z.array(OperationStepChangeSchema).min(1).max(20),
+  metadata: OperationMetadataPatchSchema.optional(),
+  changes: z.array(OperationStepChangeSchema).max(20).default([]),
   secretScanFindings: z.array(OperationDraftSecretFindingSchema).max(50).optional(),
 });
 export type ReviseOperationDraftProposal = z.infer<typeof ReviseOperationDraftProposalSchema>;
@@ -331,7 +413,7 @@ export const UpdateProjectProposalSchema = z.object({
 const BundleKeySchema = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const BundleProjectFields = z.object({
   projectId: z.string().min(1).max(128).nullable().optional(),
-  projectRef: BundleKeySchema.describe("The id of the earlier project.create change when this item belongs to a new project.").optional(),
+  projectRef: BundleKeySchema.describe("The id of an earlier project.create change when this item belongs to a newly created project. Omit both projectId and projectRef for standalone/personal items.").optional(),
 });
 const BundleTaskFields = TaskActionItemSchema.pick({
   description: true, assigneeId: true, status: true, priority: true, dueAtUtcMs: true, remindAtUtcMs: true,
@@ -348,7 +430,7 @@ const bundleProjectUpdate = UpdateProjectProposalSchema.pick({ projectId: true, 
 const bundleTaskCreate = BundleTaskFields.extend(BundleProjectFields.shape).extend({
   ...bundleCommon, kind: z.literal("task.create"), title: TaskActionItemSchema.shape.title,
 });
-const bundleTaskUpdate = BundleTaskFields.extend({
+const bundleTaskUpdate = BundleTaskFields.extend(BundleProjectFields.shape).extend({
   ...bundleCommon, kind: z.literal("task.update"),
   taskId: z.string().min(1).max(128),
   title: TaskActionItemSchema.shape.title.optional(),
@@ -358,26 +440,87 @@ const bundleNoteCreate = CreateNoteProposalSchema.pick({ title: true, content: t
     ...bundleCommon, kind: z.literal("note.create"),
     content: CreateNoteProposalSchema.shape.content.describe("Include the note text supplied or requested by the user."),
   });
-const bundleNoteUpdate = UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true }).extend({
-  ...bundleCommon, kind: z.literal("note.update"),
-});
+const bundleNoteUpdate = UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true, tags: true })
+  .extend(BundleProjectFields.shape).extend({
+    ...bundleCommon, kind: z.literal("note.update"),
+  });
 const bundleReminder = ScheduleReminderProposalSchema.pick({ targetType: true, remindAtUtcMs: true }).extend({
   ...bundleCommon, kind: z.literal("reminder.schedule"),
   targetId: z.string().min(1).max(128).optional(),
-  targetRef: BundleKeySchema.describe("The id of the earlier task.create or note.create change targeted by this reminder.").optional(),
+  targetRef: BundleKeySchema.describe("The id of an earlier task.create or note.create change targeted by this reminder.").optional(),
+});
+const bundleReminderReschedule = z.object({
+  ...bundleCommon,
+  kind: z.literal("reminder.reschedule"),
+  reminderId: z.string().min(1).max(128),
+  remindAtUtcMs: z.number().int().positive(),
+});
+const bundleReminderCancel = z.object({
+  ...bundleCommon,
+  kind: z.literal("reminder.cancel"),
+  reminderId: z.string().min(1).max(128),
+});
+const bundleHabitCreate = CreateHabitProposalSchema.omit({ proposalType: true, linkedProjectName: true }).extend({
+  ...bundleCommon,
+  kind: z.literal("habit.create"),
+  linkedProjectRef: BundleKeySchema.optional(),
+});
+const bundleHabitUpdate = UpdateHabitProposalSchema.omit({
+  proposalType: true, habitTitle: true, expectedUpdatedAt: true, linkedProjectName: true,
+}).extend({
+  ...bundleCommon,
+  kind: z.literal("habit.update"),
+  linkedProjectRef: BundleKeySchema.optional(),
+});
+const bundleHabitCheckIn = z.object({
+  ...bundleCommon,
+  kind: z.literal("habit.check_in"),
+  dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  entries: z.array(z.object({
+    habitId: z.string().min(1).optional(),
+    habitRef: BundleKeySchema.optional(),
+    habitTitle: z.string().trim().min(1).max(160).optional(),
+    status: z.enum(HABIT_CHECKIN_PROPOSAL_STATUSES),
+    note: z.string().max(MAX_AGENT_HABIT_NOTE_LENGTH).nullable().optional(),
+    missReason: z.string().max(64).nullable().optional(),
+    remindAtUtcMs: z.number().int().positive().nullable().optional(),
+  })).min(1).max(30),
+});
+const bundleOperationCreate = CreateOperationDraftProposalSchema.omit({
+  proposalType: true, visibility: true, secretScanFindings: true,
+}).extend({
+  ...bundleCommon,
+  kind: z.literal("operation.create_draft"),
+});
+const bundleOperationRevise = z.object({
+  ...bundleCommon,
+  kind: z.literal("operation.revise_draft"),
+  operationId: z.string().min(1).max(128),
+  expectedEditVersion: z.number().int().positive().optional(),
+  metadata: OperationMetadataPatchSchema.optional(),
+  changes: z.array(OperationStepChangeSchema).max(20).default([]),
 });
 
 export const WorkspaceBundleInputSchema = z.object({
   changes: z.array(z.discriminatedUnion("kind", [
-    bundleProjectCreate, bundleProjectUpdate, bundleTaskCreate, bundleTaskUpdate, bundleNoteCreate, bundleNoteUpdate, bundleReminder,
-  ])).min(1).max(16),
+    bundleProjectCreate,
+    bundleProjectUpdate,
+    bundleTaskCreate,
+    bundleTaskUpdate,
+    bundleNoteCreate,
+    bundleNoteUpdate,
+    bundleReminder,
+    bundleReminderReschedule,
+    bundleReminderCancel,
+    bundleHabitCreate,
+    bundleHabitUpdate,
+    bundleHabitCheckIn,
+    bundleOperationCreate,
+    bundleOperationRevise,
+  ])).min(1).max(24),
 });
 
-export const WorkspaceCreateBundleInputSchema = WorkspaceBundleInputSchema.extend({
-  changes: z.array(z.discriminatedUnion("kind", [
-    bundleProjectCreate, bundleTaskCreate, bundleNoteCreate, bundleReminder,
-  ])).min(1).max(16),
-});
+export const WorkspaceCreateBundleInputSchema = WorkspaceBundleInputSchema;
 
 const bundleProjectLabel = { projectName: z.string().min(1).max(120).optional() };
 const bundleAssigneeLabel = { assigneeName: z.string().min(1).max(160).optional() };
@@ -387,19 +530,46 @@ const WorkspaceBundleChangeSchema = z.discriminatedUnion("kind", [
   bundleProjectUpdate.extend({ ...bundleRevision, projectName: UpdateProjectProposalSchema.shape.projectName }),
   bundleTaskCreate.extend({ ...bundleProjectLabel, ...bundleAssigneeLabel }),
   bundleTaskUpdate.extend({
-    ...bundleRevision, ...bundleAssigneeLabel,
+    ...bundleRevision, ...bundleProjectLabel, ...bundleAssigneeLabel,
     taskTitle: TaskActionItemSchema.shape.title,
-    projectId: BundleProjectFields.shape.projectId,
   }),
   bundleNoteCreate.extend(bundleProjectLabel),
-  bundleNoteUpdate.extend({ ...bundleRevision, noteTitle: CreateNoteProposalSchema.shape.title }),
+  bundleNoteUpdate.extend({ ...bundleRevision, ...bundleProjectLabel, noteTitle: CreateNoteProposalSchema.shape.title }),
   bundleReminder.extend({ targetTitle: z.string().trim().min(1).max(300) }),
+  bundleReminderReschedule.extend({
+    expectedVersion: z.number().int().positive(),
+    targetType: z.enum(["task", "note"]),
+    targetTitle: z.string().trim().min(1).max(300),
+  }),
+  bundleReminderCancel.extend({
+    expectedVersion: z.number().int().positive(),
+    targetType: z.enum(["task", "note"]),
+    targetTitle: z.string().trim().min(1).max(300),
+    previousRemindAtUtcMs: z.number().int().positive().optional(),
+  }),
+  bundleHabitCreate.extend({ linkedProjectName: z.string().max(120).nullable().optional() }),
+  bundleHabitUpdate.extend({
+    ...bundleRevision,
+    habitTitle: z.string().trim().min(1).max(160),
+    linkedProjectName: z.string().max(120).nullable().optional(),
+  }),
+  bundleHabitCheckIn,
+  bundleOperationCreate.extend({
+    visibility: z.literal("private").default("private"),
+    secretScanFindings: z.array(OperationDraftSecretFindingSchema).max(50).default([]),
+  }),
+  bundleOperationRevise.extend({
+    operationTitle: z.string().min(1).max(160),
+    expectedEditVersion: z.number().int().positive(),
+    saveAsCopy: z.boolean(),
+    secretScanFindings: z.array(OperationDraftSecretFindingSchema).max(50).optional(),
+  }),
 ]);
 
 export const WorkspaceBundleProposalSchema = z.object({
   proposalType: z.literal("workspace.bundle"),
   timezone: z.string().min(1).max(100),
-  changes: z.array(WorkspaceBundleChangeSchema).min(1).max(16),
+  changes: z.array(WorkspaceBundleChangeSchema).min(1).max(24),
 });
 export type WorkspaceBundleProposal = z.infer<typeof WorkspaceBundleProposalSchema>;
 export type WorkspaceBundleChange = WorkspaceBundleProposal["changes"][number];
@@ -417,6 +587,10 @@ export const AgentProposalPayloadSchema = z.discriminatedUnion("proposalType", [
   CreateNoteProposalSchema,
   UpdateNoteProposalSchema,
   ScheduleReminderProposalSchema,
+  RescheduleReminderProposalSchema,
+  CancelReminderProposalSchema,
+  CreateHabitProposalSchema,
+  UpdateHabitProposalSchema,
   LogHabitProposalSchema,
   HabitCheckInProposalSchema,
   HabitMonthRolloverProposalSchema,
@@ -445,6 +619,14 @@ export const AGENT_AFFECTED_DOMAINS = [
 export const AgentAffectedDomainSchema = z.enum(AGENT_AFFECTED_DOMAINS);
 export type AgentAffectedDomain = z.infer<typeof AgentAffectedDomainSchema>;
 
+export const AffectedEntityRefSchema = z.object({
+  entityType: z.enum(["project", "task", "note", "reminder", "habit", "operation"]),
+  id: z.string().min(1),
+  title: z.string().min(1).max(300).optional(),
+  action: z.enum(["created", "updated", "cancelled", "logged"]).default("updated"),
+});
+export type AffectedEntityRef = z.infer<typeof AffectedEntityRefSchema>;
+
 export const ExecuteProposalResponseSchema = z.object({
   proposalId: z.string().min(1),
   actionLogId: z.string().min(1),
@@ -452,6 +634,7 @@ export const ExecuteProposalResponseSchema = z.object({
   summary: z.string().min(1),
   affectedDomains: z.array(AgentAffectedDomainSchema),
   createdEntityUrl: z.string().min(1).max(300).optional(),
+  affectedEntities: z.array(AffectedEntityRefSchema).max(40).optional(),
   undoExpiresAtMs: z.number().int().positive(),
 });
 export type ExecuteProposalResponse = z.infer<

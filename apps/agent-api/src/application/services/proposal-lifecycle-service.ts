@@ -119,6 +119,9 @@ export class ProposalLifecycleService {
           ...(execution.createdEntityUrl
             ? { createdEntityUrl: execution.createdEntityUrl }
             : {}),
+          ...(execution.affectedEntities?.length
+            ? { affectedEntities: execution.affectedEntities }
+            : {}),
         },
       });
 
@@ -161,6 +164,9 @@ export class ProposalLifecycleService {
         affectedDomains: [...execution.affectedDomains],
         ...(execution.createdEntityUrl
           ? { createdEntityUrl: execution.createdEntityUrl }
+          : {}),
+        ...(execution.affectedEntities?.length
+          ? { affectedEntities: [...execution.affectedEntities] }
           : {}),
         undoExpiresAtMs: actionLog.createdAt + UNDO_WINDOW_MS,
       };

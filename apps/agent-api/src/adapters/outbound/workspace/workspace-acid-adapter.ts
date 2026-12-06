@@ -1,11 +1,16 @@
 import { ulid } from "ulidx";
 import { and, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 import type {
+  AffectedEntityRef,
   AgentAffectedDomain,
   AgentProposalPayload,
+  CancelReminderProposal,
+  CreateHabitProposal,
   HabitCheckInProposal,
   HabitMonthRolloverProposal,
+  RescheduleReminderProposal,
   ReviseOperationDraftProposal,
+  UpdateHabitProposal,
 } from "@repo/contracts";
 import { db, type AppDatabase } from "@repo/db";
 import {
@@ -270,6 +275,103 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     return note;
   }
 
+  async findWritableHabits(userId: string, title?: string, includeArchived = false) {
+    const rows = await this.database
+      .select({
+        id: habits.id,
+        title: habits.title,
+        description: habits.description,
+        category: habits.category,
+        cadenceType: habits.cadenceType,
+        preferredTime: habits.preferredTime,
+        linkedProjectId: habits.linkedProjectId,
+        isArchived: habits.isArchived,
+        updatedAt: habits.updatedAt,
+      })
+      .from(habits)
+      .where(
+        and(
+          eq(habits.userId, userId),
+          includeArchived ? undefined : eq(habits.isArchived, false),
+          title ? like(sql`lower(${habits.title})`, `%${title.toLowerCase()}%`) : undefined,
+        ),
+      )
+      .orderBy(habits.title, habits.id)
+      .limit(20);
+    return rows;
+  }
+
+  async getOwnedHabit(userId: string, habitId: string) {
+    const [habit] = await this.database
+      .select()
+      .from(habits)
+      .where(and(eq(habits.id, habitId), eq(habits.userId, userId)))
+      .limit(1);
+    if (!habit) throw new AgentNotFoundError("Habit not found.");
+    return habit;
+  }
+
+  async findWritableReminders(userId: string, query?: string) {
+    const rows = await this.database
+      .select({
+        id: reminders.id,
+        taskId: reminders.taskId,
+        noteId: reminders.noteId,
+        taskTitle: tasks.title,
+        noteTitle: notes.title,
+        remindAt: reminders.remindAt,
+        timezone: reminders.timezone,
+        status: reminders.status,
+        version: reminders.version,
+      })
+      .from(reminders)
+      .leftJoin(tasks, eq(tasks.id, reminders.taskId))
+      .leftJoin(notes, eq(notes.id, reminders.noteId))
+      .where(
+        and(
+          eq(reminders.userId, userId),
+          inArray(reminders.status, ["scheduled", "pending_far", "snoozed"]),
+        ),
+      )
+      .orderBy(reminders.remindAt, reminders.id)
+      .limit(40);
+
+    const lower = query?.trim().toLowerCase();
+    const mapped = rows
+      .map((row) => ({
+        reminderId: row.id,
+        targetType: (row.taskId ? "task" : "note") as "task" | "note",
+        targetId: (row.taskId ?? row.noteId) ?? "",
+        targetTitle: row.taskTitle ?? row.noteTitle ?? "Untitled item",
+        remindAtUtcMs: row.remindAt,
+        timezone: row.timezone,
+        status: row.status,
+        version: row.version,
+      }))
+      .filter((item) => !lower || item.targetTitle.toLowerCase().includes(lower));
+    return mapped.slice(0, 20);
+  }
+
+  async getOwnedReminder(userId: string, reminderId: string) {
+    const [row] = await this.database
+      .select({
+        reminder: reminders,
+        taskTitle: tasks.title,
+        noteTitle: notes.title,
+      })
+      .from(reminders)
+      .leftJoin(tasks, eq(tasks.id, reminders.taskId))
+      .leftJoin(notes, eq(notes.id, reminders.noteId))
+      .where(and(eq(reminders.id, reminderId), eq(reminders.userId, userId)))
+      .limit(1);
+    if (!row) throw new AgentNotFoundError("Reminder not found.");
+    return {
+      reminder: row.reminder,
+      targetType: (row.reminder.taskId ? "task" : "note") as "task" | "note",
+      targetTitle: row.taskTitle ?? row.noteTitle ?? "Untitled item",
+    };
+  }
+
   async executeProposal(input: {
     userId: string;
     timezone: string;
@@ -335,10 +437,18 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         });
       case "reminder.schedule":
         return this.executeScheduleReminder(userId, payload);
+      case "reminder.reschedule":
+        return this.executeRescheduleReminder(userId, payload);
+      case "reminder.cancel":
+        return this.executeCancelReminder(userId, payload);
       case "note.create":
         return this.executeNoteCreate(userId, payload.timezone || timezone, payload);
       case "note.update":
         return this.executeNoteUpdate(userId, payload);
+      case "habit.create":
+        return this.executeHabitCreate(userId, timezone, payload);
+      case "habit.update":
+        return this.executeHabitUpdate(userId, payload);
       case "habit.check_in":
         return this.executeHabitCheckIn(userId, payload.timezone || timezone, payload);
       case "habit.log":
@@ -481,10 +591,15 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       if (action.expectedUpdatedAt !== undefined && action.expectedUpdatedAt !== originallyRead.updatedAt) {
         throw new AgentConflictError("The task changed. Ask for a fresh proposal.");
       }
-      if (existing.projectId) domains.add("projects");
+      const targetProjectId =
+        action.projectId !== undefined ? action.projectId : existing.projectId;
+      if (existing.projectId || targetProjectId) domains.add("projects");
+      if (targetProjectId && targetProjectId !== existing.projectId) {
+        await this.assertCanWriteProject(userId, targetProjectId);
+      }
       if (action.assigneeId) {
-        if (!existing.projectId) throw new AgentValidationError("Choose a project before assigning a task.");
-        await this.getAssignableMember(userId, existing.projectId, action.assigneeId);
+        if (!targetProjectId) throw new AgentValidationError("Choose a project before assigning a task.");
+        await this.getAssignableMember(userId, targetProjectId, action.assigneeId);
       }
       if (action.note) throw new AgentValidationError("A dependent note requires a new task.");
       if (action.kind !== "attach_reminder" && !beforeTasks.has(existing.id)) {
@@ -527,9 +642,17 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         createdReminderIds.push(rem.id);
         domains.add("reminders");
       } else {
+        const movedOutOfProject = action.projectId !== undefined && action.projectId !== existing.projectId;
+        const nextAssigneeId =
+          action.assigneeId !== undefined
+            ? action.assigneeId
+            : movedOutOfProject && !targetProjectId
+              ? null
+              : undefined;
         const updated = await this.taskService.updateTask(userId, existing.id, {
           ...(action.kind === "update" ? { title: action.title } : {}),
-          ...(action.assigneeId !== undefined ? { assigneeId: action.assigneeId } : {}),
+          ...(action.projectId !== undefined ? { projectId: action.projectId } : {}),
+          ...(nextAssigneeId !== undefined ? { assigneeId: nextAssigneeId } : {}),
           ...(action.description !== undefined
             ? { description: action.description }
             : {}),
@@ -559,6 +682,32 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       }
     }
 
+    const affectedEntities: AffectedEntityRef[] = [
+      ...createdTaskIds.map((id) => ({
+        entityType: "task" as const,
+        id,
+        title: changedTasks.get(id)?.title,
+        action: "created" as const,
+      })),
+      ...updatedTaskIds.map((id) => ({
+        entityType: "task" as const,
+        id,
+        title: changedTasks.get(id)?.title,
+        action: "updated" as const,
+      })),
+      ...createdNotes.map(({ id }) => ({
+        entityType: "note" as const,
+        id,
+        title: indexItems.find((item) => item.entityType === "note" && item.entityId === id)?.title,
+        action: "created" as const,
+      })),
+      ...createdReminderIds.map((id) => ({
+        entityType: "reminder" as const,
+        id,
+        action: "created" as const,
+      })),
+    ];
+
     return {
       summary: taskCount
         ? `Applied ${taskCount} task ${taskCount === 1 ? "action" : "actions"}${createdNotes.length ? ` and created ${createdNotes.length} ${createdNotes.length === 1 ? "note" : "notes"}` : ""}.`
@@ -579,6 +728,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
           ...entry, after: await this.readHabitLog(userId, entry.habitId, entry.dateKey),
         }))),
       },
+      affectedEntities,
       indexItems,
     };
   }
@@ -594,10 +744,179 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       timezone: payload.timezone,
     });
     return {
-      summary: "Scheduled reminder.",
+      summary: payload.targetTitle ? `Scheduled reminder for "${payload.targetTitle}".` : "Scheduled reminder.",
       affectedDomains: ["reminders", "tasks", "notes", "sidebar"],
       beforeSnapshot: {},
       afterSnapshot: { createdReminderIds: [rem.id], createdReminderVersions: [{ id: rem.id, version: rem.version }] },
+      affectedEntities: [{ entityType: "reminder", id: rem.id, title: payload.targetTitle, action: "created" }],
+      indexItems: [],
+    };
+  }
+
+  private async executeRescheduleReminder(
+    userId: string,
+    payload: RescheduleReminderProposal,
+  ): Promise<WorkspaceExecutionResult> {
+    const { reminder: existing, targetTitle } = await this.getOwnedReminder(userId, payload.reminderId);
+    if (existing.version !== payload.expectedVersion) {
+      throw new AgentConflictError("The reminder changed. Ask for a fresh proposal.");
+    }
+    const updated = await this.reminderService.rescheduleReminder(userId, existing.id, {
+      remindAt: payload.remindAtUtcMs,
+      timezone: payload.timezone,
+      expectedVersion: existing.version,
+    });
+    return {
+      summary: `Rescheduled reminder for "${targetTitle}".`,
+      affectedDomains: ["reminders", "tasks", "notes", "sidebar"],
+      beforeSnapshot: {
+        reminder: {
+          id: existing.id,
+          remindAt: existing.remindAt,
+          timezone: existing.timezone,
+          status: existing.status,
+          version: existing.version,
+        },
+      },
+      afterSnapshot: {
+        reminderId: updated.id,
+        version: updated.version,
+        status: updated.status,
+      },
+      affectedEntities: [{ entityType: "reminder", id: updated.id, title: targetTitle, action: "updated" }],
+      indexItems: [],
+    };
+  }
+
+  private async executeCancelReminder(
+    userId: string,
+    payload: CancelReminderProposal,
+  ): Promise<WorkspaceExecutionResult> {
+    const { reminder: existing, targetTitle } = await this.getOwnedReminder(userId, payload.reminderId);
+    if (existing.version !== payload.expectedVersion) {
+      throw new AgentConflictError("The reminder changed. Ask for a fresh proposal.");
+    }
+    const cancelled = await this.reminderService.cancelReminder(userId, existing.id, existing.version);
+    return {
+      summary: `Cancelled reminder for "${targetTitle}".`,
+      affectedDomains: ["reminders", "tasks", "notes", "sidebar"],
+      beforeSnapshot: {
+        reminder: {
+          id: existing.id,
+          remindAt: existing.remindAt,
+          timezone: existing.timezone,
+          status: existing.status,
+          version: existing.version,
+        },
+      },
+      afterSnapshot: {
+        reminderId: cancelled.id,
+        version: cancelled.version,
+        status: cancelled.status,
+      },
+      affectedEntities: [{ entityType: "reminder", id: cancelled.id, title: targetTitle, action: "cancelled" }],
+      indexItems: [],
+    };
+  }
+
+  private async executeHabitCreate(
+    userId: string,
+    timezone: string,
+    payload: CreateHabitProposal,
+  ): Promise<WorkspaceExecutionResult> {
+    if (payload.linkedProjectId) {
+      await this.assertCanWriteProject(userId, payload.linkedProjectId);
+    }
+    const created = await this.habitService.createHabit(userId, timezone, {
+      title: payload.title,
+      description: payload.description ?? null,
+      category: payload.category ?? null,
+      cadenceType: payload.cadenceType,
+      scheduledDays:
+        payload.cadenceType === "specific_days"
+          ? payload.scheduledDays && payload.scheduledDays.length > 0
+            ? payload.scheduledDays
+            : [1, 2, 3, 4, 5]
+          : undefined,
+      weeklyTargetCount:
+        payload.cadenceType === "weekly_target"
+          ? payload.weeklyTargetCount ?? 3
+          : undefined,
+      preferredTime: payload.preferredTime ?? null,
+      energyNeed: payload.energyNeed,
+      place: payload.place,
+      tags: payload.tags,
+      linkedProjectId: payload.linkedProjectId ?? null,
+      autoSyncDailyTask: payload.autoSyncDailyTask,
+      targetYearMonth: payload.targetYearMonth,
+    });
+    return {
+      summary: `Created habit "${created.title}".`,
+      affectedDomains: payload.linkedProjectId ? ["habits", "today", "projects", "sidebar"] : ["habits", "today", "sidebar"],
+      beforeSnapshot: {},
+      afterSnapshot: {
+        createdHabitId: created.id,
+        updatedAt: created.updatedAt,
+      },
+      affectedEntities: [{ entityType: "habit", id: created.id, title: created.title, action: "created" }],
+      indexItems: [],
+    };
+  }
+
+  private async executeHabitUpdate(
+    userId: string,
+    payload: UpdateHabitProposal,
+  ): Promise<WorkspaceExecutionResult> {
+    const existing = await this.getOwnedHabit(userId, payload.habitId);
+    if (existing.updatedAt !== payload.expectedUpdatedAt) {
+      throw new AgentConflictError("The habit changed. Ask for a fresh proposal.");
+    }
+    if (payload.linkedProjectId) {
+      await this.assertCanWriteProject(userId, payload.linkedProjectId);
+    }
+    const updated = await this.habitService.updateHabit(userId, existing.id, {
+      ...(payload.title !== undefined ? { title: payload.title } : {}),
+      ...(payload.description !== undefined ? { description: payload.description } : {}),
+      ...(payload.category !== undefined ? { category: payload.category } : {}),
+      ...(payload.cadenceType !== undefined ? { cadenceType: payload.cadenceType } : {}),
+      ...(payload.scheduledDays !== undefined ? { scheduledDays: payload.scheduledDays } : {}),
+      ...(payload.weeklyTargetCount !== undefined ? { weeklyTargetCount: payload.weeklyTargetCount } : {}),
+      ...(payload.preferredTime !== undefined ? { preferredTime: payload.preferredTime } : {}),
+      ...(payload.energyNeed !== undefined ? { energyNeed: payload.energyNeed } : {}),
+      ...(payload.place !== undefined ? { place: payload.place } : {}),
+      ...(payload.tags !== undefined ? { tags: payload.tags } : {}),
+      ...(payload.linkedProjectId !== undefined ? { linkedProjectId: payload.linkedProjectId } : {}),
+      ...(payload.autoSyncDailyTask !== undefined ? { autoSyncDailyTask: payload.autoSyncDailyTask } : {}),
+      ...(payload.isArchived !== undefined ? { isArchived: payload.isArchived } : {}),
+    });
+    return {
+      summary: `Updated habit "${updated.title}".`,
+      affectedDomains: existing.linkedProjectId || updated.linkedProjectId
+        ? ["habits", "today", "projects", "sidebar"]
+        : ["habits", "today", "sidebar"],
+      beforeSnapshot: {
+        habit: {
+          id: existing.id,
+          title: existing.title,
+          description: existing.description,
+          category: existing.category,
+          cadenceType: existing.cadenceType,
+          scheduledDays: JSON.parse(existing.scheduledDaysJson) as number[],
+          weeklyTargetCount: existing.weeklyTargetCount,
+          preferredTime: existing.preferredTime,
+          energyNeed: existing.energyNeed,
+          place: existing.place,
+          tags: JSON.parse(existing.tagsJson) as string[],
+          linkedProjectId: existing.linkedProjectId,
+          autoSyncDailyTask: existing.autoSyncDailyTask,
+          isArchived: existing.isArchived,
+        },
+      },
+      afterSnapshot: {
+        updatedHabitId: updated.id,
+        updatedAt: updated.updatedAt,
+      },
+      affectedEntities: [{ entityType: "habit", id: updated.id, title: updated.title, action: "updated" }],
       indexItems: [],
     };
   }
@@ -636,6 +955,10 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         createdReminderIds: created.reminder ? [created.reminder.id] : [],
         createdReminderVersions: created.reminder ? [{ id: created.reminder.id, version: created.reminder.version }] : [],
       },
+      affectedEntities: [
+        { entityType: "note", id: created.note.id, title: created.note.title, action: "created" },
+        ...(created.reminder ? [{ entityType: "reminder" as const, id: created.reminder.id, title: created.note.title, action: "created" as const }] : []),
+      ],
       indexItems: [
         {
           entityType: "note",
@@ -658,6 +981,9 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     if (payload.append !== undefined && payload.content !== undefined) {
       throw new AgentValidationError("Choose either to append to the note or replace its content.");
     }
+    if (payload.projectId && payload.projectId !== existing.projectId) {
+      await this.assertCanWriteProject(userId, payload.projectId);
+    }
     const content = payload.append === undefined
       ? payload.content
       : [existing.content, payload.append].filter(Boolean).join("\n\n");
@@ -666,19 +992,24 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     const updated = await this.noteService.updateNote(userId, existing.id, {
       ...(payload.title !== undefined ? { title: payload.title } : {}),
       ...(content !== undefined ? { content } : {}),
+      ...(payload.tags !== undefined ? { tags: payload.tags } : {}),
+      ...(payload.projectId !== undefined ? { projectId: payload.projectId } : {}),
     });
 
     return {
       summary: `Updated note "${updated.title}".`,
-      affectedDomains: updated.projectId ? ["notes", "projects"] : ["notes"],
+      affectedDomains: existing.projectId || updated.projectId ? ["notes", "projects"] : ["notes"],
       beforeSnapshot: {
         note: {
           id: existing.id,
           title: existing.title,
           content: existing.content,
+          tags: JSON.parse(existing.tagsJson) as string[],
+          projectId: existing.projectId,
         },
       },
       afterSnapshot: { updatedNoteId: updated.id, noteUpdatedAt: updated.updatedAt },
+      affectedEntities: [{ entityType: "note", id: updated.id, title: updated.title, action: "updated" }],
       indexItems: [
         {
           entityType: "note",
@@ -813,6 +1144,12 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         createdReminderIds,
         createdReminderVersions: await this.getReminderVersions(createdReminderIds),
       },
+      affectedEntities: payload.entries.map((entry) => ({
+        entityType: "habit" as const,
+        id: entry.habitId,
+        title: entry.habitTitle,
+        action: "logged" as const,
+      })),
       indexItems: [],
     };
   }
@@ -1006,6 +1343,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         status: "draft",
       },
       createdEntityUrl: `/app/operations/${created.operation.id}/edit`,
+      affectedEntities: [{ entityType: "operation", id: created.operation.id, title: created.operation.title, action: "created" }],
       indexItems: [
         {
           entityType: "operation",
@@ -1037,6 +1375,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       beforeSnapshot: previous ? { name: previous.name, description: previous.description } : {},
       afterSnapshot: { projectId: project.id, updatedAt: project.updatedAt },
       createdEntityUrl: `/app/projects/${project.id}`,
+      affectedEntities: [{ entityType: "project", id: project.id, title: project.name, action: previous ? "updated" : "created" }],
       indexItems: [],
     };
   }
@@ -1121,27 +1460,63 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       throw new AgentConflictError("The operation changed. Ask for a fresh revision.");
     }
 
-    const ordered = this.buildOperationRevisionSteps(detail.currentVersion.steps, payload.changes);
+    const meta = payload.metadata;
+    const hasMetaChanges = Boolean(
+      meta && Object.values(meta).some((value) => value !== undefined),
+    );
+    if (!hasMetaChanges && payload.changes.length === 0) {
+      throw new AgentValidationError("Specify at least one metadata edit or step change for this Operation.");
+    }
+
+    const ordered = payload.changes.length > 0
+      ? this.buildOperationRevisionSteps(detail.currentVersion.steps, payload.changes)
+      : detail.currentVersion.steps;
+
+    const nextVariables: OperationVariable[] = meta?.variables
+      ? meta.variables.map((v) => ({
+          key: v.key,
+          label: v.label,
+          type: v.type,
+          required: v.required,
+          ...(v.type !== "secret" && v.defaultValue ? { defaultValue: v.defaultValue } : {}),
+          ...(v.type === "select" && v.options?.length ? { options: v.options } : {}),
+          ...(v.placeholder ? { placeholder: v.placeholder } : {}),
+        }))
+      : detail.currentVersion.variables;
+
+    const nextPrerequisites: OperationPrerequisite[] = meta?.prerequisites
+      ? meta.prerequisites.map((p, idx) => ({
+          id: `prereq_${idx + 1}`,
+          label: p.label,
+          ...(p.detail ? { detail: p.detail } : {}),
+        }))
+      : detail.currentVersion.prerequisites;
+
+    const nextTitle = meta?.title ?? operation.title;
+    const nextSummary = meta?.summary ?? operation.summary;
     const scan = scanOperationForSecrets({
-      title: operation.title, summary: operation.summary, variables: detail.currentVersion.variables,
-      prerequisites: detail.currentVersion.prerequisites, steps: ordered,
+      title: nextTitle,
+      summary: nextSummary,
+      variables: nextVariables,
+      prerequisites: nextPrerequisites,
+      steps: ordered,
     });
     if (scan.blockers.length) throw new AgentValidationError("Remove hardcoded secrets from the revision before saving it.");
 
     const draft = {
-      title: payload.saveAsCopy ? `${operation.title.slice(0, 142)} (revision draft)` : operation.title,
-      summary: operation.summary,
-      domain: operation.domain,
-      tags: JSON.parse(operation.tagsJson) as string[],
-      difficulty: operation.difficulty,
-      estimatedMinutes: operation.estimatedMinutes,
+      title: payload.saveAsCopy ? `${nextTitle.slice(0, 142)} (revision draft)` : nextTitle,
+      summary: nextSummary,
+      domain: meta?.domain ?? operation.domain,
+      tags: meta?.tags ?? (JSON.parse(operation.tagsJson) as string[]),
+      difficulty: meta?.difficulty !== undefined ? meta.difficulty : operation.difficulty,
+      estimatedMinutes: meta?.estimatedMinutes !== undefined ? meta.estimatedMinutes : operation.estimatedMinutes,
       visibility: "private" as const,
       status: payload.saveAsCopy ? ("draft" as const) : operation.status,
       allowForking: operation.allowForking,
       reviewCycleDays: operation.reviewCycleDays,
       changeSummary: "Revised privately via Panda",
-      prerequisites: detail.currentVersion.prerequisites,
-      variables: detail.currentVersion.variables,
+      prerequisites: nextPrerequisites,
+      variables: nextVariables,
       steps: ordered,
     };
     const saved = payload.saveAsCopy
@@ -1154,16 +1529,35 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         });
     return {
       summary: payload.saveAsCopy
-        ? `Saved a private revision draft of "${operation.title}".`
-        : `Updated private Operation "${operation.title}".`,
+        ? `Saved a private revision draft of "${saved.operation.title}".`
+        : `Updated private Operation "${saved.operation.title}".`,
       affectedDomains: ["operations", "sidebar"],
-      beforeSnapshot: { versionNumber: operation.currentVersion },
+      beforeSnapshot: {
+        versionNumber: operation.currentVersion,
+        metadata: {
+          title: operation.title,
+          summary: operation.summary,
+          domain: operation.domain,
+          tags: JSON.parse(operation.tagsJson) as string[],
+          difficulty: operation.difficulty,
+          estimatedMinutes: operation.estimatedMinutes,
+        },
+        prerequisites: detail.currentVersion.prerequisites,
+        variables: detail.currentVersion.variables,
+        steps: detail.currentVersion.steps,
+      },
       afterSnapshot: {
         operationId: saved.operation.id,
         editVersion: saved.operation.editVersion,
         createdCopy: payload.saveAsCopy,
       },
       createdEntityUrl: `/app/operations/${saved.operation.id}/edit`,
+      affectedEntities: [{
+        entityType: "operation",
+        id: saved.operation.id,
+        title: saved.operation.title,
+        action: payload.saveAsCopy ? "created" : "updated",
+      }],
       indexItems: [{
         entityType: "operation",
         entityId: saved.operation.id,
@@ -1309,6 +1703,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         await this.taskService.updateTask(userId, prev.id, {
           title: prev.title,
           description: prev.description,
+          projectId: prev.projectId,
           status: prev.status,
           priority: prev.priority,
           dueAt: prev.dueAt,
@@ -1364,6 +1759,116 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       };
     }
 
+    if (actionType === "reminder.reschedule" || actionType === "reminder.cancel") {
+      const prev = beforeSnapshot.reminder as {
+        id: string;
+        remindAt: number;
+        timezone: string;
+        status: ReminderRecord["status"];
+        version: number;
+      } | undefined;
+      const reminderId = afterSnapshot.reminderId as string | undefined;
+      const expectedVersion = afterSnapshot.version as number | undefined;
+      if (!prev || !reminderId || !expectedVersion) {
+        throw new AgentConflictError("This reminder action has no safe Undo snapshot.");
+      }
+      const reminderRepo = new DrizzleReminderRepository(this.database);
+      const current = await reminderRepo.getByIdForUser(reminderId, userId);
+      if (!current || current.version !== expectedVersion) {
+        throw new AgentConflictError("The reminder changed after approval. Undo would overwrite those edits.");
+      }
+      if (prev.remindAt <= Date.now()) {
+        throw new AgentConflictError("The previous reminder time has already passed.");
+      }
+      const restoredStatus = computeReminderHorizonStatus(prev.remindAt);
+      const restored = await reminderRepo.updateWithVersion({
+        reminderId: current.id,
+        userId,
+        expectedVersion: current.version,
+        remindAt: prev.remindAt,
+        timezone: prev.timezone,
+        status: restoredStatus,
+        dispatchedAt: null,
+        sentAt: null,
+      });
+      if (!restored) throw new AgentConflictError("The reminder changed during undo.");
+      if (restored.status === "scheduled") {
+        await this.reminderService.dispatchScheduledReminder(restored);
+      }
+      return {
+        summary: actionType === "reminder.cancel" ? "Restored cancelled reminder." : "Restored previous reminder time.",
+        affectedDomains: ["reminders", "tasks", "notes", "sidebar"],
+      };
+    }
+
+    if (actionType === "habit.create") {
+      const habitId = afterSnapshot.createdHabitId as string | undefined;
+      if (habitId) {
+        const current = await this.getOwnedHabit(userId, habitId);
+        if (typeof afterSnapshot.updatedAt === "number" && current.updatedAt !== afterSnapshot.updatedAt) {
+          throw new AgentConflictError("The habit changed after approval. Undo would overwrite those edits.");
+        }
+        const [dependent] = await this.database.select({ id: habits.id }).from(habits)
+          .where(and(eq(habits.id, habitId), sql`(
+            exists (select 1 from ${habitLogs} where ${habitLogs.habitId} = ${habitId})
+            or exists (select 1 from ${tasks} where ${tasks.habitId} = ${habitId})
+            or exists (select 1 from ${operations} where ${operations.linkedHabitId} = ${habitId})
+            or exists (select 1 from ${habitMonitorItems} where ${habitMonitorItems.habitId} = ${habitId})
+            or exists (select 1 from ${habitComments} where ${habitComments.targetHabitId} = ${habitId})
+          )`)).limit(1);
+        if (dependent) throw new AgentConflictError("This habit already has check-ins or linked work.");
+        await this.habitService.deleteHabit(userId, habitId);
+      }
+      return {
+        summary: "Removed created habit.",
+        affectedDomains: ["habits", "today", "projects", "sidebar"],
+      };
+    }
+
+    if (actionType === "habit.update") {
+      const prevHabit = beforeSnapshot.habit as {
+        id: string;
+        title: string;
+        description: string | null;
+        category: string | null;
+        cadenceType: "daily" | "specific_days" | "weekly_target";
+        scheduledDays: number[];
+        weeklyTargetCount: number | null;
+        preferredTime: string | null;
+        energyNeed: "low" | "medium" | "high";
+        place: "home" | "commute" | "work" | "anywhere";
+        tags: string[];
+        linkedProjectId: string | null;
+        autoSyncDailyTask: boolean;
+        isArchived: boolean;
+      } | undefined;
+      if (prevHabit) {
+        const current = await this.getOwnedHabit(userId, prevHabit.id);
+        if (typeof afterSnapshot.updatedAt === "number" && current.updatedAt !== afterSnapshot.updatedAt) {
+          throw new AgentConflictError("The habit changed after approval. Undo would overwrite those edits.");
+        }
+        await this.habitService.updateHabit(userId, prevHabit.id, {
+          title: prevHabit.title,
+          description: prevHabit.description,
+          category: prevHabit.category,
+          cadenceType: prevHabit.cadenceType,
+          scheduledDays: prevHabit.scheduledDays,
+          weeklyTargetCount: prevHabit.weeklyTargetCount,
+          preferredTime: prevHabit.preferredTime,
+          energyNeed: prevHabit.energyNeed,
+          place: prevHabit.place,
+          tags: prevHabit.tags,
+          linkedProjectId: prevHabit.linkedProjectId,
+          autoSyncDailyTask: prevHabit.autoSyncDailyTask,
+          isArchived: prevHabit.isArchived,
+        });
+      }
+      return {
+        summary: "Restored previous habit settings.",
+        affectedDomains: ["habits", "today", "projects", "sidebar"],
+      };
+    }
+
     if (actionType === "note.create" || actionType === "note.update") {
       const noteId = afterSnapshot.createdNoteId ?? afterSnapshot.updatedNoteId;
       if (typeof noteId === "string" && typeof afterSnapshot.noteUpdatedAt === "number") {
@@ -1390,12 +1895,14 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
 
     if (actionType === "note.update") {
       const prevNote = beforeSnapshot.note as
-        | { id: string; title: string; content: string }
+        | { id: string; title: string; content: string; tags?: string[]; projectId?: string | null }
         | undefined;
       if (prevNote) {
         const restored = await this.noteService.updateNote(userId, prevNote.id, {
             title: prevNote.title,
             content: prevNote.content,
+            ...(prevNote.tags !== undefined ? { tags: prevNote.tags } : {}),
+            ...(prevNote.projectId !== undefined ? { projectId: prevNote.projectId } : {}),
         });
         return {
           summary: "Restored previous note content.",
@@ -1561,11 +2068,42 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         return { summary: "Undid the operation revision.", affectedDomains: ["operations", "sidebar"],
           deletedIndexItems: [{ entityType: "operation", entityId: operationId }] };
       } else {
-        const restored = await this.operationService.rollbackToVersion(userId, operationId, {
-          expectedEditVersion: detail.operation.editVersion,
-          targetVersionNumber: beforeSnapshot.versionNumber as number,
-          changeSummary: "Undid Panda's revision",
-        });
+        const prevMeta = beforeSnapshot.metadata as {
+          title: string;
+          summary: string;
+          domain: typeof detail.operation.domain;
+          tags: string[];
+          difficulty: typeof detail.operation.difficulty;
+          estimatedMinutes: number | null;
+        } | undefined;
+        const prevSteps = beforeSnapshot.steps as OperationStep[] | undefined;
+        const prevVars = beforeSnapshot.variables as OperationVariable[] | undefined;
+        const prevPrereqs = beforeSnapshot.prerequisites as OperationPrerequisite[] | undefined;
+        const restored = prevMeta && prevSteps
+          ? await this.operationService.publishNewVersion(userId, operationId, {
+              title: prevMeta.title,
+              summary: prevMeta.summary,
+              domain: prevMeta.domain,
+              tags: prevMeta.tags,
+              difficulty: prevMeta.difficulty,
+              estimatedMinutes: prevMeta.estimatedMinutes,
+              visibility: detail.operation.visibility,
+              status: detail.operation.status,
+              allowForking: detail.operation.allowForking,
+              reviewCycleDays: detail.operation.reviewCycleDays,
+              changeSummary: "Undid Panda's revision",
+              prerequisites: prevPrereqs ?? detail.currentVersion.prerequisites,
+              variables: prevVars ?? detail.currentVersion.variables,
+              steps: prevSteps,
+              expectedEditVersion: detail.operation.editVersion,
+              projectId: detail.operation.projectId,
+              linkedHabitId: detail.operation.linkedHabitId,
+            })
+          : await this.operationService.rollbackToVersion(userId, operationId, {
+              expectedEditVersion: detail.operation.editVersion,
+              targetVersionNumber: beforeSnapshot.versionNumber as number,
+              changeSummary: "Undid Panda's revision",
+            });
         return { summary: "Undid the operation revision.", affectedDomains: ["operations", "sidebar"],
           indexItems: [{ entityType: "operation", entityId: operationId, title: restored.operation.title, content: restored.operation.summary }] };
       }
