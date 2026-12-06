@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `assistant_auto_apply` integer DEFAULT false NOT NULL;

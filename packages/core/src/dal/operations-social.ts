@@ -1145,6 +1145,7 @@ export class DrizzleOperationsSocialRepository
   ): Promise<PublicOperationCardDto[]> {
     const conditions = [
       eq(operations.visibility, "public"),
+      eq(operations.status, "published"),
       eq(operations.isArchived, false),
       eq(users.isSuspended, false),
     ];
@@ -1270,6 +1271,7 @@ export class DrizzleOperationsSocialRepository
         and(
           eq(operations.slug, slug),
           eq(operations.visibility, "public"),
+          eq(operations.status, "published"),
           eq(operations.isArchived, false),
           eq(users.isSuspended, false)
         )
@@ -1331,6 +1333,7 @@ export class DrizzleOperationsSocialRepository
           and(
             eq(operations.ownerId, creator.id),
             eq(operations.visibility, "public"),
+            eq(operations.status, "published"),
             eq(operations.isArchived, false)
           )
         )
@@ -1368,6 +1371,7 @@ export class DrizzleOperationsSocialRepository
       .where(
         and(
           eq(operations.visibility, "public"),
+          eq(operations.status, "published"),
           eq(operations.isArchived, false),
           eq(users.isSuspended, false)
         )
@@ -1386,7 +1390,8 @@ export class DrizzleOperationsSocialRepository
       .where(
         and(
           eq(operations.ownerId, ownerId),
-          eq(operations.visibility, "public")
+          eq(operations.visibility, "public"),
+          eq(operations.status, "published")
         )
       )
       .limit(200);
@@ -1403,7 +1408,8 @@ export class DrizzleOperationsSocialRepository
       .where(
         and(
           eq(operations.forkedFromId, sourceOperationId),
-          eq(operations.visibility, "public")
+          eq(operations.visibility, "public"),
+          eq(operations.status, "published")
         )
       )
       .limit(200);

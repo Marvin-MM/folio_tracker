@@ -12,6 +12,7 @@
   ],
   "scripts": {
     "dev": "turbo dev",
+    "dev:inngest": "npx --yes --ignore-scripts=false inngest-cli@1.53.0 dev --no-discovery -u http://localhost:3000/api/inngest",
     "build": "turbo build",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",

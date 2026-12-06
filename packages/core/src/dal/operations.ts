@@ -26,6 +26,7 @@ import {
   type OperationRunStatus,
   type OperationRunStepRecord,
   type OperationRunStepStatus,
+  type OperationStatus,
   type OperationVersionRecord,
   type OperationVisibility,
 } from "@repo/db/schema";
@@ -118,6 +119,7 @@ export interface CreateOperationRowInput {
   difficulty?: OperationDifficulty | null;
   estimatedMinutes?: number | null;
   visibility: OperationVisibility;
+  status?: OperationStatus;
   unlistedTokenHash?: string | null;
   allowForking: boolean;
   shareWithProject?: boolean;
@@ -143,6 +145,7 @@ export interface OptimisticUpdateOperationInput {
     difficulty?: OperationDifficulty | null;
     estimatedMinutes?: number | null;
     visibility?: OperationVisibility;
+    status?: OperationStatus;
     unlistedTokenHash?: string | null;
     allowForking?: boolean;
     shareWithProject?: boolean;
@@ -574,6 +577,7 @@ export class DrizzleOperationRepository implements OperationRepository {
         difficulty: input.difficulty ?? null,
         estimatedMinutes: input.estimatedMinutes ?? null,
         visibility: input.visibility,
+        status: input.status ?? "published",
         unlistedTokenHash: input.unlistedTokenHash ?? null,
         allowForking: input.allowForking,
         shareWithProject: input.shareWithProject ?? false,

@@ -328,6 +328,88 @@ export const UpdateProjectProposalSchema = z.object({
   description: z.string().max(2000).nullable().optional(),
 });
 
+const BundleKeySchema = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
+const BundleProjectFields = z.object({
+  projectId: z.string().min(1).max(128).nullable().optional(),
+  projectRef: BundleKeySchema.describe("The id of the earlier project.create change when this item belongs to a new project.").optional(),
+});
+const BundleTaskFields = TaskActionItemSchema.pick({
+  description: true, assigneeId: true, status: true, priority: true, dueAtUtcMs: true, remindAtUtcMs: true,
+}).extend({
+  assigneeId: TaskActionItemSchema.shape.assigneeId.describe('Use "self" for assignment to the requester, or an existing verified project member ID.'),
+});
+const bundleCommon = { id: BundleKeySchema };
+const bundleProjectCreate = CreateProjectProposalSchema.omit({ proposalType: true }).extend({
+  ...bundleCommon, kind: z.literal("project.create"),
+});
+const bundleProjectUpdate = UpdateProjectProposalSchema.pick({ projectId: true, name: true, description: true }).extend({
+  ...bundleCommon, kind: z.literal("project.update"),
+});
+const bundleTaskCreate = BundleTaskFields.extend(BundleProjectFields.shape).extend({
+  ...bundleCommon, kind: z.literal("task.create"), title: TaskActionItemSchema.shape.title,
+});
+const bundleTaskUpdate = BundleTaskFields.extend({
+  ...bundleCommon, kind: z.literal("task.update"),
+  taskId: z.string().min(1).max(128),
+  title: TaskActionItemSchema.shape.title.optional(),
+});
+const bundleNoteCreate = CreateNoteProposalSchema.pick({ title: true, content: true, tags: true, remindAtUtcMs: true })
+  .extend(BundleProjectFields.shape).extend({
+    ...bundleCommon, kind: z.literal("note.create"),
+    content: CreateNoteProposalSchema.shape.content.describe("Include the note text supplied or requested by the user."),
+  });
+const bundleNoteUpdate = UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true }).extend({
+  ...bundleCommon, kind: z.literal("note.update"),
+});
+const bundleReminder = ScheduleReminderProposalSchema.pick({ targetType: true, remindAtUtcMs: true }).extend({
+  ...bundleCommon, kind: z.literal("reminder.schedule"),
+  targetId: z.string().min(1).max(128).optional(),
+  targetRef: BundleKeySchema.describe("The id of the earlier task.create or note.create change targeted by this reminder.").optional(),
+});
+
+export const WorkspaceBundleInputSchema = z.object({
+  changes: z.array(z.discriminatedUnion("kind", [
+    bundleProjectCreate, bundleProjectUpdate, bundleTaskCreate, bundleTaskUpdate, bundleNoteCreate, bundleNoteUpdate, bundleReminder,
+  ])).min(1).max(16),
+});
+
+export const WorkspaceCreateBundleInputSchema = WorkspaceBundleInputSchema.extend({
+  changes: z.array(z.discriminatedUnion("kind", [
+    bundleProjectCreate, bundleTaskCreate, bundleNoteCreate, bundleReminder,
+  ])).min(1).max(16),
+});
+
+const bundleProjectLabel = { projectName: z.string().min(1).max(120).optional() };
+const bundleAssigneeLabel = { assigneeName: z.string().min(1).max(160).optional() };
+const bundleRevision = { expectedUpdatedAt: z.number().int().positive() };
+const WorkspaceBundleChangeSchema = z.discriminatedUnion("kind", [
+  bundleProjectCreate,
+  bundleProjectUpdate.extend({ ...bundleRevision, projectName: UpdateProjectProposalSchema.shape.projectName }),
+  bundleTaskCreate.extend({ ...bundleProjectLabel, ...bundleAssigneeLabel }),
+  bundleTaskUpdate.extend({
+    ...bundleRevision, ...bundleAssigneeLabel,
+    taskTitle: TaskActionItemSchema.shape.title,
+    projectId: BundleProjectFields.shape.projectId,
+  }),
+  bundleNoteCreate.extend(bundleProjectLabel),
+  bundleNoteUpdate.extend({ ...bundleRevision, noteTitle: CreateNoteProposalSchema.shape.title }),
+  bundleReminder.extend({ targetTitle: z.string().trim().min(1).max(300) }),
+]);
+
+export const WorkspaceBundleProposalSchema = z.object({
+  proposalType: z.literal("workspace.bundle"),
+  timezone: z.string().min(1).max(100),
+  changes: z.array(WorkspaceBundleChangeSchema).min(1).max(16),
+});
+export type WorkspaceBundleProposal = z.infer<typeof WorkspaceBundleProposalSchema>;
+export type WorkspaceBundleChange = WorkspaceBundleProposal["changes"][number];
+export type WorkspaceBundleInput = z.infer<typeof WorkspaceBundleInputSchema>;
+export const WorkspaceBundleCorrectionSchema = z.object({
+  kind: z.literal("workspace.bundle_correction"),
+  message: z.string().min(1).max(400),
+  nextStep: z.string().min(1).max(180),
+});
+
 export const AgentProposalPayloadSchema = z.discriminatedUnion("proposalType", [
   TaskActionsProposalSchema,
   CreateTaskProposalSchema,
@@ -342,6 +424,7 @@ export const AgentProposalPayloadSchema = z.discriminatedUnion("proposalType", [
   ReviseOperationDraftProposalSchema,
   CreateProjectProposalSchema,
   UpdateProjectProposalSchema,
+  WorkspaceBundleProposalSchema,
 ]);
 
 export type AgentProposalPayload = z.infer<typeof AgentProposalPayloadSchema>;

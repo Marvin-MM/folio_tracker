@@ -39,6 +39,9 @@ export const OPERATION_VISIBILITIES = [
 ] as const;
 export type OperationVisibility = (typeof OPERATION_VISIBILITIES)[number];
 
+export const OPERATION_STATUSES = ["draft", "published"] as const;
+export type OperationStatus = (typeof OPERATION_STATUSES)[number];
+
 export const OPERATION_RUN_STATUSES = [
   "in_progress",
   "completed",
@@ -81,6 +84,9 @@ export const operations = sqliteTable(
     visibility: text("visibility", { enum: OPERATION_VISIBILITIES })
       .notNull()
       .default("private"),
+    status: text("status", { enum: OPERATION_STATUSES })
+      .notNull()
+      .default("published"),
     unlistedTokenHash: text("unlisted_token_hash").unique(),
     allowForking: integer("allow_forking", { mode: "boolean" })
       .notNull()
@@ -117,6 +123,7 @@ export const operations = sqliteTable(
       table.isArchived,
       table.updatedAt
     ),
+    index("operations_owner_status_idx").on(table.ownerId, table.status),
     index("operations_visibility_domain_updated_idx").on(
       table.visibility,
       table.domain,
@@ -155,6 +162,10 @@ export const operations = sqliteTable(
     check(
       "operations_visibility_check",
       sql`${table.visibility} IN ('private', 'unlisted', 'public')`
+    ),
+    check(
+      "operations_status_check",
+      sql`${table.status} IN ('draft', 'published')`
     ),
     check(
       "operations_current_version_check",

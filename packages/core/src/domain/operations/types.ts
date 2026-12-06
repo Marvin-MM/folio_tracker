@@ -4,6 +4,7 @@ import {
   OPERATION_DOMAINS,
   OPERATION_RUN_STATUSES,
   OPERATION_RUN_STEP_STATUSES,
+  OPERATION_STATUSES,
   OPERATION_VISIBILITIES,
 } from "@repo/db/schema";
 
@@ -37,6 +38,7 @@ export const OPERATION_VARIABLE_KEY_REGEX = /^[a-z][a-z0-9_]{0,39}$/;
 export const operationDomainSchema = z.enum(OPERATION_DOMAINS);
 export const operationDifficultySchema = z.enum(OPERATION_DIFFICULTIES);
 export const operationVisibilitySchema = z.enum(OPERATION_VISIBILITIES);
+export const operationStatusSchema = z.enum(OPERATION_STATUSES);
 export const operationRunStatusSchema = z.enum(OPERATION_RUN_STATUSES);
 export const operationRunStepStatusSchema = z.enum(OPERATION_RUN_STEP_STATUSES);
 

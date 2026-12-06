@@ -24,10 +24,12 @@ export type AgentMessageStatus = (typeof AGENT_MESSAGE_STATUSES)[number];
 
 export const AgentApprovalModeSchema = z.enum(["review", "auto"]);
 export type AgentApprovalMode = z.infer<typeof AgentApprovalModeSchema>;
+export const AgentPreferencesSchema = z.strictObject({ assistantAutoApply: z.boolean() });
 
 export const AgentChatRequestSchema = z.object({
   threadId: z.string().min(1).max(64).optional(),
   approvalMode: AgentApprovalModeSchema.optional(),
+  retryLastTurn: z.boolean().optional(),
   messages: z.array(z.record(z.string(), z.unknown())).min(1).max(120),
   pageContext: PageContextSchema.optional(),
   recentUiChanges: z.array(ObservedUiChangeSchema).max(20).optional(),
@@ -80,6 +82,7 @@ export const AgentPersistedProposalStateSchema = z.object({
   undoneAt: z.number().int().nullable(),
   createdEntityUrl: z.string().nullable().optional(),
   automatic: z.boolean().optional(),
+  reviewReason: z.string().max(240).optional(),
 });
 export type AgentPersistedProposalState = z.infer<
   typeof AgentPersistedProposalStateSchema

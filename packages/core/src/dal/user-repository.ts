@@ -10,6 +10,7 @@ export interface UserPreferencesRecord {
   role: UserRole;
   isSuspended: boolean;
   timezone: string;
+  assistantAutoApply: boolean;
   emailRemindersEnabled: boolean;
   handle: string | null;
   bio: string | null;
@@ -18,6 +19,7 @@ export interface UserPreferencesRecord {
 export interface UpdateUserPreferencesInput {
   name?: string;
   timezone?: string;
+  assistantAutoApply?: boolean;
   emailRemindersEnabled?: boolean;
   handle?: string | null;
   bio?: string | null;
@@ -57,6 +59,7 @@ export class DrizzleUserRepository implements UserRepository {
         role: users.role,
         isSuspended: users.isSuspended,
         timezone: users.timezone,
+        assistantAutoApply: users.assistantAutoApply,
         emailRemindersEnabled: users.emailRemindersEnabled,
         handle: users.handle,
         bio: users.bio,
@@ -95,6 +98,9 @@ export class DrizzleUserRepository implements UserRepository {
     if (input.timezone !== undefined) {
       updates.timezone = input.timezone;
     }
+    if (input.assistantAutoApply !== undefined) {
+      updates.assistantAutoApply = input.assistantAutoApply;
+    }
     if (input.emailRemindersEnabled !== undefined) {
       updates.emailRemindersEnabled = input.emailRemindersEnabled;
     }
@@ -117,6 +123,7 @@ export class DrizzleUserRepository implements UserRepository {
         role: users.role,
         isSuspended: users.isSuspended,
         timezone: users.timezone,
+        assistantAutoApply: users.assistantAutoApply,
         emailRemindersEnabled: users.emailRemindersEnabled,
         handle: users.handle,
         bio: users.bio,

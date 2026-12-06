@@ -23,6 +23,9 @@ export const users = sqliteTable(
       .notNull()
       .default(false),
     timezone: text("timezone").notNull().default("UTC"),
+    assistantAutoApply: integer("assistant_auto_apply", { mode: "boolean" })
+      .notNull()
+      .default(false),
     emailRemindersEnabled: integer("email_reminders_enabled", {
       mode: "boolean",
     })

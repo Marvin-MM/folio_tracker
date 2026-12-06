@@ -5,3 +5,5 @@ export * from "./proposals";
 export * from "./ui-tools";
 export * from "./indexing";
 export * from "./chat";
+export * from "./analytics";
+export * from "./workspace-read";

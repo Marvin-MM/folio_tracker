@@ -6,7 +6,9 @@ import {
 } from "@repo/db/seed-ai-defaults";
 import { aiProviderCredentials, aiProviders } from "@repo/db/schema";
 import {
+  decryptSecret,
   encryptSecret,
+  extractKeyLast4,
   parseMasterKey,
 } from "../security/secret-vault";
 
@@ -74,9 +76,8 @@ export interface SeedAiCredentialsFromEnvOptions {
   readonly env?: Record<string, string | undefined>;
   readonly encryptionKey?: string;
   /**
-   * When true, updates the `"Env Bootstrap (Free)"` slot if its `keyLast4`
-   * differs from the env value. Never touches operator-created credentials
-   * with other labels.
+   * When true, updates the `"Env Bootstrap (Free)"` slot when the provider key
+   * changes. Never touches operator-created credentials with other labels.
    */
   readonly syncBootstrapSlot?: boolean;
 }
@@ -140,6 +141,9 @@ export async function seedAiCredentialsFromEnv(
         .select({
           id: aiProviderCredentials.id,
           keyLast4: aiProviderCredentials.keyLast4,
+          ciphertext: aiProviderCredentials.encryptedApiKey,
+          iv: aiProviderCredentials.keyIv,
+          authTag: aiProviderCredentials.keyAuthTag,
         })
         .from(aiProviderCredentials)
         .where(
@@ -151,10 +155,12 @@ export async function seedAiCredentialsFromEnv(
         )
         .limit(1);
 
-      const candidateLast4 = rawKey.slice(-4);
-
       if (existingBootstrap) {
-        if (!syncBootstrapSlot || existingBootstrap.keyLast4 === candidateLast4) {
+        const unchanged = !syncBootstrapSlot || (
+          existingBootstrap.keyLast4 === extractKeyLast4(rawKey) &&
+          decryptSecret(existingBootstrap.ciphertext, existingBootstrap.iv, existingBootstrap.authTag, rawMasterKey) === rawKey
+        );
+        if (unchanged) {
           unchangedCount += 1;
           results.push({
             envVar: mapping.envVar,

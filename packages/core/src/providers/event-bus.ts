@@ -1,4 +1,4 @@
-import { inngest } from "@repo/core/inngest-client";
+import { inngest, inngestDevelopmentTransport } from "@repo/core/inngest-client";
 
 export type AppDomainEvent =
   | {
@@ -190,6 +190,7 @@ export class InngestEventBus implements EventBus {
     const events = Array.isArray(event) ? event : [event];
     if (events.length === 0) return;
 
+    inngestDevelopmentTransport?.assertAvailable();
     await inngest.send(events);
   }
 }

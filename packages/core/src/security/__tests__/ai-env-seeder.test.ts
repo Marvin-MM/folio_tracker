@@ -101,6 +101,18 @@ describe("seedAiCredentialsFromEnv — AES-256-GCM encrypted env bootstrap", () 
     expect(second.updatedCount).toBe(0);
     expect(second.unchangedCount).toBe(4);
 
+    const rotatedKey = "gsk_test_rotated_groq_value_1111";
+    const rotated = await seedAiCredentialsFromEnv({
+      database: conn.db,
+      env: { ...fakeEnv, GROQ_API_KEY: rotatedKey },
+    });
+    expect(rotated.updatedCount).toBe(1);
+    expect(rotated.unchangedCount).toBe(3);
+    const [rotatedSlot] = await conn.db.select().from(aiProviderCredentials).where(eq(aiProviderCredentials.id, groqCred!.id));
+    expect(rotatedSlot?.keyLast4).toBe("1111");
+    expect(decryptSecret(rotatedSlot!.encryptedApiKey, rotatedSlot!.keyIv, rotatedSlot!.keyAuthTag, TEST_MASTER_KEY)).toBe(rotatedKey);
+    expect(JSON.stringify(rotated)).not.toContain(rotatedKey);
+
     // Operator-managed credential still intact
     const allGroqCreds = await conn.db
       .select()

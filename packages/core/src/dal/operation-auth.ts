@@ -254,6 +254,11 @@ export async function resolveOperationAccess(
     };
   }
 
+  // Draft operations are strictly owner-only until explicitly published.
+  if (operation.status === "draft") {
+    throw new NotFoundError("Operation not found.");
+  }
+
   // 2. Direct membership check (`operation_members`)
   if (sessionUserId && directMemberRole) {
     const role: OperationEffectiveRole =

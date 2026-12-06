@@ -67,6 +67,7 @@ import type {
   OperationDifficulty,
   OperationDomain,
   OperationRecord,
+  OperationStatus,
   OperationVersionRecord,
   OperationVisibility,
   ReminderRecord,
@@ -174,6 +175,7 @@ export interface CreateOperationInput {
   difficulty?: OperationDifficulty | null;
   estimatedMinutes?: number | null;
   visibility?: OperationVisibility;
+  status?: OperationStatus;
   allowForking?: boolean;
   shareWithProject?: boolean;
   reviewCycleDays?: number | null;
@@ -560,6 +562,10 @@ export class OperationService {
     input: CreateOperationInput
   ): Promise<OperationMutationResult> {
     const normalized = this.validateAndNormalizeBlueprintInput(input);
+    const status: OperationStatus = input.status ?? "published";
+    if (status === "draft" && (normalized.visibility !== "private" || input.shareWithProject)) {
+      throw new ValidationError("Draft operations must remain private until published.");
+    }
     const warnings = this.enforceSecretGate({
       visibility: normalized.visibility,
       acknowledgeWarnings: input.acknowledgeWarnings,
@@ -602,6 +608,7 @@ export class OperationService {
             difficulty: input.difficulty ?? null,
             estimatedMinutes: input.estimatedMinutes ?? null,
             visibility: normalized.visibility,
+            status,
             unlistedTokenHash: unlisted?.tokenHash ?? null,
             allowForking: input.allowForking ?? true,
             shareWithProject: Boolean(projectId && input.shareWithProject),
@@ -720,6 +727,18 @@ export class OperationService {
           const effectiveVisibility = isOwner
             ? normalized.visibility
             : existing.visibility;
+          const nextStatus: OperationStatus = isOwner
+            ? (input.status ?? "published")
+            : existing.status;
+
+          if (
+            nextStatus === "draft" &&
+            (effectiveVisibility !== "private" || input.shareWithProject)
+          ) {
+            throw new ValidationError(
+              "Draft operations must remain private until published."
+            );
+          }
 
           const scanWarnings = this.enforceSecretGate({
             visibility: effectiveVisibility,
@@ -786,6 +805,7 @@ export class OperationService {
                 difficulty: input.difficulty ?? null,
                 estimatedMinutes: input.estimatedMinutes ?? null,
                 visibility: effectiveVisibility,
+                status: nextStatus,
                 unlistedTokenHash: nextUnlistedTokenHash,
                 allowForking: isOwner
                   ? (input.allowForking ?? existing.allowForking)
@@ -880,6 +900,11 @@ export class OperationService {
         );
 
         const existing = access.operation;
+        if (existing.status === "draft" && input.visibility !== "private") {
+          throw new ValidationError(
+            "Publish this draft operation in the Builder before changing visibility."
+          );
+        }
         if (input.expectedEditVersion !== undefined && existing.editVersion !== input.expectedEditVersion) {
           throw new ConcurrencyConflictError();
         }
@@ -1016,6 +1041,11 @@ export class OperationService {
           "canManageSharing",
           "Only the operation owner can manage project sharing."
         );
+        if (access.operation.status === "draft" && input.shareWithProject) {
+          throw new ValidationError(
+            "Publish this draft operation in the Builder before sharing with a project."
+          );
+        }
 
         let validProjectId: string | null = null;
         if (input.projectId) {
