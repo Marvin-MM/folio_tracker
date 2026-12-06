@@ -6,11 +6,18 @@ import {
 import type { ManageCircuitBreakersUseCase } from "../../../../application/ports/inbound/manage-circuit-breakers-use-case";
 import type { ProbeModelUseCase } from "../../../../application/ports/inbound/probe-model-use-case";
 import type { TokenVerifierPort } from "../../../../application/ports/outbound/token-verifier-port";
+import type { VerifiedAgentUser } from "../../../../domain/entities/verified-user";
 import {
   AdminForbiddenError,
   AgentValidationError,
 } from "../../../../domain/errors/agent-errors";
 import { createAuthPlugin } from "../auth-plugin";
+
+function assertAdmin(user: VerifiedAgentUser | undefined) {
+  if (user?.role !== "admin") {
+    throw new AdminForbiddenError("Administrator role is required to access AI Control Plane endpoints.");
+  }
+}
 
 export function createAdminRoutes(deps: {
   tokenVerifier: TokenVerifierPort;
@@ -19,14 +26,8 @@ export function createAdminRoutes(deps: {
 }) {
   return new Elysia({ name: "agent-admin-routes" })
     .use(createAuthPlugin(deps.tokenVerifier))
-    .onBeforeHandle({ as: "scoped" }, ({ verifiedUser }) => {
-      if (!verifiedUser || verifiedUser.role !== "admin") {
-        throw new AdminForbiddenError(
-          "Administrator role is required to access AI Control Plane endpoints."
-        );
-      }
-    })
-    .post("/v1/admin/probe-model", async ({ body, request, set }) => {
+    .post("/v1/admin/probe-model", async ({ body, request, set, verifiedUser }) => {
+      assertAdmin(verifiedUser);
       const parsed = ProbeModelRequestSchema.safeParse(body);
       if (!parsed.success) {
         throw new AgentValidationError(
@@ -41,7 +42,8 @@ export function createAdminRoutes(deps: {
         result,
       };
     })
-    .get("/v1/admin/circuit-breakers", async ({ set }) => {
+    .get("/v1/admin/circuit-breakers", async ({ set, verifiedUser }) => {
+      assertAdmin(verifiedUser);
       const snapshot = await deps.manageCircuitBreakers.listSnapshot();
       set.headers["cache-control"] = "private, no-store";
       return {
@@ -49,7 +51,8 @@ export function createAdminRoutes(deps: {
         snapshot,
       };
     })
-    .post("/v1/admin/circuit-breakers/reset", async ({ body, set }) => {
+    .post("/v1/admin/circuit-breakers/reset", async ({ body, set, verifiedUser }) => {
+      assertAdmin(verifiedUser);
       const parsed = ResetCircuitBreakerRequestSchema.safeParse(body);
       if (!parsed.success) {
         throw new AgentValidationError(

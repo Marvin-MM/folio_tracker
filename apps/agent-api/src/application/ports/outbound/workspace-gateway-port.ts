@@ -2,6 +2,10 @@ import type {
   AgentAffectedDomain,
   AgentApprovalMode,
   AgentProposalPayload,
+  WorkspaceAnalyticsInput,
+  WorkspaceAnalyticsResult,
+  WorkspaceReadInput,
+  WorkspaceReadResult,
 } from "@repo/contracts";
 
 export interface EntityToIndex {
@@ -50,6 +54,7 @@ export interface WorkspaceToolFactoryContext {
   readonly userTimezone: string;
   readonly nowLocalIso: string;
   readonly userText?: string;
+  readonly requestedScopeText?: string;
   readonly approvalMode?: AgentApprovalMode;
   readonly activeProjectId?: string;
   readonly activeEntityId?: string;
@@ -57,6 +62,10 @@ export interface WorkspaceToolFactoryContext {
 }
 
 export interface WorkspaceToolFactoryPort {
+  readAnalytics(input: WorkspaceAnalyticsInput, context: Pick<WorkspaceToolFactoryContext,
+    "verifiedUserId" | "userTimezone" | "activeProjectId">): Promise<WorkspaceAnalyticsResult>;
+  readWorkspace(input: WorkspaceReadInput, context: Pick<WorkspaceToolFactoryContext,
+    "verifiedUserId" | "userTimezone" | "activeProjectId">): Promise<WorkspaceReadResult>;
   createToolsForTurn(
     ctx: WorkspaceToolFactoryContext
   ): Record<string, unknown>;

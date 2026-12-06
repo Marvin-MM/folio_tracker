@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --watch --env-file=../../.env.local --env-file=.env.local src/index.ts",
-    "start": "bun src/index.ts",
+    "dev": "NODE_ENV=development bun --no-env-file --watch src/index.ts",
+    "start": "NODE_ENV=production bun --no-env-file src/index.ts",
     "build": "tsc --noEmit && bun build src/index.ts --outdir dist --target bun --external @libsql/client --external @huggingface/transformers",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --max-warnings=0",

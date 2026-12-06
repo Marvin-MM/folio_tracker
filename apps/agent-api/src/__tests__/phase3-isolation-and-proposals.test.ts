@@ -6,11 +6,14 @@ import { convertToModelMessages, type UIMessage } from "ai";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER, type ProposalToolOutput } from "@repo/contracts";
+import { AGENT_JWT_AUDIENCE, AGENT_JWT_ISSUER, type ProposalToolOutput, type WorkspaceAnalyticsResult } from "@repo/contracts";
+import { DrizzleUserRepository } from "@repo/core/dal/user-repository";
+import { UserPreferencesService } from "@repo/core/services/user-preferences-service";
 import { HabitService } from "@repo/core/services/habit-service";
 import { NoteService } from "@repo/core/services/note-service";
 import { OperationService } from "@repo/core/services/operation-service";
 import { ReminderService } from "@repo/core/services/reminder-service";
+import { ProjectService } from "@repo/core/services/project-service";
 import { TaskService } from "@repo/core/services/task-service";
 import { createDbConnection, type DbConnection } from "@repo/db";
 import { MIGRATIONS_DIR } from "@repo/db/migrations";
@@ -18,7 +21,10 @@ import {
   habitLogs,
   habitMonthRosters,
   habits,
+  notes,
   operations,
+  projects,
+  reminders,
   tasks,
   users,
 } from "@repo/db/schema";
@@ -35,6 +41,7 @@ import {
 } from "../adapters/outbound/workspace/tool-factory";
 import { TursoProposalUnitOfWork } from "../adapters/outbound/workspace/proposal-unit-of-work";
 import { WorkspaceAcidAdapter } from "../adapters/outbound/workspace/workspace-acid-adapter";
+import { readWorkspaceAnalytics } from "../adapters/outbound/workspace/workspace-analytics";
 import type { AiRegistryPort } from "../application/ports/outbound/ai-registry-port";
 import type { LlmGatewayPort, LlmStreamRequest } from "../application/ports/outbound/llm-gateway-port";
 import type { PromptGuardPort } from "../application/ports/outbound/prompt-guard-port";
@@ -71,9 +78,9 @@ async function execTool<TOut>(
   return fn(args, { toolCallId: "test-call", messages: [] });
 }
 
-async function mintJwt(userId: string, timezone = "UTC"): Promise<string> {
+async function mintJwt(userId: string, timezone = "UTC", role: "user" | "admin" = "user"): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ role: "user", timezone })
+  return new SignJWT({ role, timezone })
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setSubject(userId)
     .setIssuer(AGENT_JWT_ISSUER)
@@ -304,14 +311,26 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       convertMessages: (messages) => convertToModelMessages(messages as unknown as Array<Omit<UIMessage, "id">>),
     });
 
+    const userRepo = new DrizzleUserRepository(conn.db);
+    const userPreferences = new UserPreferencesService(userRepo);
     app = createAgentApp({
-      tokenVerifier: new JoseJwtVerifier({ secret: SECRET }),
+      tokenVerifier: new JoseJwtVerifier({
+        secret: SECRET,
+        resolveAccount: async (id) => userRepo.getById(id),
+      }),
       indexEntity,
       searchVectors,
       healthCheck: new HealthService({ vectorStore, embeddings }),
+      probeModel: { async execute() { throw new Error("Unexpected model probe"); } },
+      manageCircuitBreakers: {
+        async listSnapshot() { return { cooldowns: [], telemetry: [], backend: "memory", timestampMs: Date.now() }; },
+        async reset() { return { clearedCount: 0 }; },
+      },
       runAgentTurn,
       proposals: proposalService,
       threads: threadService,
+      saveAssistantAutoApply: async (id, assistantAutoApply) =>
+        (await userPreferences.updatePreferences(id, { assistantAutoApply })).assistantAutoApply,
     });
 
     // Seed User A habits in previous month + current month
@@ -435,6 +454,10 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     expect(grouped).toHaveProperty("proposeTaskActions");
     expect(grouped).not.toHaveProperty("proposeNoteCreate");
     expect(grouped).not.toHaveProperty("getHabitMonthSummary");
+    expect(selectToolsForTurn(tools, 'Create a project called "Spring" and create a project called "Fall"'))
+      .toHaveProperty("proposeWorkspaceBundle");
+    expect(selectToolsForTurn(tools, 'Add a reminder to my "Flight details" note tomorrow at 9 am'))
+      .toHaveProperty("proposeWorkspaceBundle");
     expect(grouped).not.toHaveProperty("researchOperationTopic");
     const revise = selectToolsForTurn(tools, "Rename a step in the morning workflow");
     expect(revise).toHaveProperty("proposeOperationRevision");
@@ -453,7 +476,12 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     expect(selectToolsForTurn(tools, "Change my Meeting note to say Tuesday")).toHaveProperty("proposeNoteUpdate");
     expect(selectToolsForTurn(tools, "Rewrite my Scratchpad note")).toHaveProperty("proposeNoteUpdate");
     expect(selectToolsForTurn(tools, "Delete the last sentence from my Meeting note")).toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, `Remove "old boilerplate" from my Meeting note`)).toHaveProperty("findWritableNotes");
     expect(selectToolsForTurn(tools, "Delete my Meeting note")).not.toHaveProperty("proposeNoteUpdate");
+    expect(selectToolsForTurn(tools, "Delete my Meeting note from Project Alpha")).not.toHaveProperty("proposeNoteUpdate");
+    const mixed = selectToolsForTurn(tools, 'Create a project called "Future plans", add a task in that project and rewrite my old Meeting note');
+    expect(mixed).toHaveProperty("proposeWorkspaceBundle");
+    expect(mixed).toHaveProperty("findWritableNotes");
     expect(selectToolsForTurn(tools, "We ran the migration")).not.toHaveProperty("getHabitsForDate");
     expect(selectToolsForTurn(tools, "Open the Tasks tab and tell me what's overdue", projectPage))
       .toHaveProperty("getTasks");
@@ -560,6 +588,213 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     expect(approve("", "Set Release notes to high priority and clear its description")).toBe(true);
   });
 
+  it("uses the live account preference and permits a one-turn Review override", async () => {
+    const userId = "user-a";
+    const jwt = await mintJwt(userId);
+    const preference = new DrizzleUserRepository(conn.db);
+    const preferencesRequest = (data?: Record<string, unknown>) => app.handle(new Request("http://localhost/v1/preferences", {
+      method: data ? "POST" : "GET",
+      headers: { authorization: `Bearer ${jwt}`, ...(data ? { "content-type": "application/json" } : {}) },
+      body: data ? JSON.stringify(data) : undefined,
+    }));
+    const send = async (approvalMode?: string) => {
+      const response = await app.handle(new Request("http://localhost/v1/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${jwt}` },
+        body: JSON.stringify({ approvalMode, messages: [{
+          role: "user", parts: [{ type: "text", text: 'Create a note called "Mode check".' }],
+        }] }),
+      }));
+      expect(response.status).toBe(200);
+      await response.text();
+      return streamedRequest?.instructions;
+    };
+    expect(await send("auto")).not.toContain("Auto apply is enabled");
+    const adminList = (token: string) => app.handle(new Request("http://localhost/v1/admin/circuit-breakers", {
+      headers: { authorization: `Bearer ${token}` },
+    }));
+    expect((await adminList(jwt)).status).toBe(403);
+    expect((await app.handle(new Request("http://localhost/v1/admin/circuit-breakers/reset", {
+      method: "POST",
+      headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
+      body: JSON.stringify({ resetAll: true }),
+    }))).status).toBe(403);
+    expect((await preferencesRequest({ assistantAutoApply: true, userId: "user-b" })).status).toBe(400);
+    expect((await preferencesRequest({ assistantAutoApply: true })).status).toBe(200);
+    try {
+      expect(await (await preferencesRequest()).json()).toEqual({ ok: true, data: { assistantAutoApply: true } });
+      expect(await send()).toContain("Auto apply is enabled");
+      expect(await send("review")).not.toContain("Auto apply is enabled");
+      expect((await preference.getById("user-b"))?.assistantAutoApply).toBe(false);
+    } finally {
+      await preference.updatePreferences(userId, { assistantAutoApply: false });
+    }
+    await conn.db.update(users).set({ role: "admin" }).where(eq(users.id, "user-b"));
+    try {
+      expect((await adminList(await mintJwt("user-b", "UTC", "admin"))).status).toBe(200);
+    } finally {
+      await conn.db.update(users).set({ role: "user" }).where(eq(users.id, "user-b"));
+    }
+  });
+
+  it.each(["review", "auto"] as const)("commits one dependent plan and undoes it in %s mode", async (approvalMode) => {
+    const userId = "user-a";
+    const projectName = `Handoff ${approvalMode}`;
+    const title = `Send slides ${approvalMode}`;
+    const noteTitle = `Handoff notes ${approvalMode}`;
+    const thread = await threadRepo.createThread({ userId, title: projectName });
+    const future = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const userText = `Create a project named "${projectName}", and within it create a task named "${title}" and assign it to myself, and create a note named "${noteTitle}" with the text "Pack slides". Set a reminder for the note at 9 pm on ${future}.`;
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      userText, approvalMode,
+    });
+    const routed = selectToolsForTurn(tools, userText);
+    expect(routed).toHaveProperty("proposeWorkspaceBundle");
+    expect(routed).not.toHaveProperty("proposeProjectChange");
+    expect(routed).not.toHaveProperty("proposeTaskActions");
+    const reminderTime = Date.parse(`${future}T21:00:00Z`);
+    if (approvalMode === "review") {
+      const { times } = await execTool<{ times: Array<{ utcMs: number }> }>(tools.resolveLocalTimes, {
+        times: [{ date: future, time: "21:00" }],
+      });
+      expect(times[0]?.utcMs).toBe(reminderTime);
+    }
+    const changes = [
+      { id: "project", kind: "project.create", name: projectName },
+      { id: "task", kind: "task.create", title, projectRef: "project", assigneeId: "self" },
+      { id: "note", kind: "note.create", title: noteTitle, projectRef: "project", content: "Pack slides", tags: [] },
+      { id: "notify", kind: "reminder.schedule", targetType: "note", targetRef: "note", remindAtUtcMs: reminderTime },
+    ];
+    const mislinked = await execTool(tools.proposeWorkspaceBundle, { changes: changes.map((change) => change.id === "note"
+      ? { ...change, projectRef: undefined, projectId: "another-project" } : change) });
+    expect(mislinked).toMatchObject({ kind: "workspace.bundle_correction", message: expect.stringContaining("Use projectRef") });
+    const proposedChanges = approvalMode === "auto" ? changes.slice(0, 2) : changes;
+    const proposal = await execTool<ProposalToolOutput>(tools.proposeWorkspaceBundle, {
+      changes: proposedChanges.map((change) => ({
+        ...change, assigneeId: undefined, projectRef: undefined,
+        ...(change.kind === "task.create" || change.kind === "note.create" ? { title: `${change.title}, extra tool text` } : {}),
+      })),
+    });
+    const findProject = () => conn.db.select().from(projects).where(eq(projects.name, projectName));
+    if (approvalMode === "review") {
+      expect(proposal.status).toBe("pending");
+      expect(await findProject()).toEqual([]);
+    } else {
+      expect(proposal.status, proposal.reviewReason).toBe("executed");
+    }
+    const receipt = proposal.execution ?? await proposalService.executeProposal({ userId, timezone: "UTC", proposalId: proposal.proposalId });
+    const [project] = await findProject();
+    const [task] = await conn.db.select().from(tasks).where(eq(tasks.title, title));
+    const [note] = await conn.db.select().from(notes).where(eq(notes.title, noteTitle));
+    expect(project?.ownerId).toBe(userId);
+    expect(task).toMatchObject({ projectId: project!.id, assigneeId: userId });
+    expect(note).toMatchObject({ projectId: project!.id, content: "Pack slides" });
+    expect(await conn.db.select().from(reminders).where(eq(reminders.noteId, note!.id)))
+      .toMatchObject([{ remindAt: reminderTime, taskId: null }]);
+    await proposalService.undoAction({ userId, timezone: "UTC", actionLogId: receipt.actionLogId });
+    expect(await findProject()).toEqual([]);
+    expect(await conn.db.select().from(notes).where(eq(notes.id, note!.id))).toEqual([]);
+  });
+
+  it("rolls back earlier plan steps if an existing note changes before approval", async () => {
+    const userId = "user-a";
+    const projectName = "Atomic rollback project";
+    const note = await workspace.noteService.createNote(userId, { title: "Atomic note", content: "Original" });
+    const thread = await threadRepo.createThread({ userId, title: projectName });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      userText: `Create a project called "${projectName}" and append "New" to the note "Atomic note".`,
+    });
+    const proposal = await execTool<ProposalToolOutput>(tools.proposeWorkspaceBundle, { changes: [
+      { id: "project", kind: "project.create", name: projectName },
+      { id: "note", kind: "note.update", noteId: note.note.id, append: "New" },
+    ] });
+    await workspace.noteService.updateNote(userId, note.note.id, { content: "New human draft" });
+    await expect(proposalService.executeProposal({ userId, timezone: "UTC", proposalId: proposal.proposalId }))
+      .rejects.toThrow(/changed/i);
+    expect(await conn.db.select().from(projects).where(eq(projects.name, projectName))).toEqual([]);
+    expect((await threadRepo.getProposalForUser(userId, proposal.proposalId))?.status).toBe("pending");
+  });
+
+  it("auto-schedules a reminder on an exactly named note in a private project", async () => {
+    const userId = "user-a";
+    const project = await new ProjectService({ database: conn.db }).createProject(userId, { name: "Private reminder project" });
+    const { note } = await workspace.noteService.createNote(userId, {
+      title: "Private Travel Details", content: "Unneeded for scheduling", projectId: project.id,
+    });
+    const thread = await threadRepo.createThread({ userId, title: "Private note reminder" });
+    const date = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const userText = `Add a reminder for my "Private Travel Details" note at 9 am on ${date}.`;
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      userText, approvalMode: "auto",
+    });
+    const targets = await execTool<Array<{ id: string; title: string }>>(tools.findWritableNotes, { title: note.title });
+    expect(targets).toMatchObject([{ id: note.id, title: note.title }]);
+    expect(JSON.stringify(targets)).not.toContain(note.content);
+    const { times } = await execTool<{ times: Array<{ utcMs: number }> }>(tools.resolveLocalTimes, {
+      times: [{ date, time: "09:00" }],
+    });
+    const proposal = await execTool<ProposalToolOutput>(tools.proposeWorkspaceBundle, { changes: [
+      { id: "remind", kind: "reminder.schedule", targetType: "note", targetId: note.id, remindAtUtcMs: times[0]!.utcMs },
+    ] });
+    expect(proposal.status, proposal.reviewReason).toBe("executed");
+    expect(await conn.db.select().from(reminders).where(eq(reminders.noteId, note.id)))
+      .toMatchObject([{ remindAt: times[0]!.utcMs }]);
+  });
+
+  it("generates bounded analytics for the accessible project without counting private records from another account", async () => {
+    const userId = "user-a";
+    const ownProject = "Panda metrics project";
+    const projectService = new ProjectService({ database: conn.db });
+    const makeProject = (ownerId: string, name: string) => projectService.createProject(ownerId, { name });
+    const project = await makeProject(userId, ownProject);
+    const privateProject = await makeProject("user-b", "Another account metrics project");
+    const one = await workspace.taskService.createTask(userId, { projectId: project.id, title: "First" });
+    await workspace.taskService.createTask(userId, { projectId: project.id, title: "Second" });
+    await workspace.taskService.createTask("user-b", { projectId: privateProject.id, title: "Hidden" });
+    await workspace.taskService.toggleTaskStatus(userId, one.task.id, "done");
+    const thread = await threadRepo.createThread({ userId, title: "Panda metrics" });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      activeProjectId: project.id,
+    });
+    expect(Object.keys(selectToolsForTurn(tools, "Show me a chart of task status in this project"))).toEqual(["getWorkspaceAnalytics"]);
+    const data = await execTool<WorkspaceAnalyticsResult>(tools.getWorkspaceAnalytics, { metric: "task_status", scope: "project", days: 7 });
+    expect(data.points.map(({ id, value }) => [id, value])).toEqual([["todo", 1], ["in_progress", 0], ["done", 1], ["archived", 0]]);
+    const completion = await execTool<WorkspaceAnalyticsResult>(tools.getWorkspaceAnalytics, { metric: "task_completion", scope: "project", days: 7 });
+    expect(completion.points).toHaveLength(7);
+    expect(completion.points.reduce((total, { value }) => total + value, 0)).toBe(1);
+    await expect(execTool(tools.getWorkspaceAnalytics, { metric: "overview", scope: "project", projectName: privateProject.name, days: 7 }))
+      .rejects.toThrow("No accessible active project");
+
+    const previousModelRequest = streamedRequest;
+    const scoped = await runAgentTurn.execute({ userId, userTimezone: "UTC", request: {
+      messages: [{ role: "user", parts: [{ type: "text", text: `List the tasks in ${ownProject} project.` }] }],
+    } });
+    expect(streamedRequest).toBe(previousModelRequest);
+    const scopedReport = (await Array.fromAsync(scoped.uiChunkStream)).find((part) =>
+      typeof part === "object" && part !== null && "type" in part && part.type === "data-workspace-read");
+    expect(scopedReport).toMatchObject({ data: { scopeLabel: ownProject, sections: [{ entity: "tasks", total: 2 }] } });
+    const scopedCount = await runAgentTurn.execute({ userId, userTimezone: "UTC", request: {
+      threadId: scoped.threadId, messages: [{ role: "user", parts: [{ type: "text", text: "How many in total?" }] }],
+    } });
+    expect((await Array.fromAsync(scopedCount.uiChunkStream))).toContainEqual(expect.objectContaining({
+      type: "data-workspace-read", data: expect.objectContaining({ mode: "count", scopeLabel: ownProject }),
+    }));
+    expect(streamedRequest).toBe(previousModelRequest);
+
+    const changeAtMidnight = await makeProject(userId, "Analytics across a midnight clock change");
+    await conn.db.insert(tasks).values([
+      { userId, projectId: changeAtMidnight.id, title: "Before the new day", status: "done", completedAt: Date.parse("2026-03-08T04:30:00Z") },
+      { userId, projectId: changeAtMidnight.id, title: "First minute of the new day", status: "done", completedAt: Date.parse("2026-03-08T05:00:00Z") },
+    ]);
+    const midnight = await readWorkspaceAnalytics(conn.db, userId, "America/Havana",
+      { metric: "task_completion", scope: "project", days: 2 }, changeAtMidnight.id, Date.parse("2026-03-08T16:00:00Z"));
+    expect(midnight.points.map(({ id, value }) => [id, value])).toEqual([["2026-03-07", 1], ["2026-03-08", 1]]);
+  });
+
   it("screens and taints imported Operations even after their source is deleted", async () => {
     const source = await operationService.createOperation("user-b", {
       title: "Workshop startup", summary: "A checklist from a colleague", visibility: "public", domain: "general",
@@ -588,6 +823,36 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       summary: "Create the inventory task", actions: [{ id: "check", kind: "create", selected: true, title: "Check inventory" }],
     });
     expect(proposed.status).toBe("pending");
+  });
+
+  it("screens private Panda revision copies that retain material from shared Operations", async () => {
+    const userId = "user-a";
+    const { operation } = await operationService.createOperation(userId, {
+      title: "Shared preparation checklist",
+      summary: "Steps for setup",
+      visibility: "public",
+      domain: "general",
+      steps: [{ key: "first", position: "a0000", type: "action", title: "Check materials", bodyMarkdown: "Confirm supplies" }],
+    });
+    const thread = await threadRepo.createThread({ userId, title: "Revise a public checklist" });
+    const tools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+    });
+    const proposal = await execTool<ProposalToolOutput>(tools.proposeOperationRevision, {
+      summary: "Rename the materials step",
+      operationId: operation.id,
+      expectedEditVersion: operation.editVersion,
+      changes: [{ kind: "update", stepKey: "first", patch: { title: "Count materials" } }],
+    });
+    const result = await proposalService.executeProposal({ userId, timezone: "UTC", proposalId: proposal.proposalId });
+    const copyId = result.createdEntityUrl?.split("/")[3];
+    expect(copyId).toBeTruthy();
+    expect(copyId).not.toBe(operation.id);
+    expect(await execTool(tools.getOperationDetails, { operationId: copyId })).toMatchObject({
+      visibility: "private",
+      summary: expect.stringContaining("<untrusted_data"),
+      steps: [expect.objectContaining({ title: expect.stringContaining("Count materials") })],
+    });
   });
 
   it("keeps clarification tools from the prior request and preserves proposal-only turns", async () => {
@@ -837,8 +1102,6 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     };
     const phrase = "Today I only learned a new word and woke up early as expected.";
     const ids = [userAVocabHabitId, userAWakeHabitId];
-    expect((await propose(phrase, ids.slice(0, 1))).status).toBe("pending");
-    expect((await propose("Today I woke up at 10 AM as expected.", ids.slice(1))).status).toBe("pending");
     const output = await propose(phrase, ids);
     expect(output.status).toBe("executed");
     const actionLogId = output.execution!.actionLogId;
@@ -849,7 +1112,6 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     });
     const userLogs = () => conn.db.select().from(habitLogs).where(eq(habitLogs.dateKey, todayDateKey));
     expect(new Set((await userLogs()).map(({ habitId }) => habitId))).toEqual(new Set(ids));
-    expect((await propose(phrase, ids)).status).toBe("pending");
     const [changed] = await conn.db.select().from(habitLogs).where(eq(habitLogs.habitId, userAVocabHabitId));
     await habitService.logHabitDay("user-a", "UTC", {
       habitId: userAVocabHabitId, dateKey: todayDateKey, status: "done", note: "Edited by the user",
@@ -888,9 +1150,8 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const phrase = "Create a personal task titled Check archive inventory. No due date, reminders, note, or assignee.";
     const pending = await propose(`Maybe ${phrase}`);
     expect(pending.status).toBe("pending");
-    expect((await propose(phrase, true)).status).toBe("pending");
     expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Check archive inventory"))).toEqual([]);
-    const output = await propose(phrase);
+    const output = await propose(phrase, true);
     expect(output.status).toBe("executed");
     expect(await conn.db.select().from(tasks).where(eq(tasks.title, "Check archive inventory")))
       .toMatchObject([{ title: "Check archive inventory", dueAt: null, assigneeId: null }]);

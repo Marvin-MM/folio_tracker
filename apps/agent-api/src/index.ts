@@ -2,6 +2,7 @@ import "@repo/db/bootstrap-env";
 import { asSchema, convertToModelMessages, type ToolSet, type UIMessage } from "ai";
 import { db, dbConnection } from "@repo/db";
 import { DrizzleUserRepository } from "@repo/core/dal/user-repository";
+import { UserPreferencesService } from "@repo/core/services/user-preferences-service";
 import { createAgentApp } from "./adapters/inbound/http-elysia/app";
 import { JoseJwtVerifier, resolveAgentAccountRole } from "./adapters/outbound/auth/jose-jwt-verifier";
 import { NodeSha256Hasher } from "./adapters/outbound/crypto/node-sha256-hasher";
@@ -40,6 +41,7 @@ export function buildProductionAgentApp() {
   const vectorStore = new TursoVectorSearchAdapter(dbConnection.client);
   const hasher = new NodeSha256Hasher();
   const userRepo = new DrizzleUserRepository(db);
+  const userPreferences = new UserPreferencesService(userRepo);
   const tokenVerifier = new JoseJwtVerifier({
     resolveAccount: async (id) => {
       const account = await userRepo.getById(id);
@@ -140,6 +142,8 @@ export function buildProductionAgentApp() {
     runAgentTurn,
     proposals,
     threads,
+    saveAssistantAutoApply: async (userId, checked) =>
+      (await userPreferences.updatePreferences(userId, { assistantAutoApply: checked })).assistantAutoApply,
   });
 
   return {
@@ -159,7 +163,8 @@ export function buildProductionAgentApp() {
 }
 
 if (import.meta.main) {
-  const port = Number.parseInt(process.env.AGENT_API_PORT ?? "4000", 10);
+  const port = Number(process.env.AGENT_API_PORT ?? "4000");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("AGENT_API_PORT must be a valid TCP port.");
   const { app, embeddings } = buildProductionAgentApp();
 
   await dbConnection.pragmasReady;
@@ -175,4 +180,21 @@ if (import.meta.main) {
 
   app.listen({ port, maxRequestBodySize: 2 * 1024 * 1024 });
   console.log(`Folio agent-api listening on http://localhost:${port}`);
+
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => process.exit(1), 25_000);
+    deadline.unref();
+    try {
+      await app.stop(false);
+      dbConnection.client.close();
+      process.exit(0);
+    } catch {
+      process.exit(1);
+    }
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }

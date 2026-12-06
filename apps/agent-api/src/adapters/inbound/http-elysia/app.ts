@@ -30,6 +30,7 @@ export interface AgentHttpAppDeps {
   readonly runAgentTurn?: RunAgentTurnUseCase;
   readonly proposals?: ProposalLifecycleService;
   readonly threads?: ThreadService;
+  readonly saveAssistantAutoApply?: (userId: string, checked: boolean) => Promise<boolean>;
   readonly webAppOrigin?: string;
   readonly internalSecret?: string;
 }
@@ -111,6 +112,7 @@ export function createAgentApp(deps: AgentHttpAppDeps) {
         runAgentTurn: deps.runAgentTurn,
         proposals: deps.proposals,
         threads: deps.threads,
+        saveAssistantAutoApply: deps.saveAssistantAutoApply,
       })
     );
   }

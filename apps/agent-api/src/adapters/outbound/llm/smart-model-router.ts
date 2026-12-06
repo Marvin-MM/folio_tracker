@@ -93,10 +93,26 @@ function extractErrorMeta(error: unknown): {
 // Retry after local reads only. UI continuations, external research and proposals
 // can have observable effects and must never be run again by failover.
 const RETRYABLE_LOOKUP_TOOLS = new Set([
-  "getWorkspaceSnapshot", "findWritableProjects", "findWritableNotes", "findAssignableMembers",
+  "getWorkspaceSnapshot", "getWorkspaceAnalytics", "readWorkspace", "findWritableProjects", "findWritableNotes", "findAssignableMembers",
   "resolveLocalTimes", "getTasks", "findWritableTasks", "getHabitsForDate", "getHabitMonthSummary",
   "semanticSearchWorkspace", "findOwnedOperations",
 ]);
+
+const LOOKUP_STATUS_LABELS: Record<string, string> = {
+  getWorkspaceSnapshot: "Reading workspace overview…",
+  getWorkspaceAnalytics: "Calculating workspace metrics…",
+  readWorkspace: "Reading workspace records…",
+  findWritableProjects: "Checking your projects…",
+  findWritableNotes: "Checking your notes…",
+  findWritableTasks: "Checking your tasks…",
+  findAssignableMembers: "Checking project members…",
+  resolveLocalTimes: "Resolving local times…",
+  getTasks: "Loading tasks…",
+  getHabitsForDate: "Loading today's habits…",
+  getHabitMonthSummary: "Reading habit history…",
+  semanticSearchWorkspace: "Searching workspace…",
+  findOwnedOperations: "Checking your operations…",
+};
 
 function safeModelError(error: unknown): string {
   return error instanceof AgentDomainError || error instanceof DalError
@@ -326,17 +342,30 @@ export class SmartModelRouter implements LlmGatewayPort {
                   content: m.content,
                 }));
 
+            const stepHasProposal = (
+              step: { toolResults: ReadonlyArray<{ output: unknown }> } | undefined
+            ) =>
+              step?.toolResults.some(
+                ({ output }) => output != null && typeof output === "object" && "proposalId" in output
+              ) ?? false;
+
             const result = streamText({
               model: languageModel,
               instructions: request.instructions,
               messages: resolvedMessages,
               tools: request.tools as ToolSet | undefined,
-              prepareStep: ({ stepNumber }) => stepNumber === 0 && request.firstTool
-                ? { toolChoice: { type: "tool", toolName: request.firstTool } } : undefined,
+              prepareStep: ({ stepNumber, steps }) => {
+                if (steps.some((step) => stepHasProposal(step))) {
+                  return { toolChoice: "none" };
+                }
+                return stepNumber === 0 && request.firstTool
+                  ? { toolChoice: { type: "tool", toolName: request.firstTool } }
+                  : undefined;
+              },
               stopWhen: [
-                stepCountIs(request.maxSteps ?? 1),
-                ({ steps }) => steps.at(-1)?.toolResults.some(({ output }) =>
-                  output != null && typeof output === "object" && "proposalId" in output) ?? false,
+                stepCountIs((request.maxSteps ?? 1) + 1),
+                ({ steps }) =>
+                  steps.length >= 2 && stepHasProposal(steps.at(-2)),
               ],
               maxOutputTokens:
                 request.maxOutputTokens ?? candidate.model.maxOutputTokens,
@@ -382,6 +411,9 @@ export class SmartModelRouter implements LlmGatewayPort {
                   trackChunk(buffered);
                   writer.write(buffered);
                 }
+                if (!request.abortSignal?.aborted && collectParts().length === 0) {
+                  throw new Error("The model returned an empty response.");
+                }
                 break;
               }
               if (value.type === "error") streamError ??= new Error(value.errorText);
@@ -392,6 +424,14 @@ export class SmartModelRouter implements LlmGatewayPort {
                 }
                 if (value.type === "tool-input-available" && RETRYABLE_LOOKUP_TOOLS.has(value.toolName)) {
                   lookupCalls.add(value.toolCallId);
+                  const statusLabel = LOOKUP_STATUS_LABELS[value.toolName];
+                  if (statusLabel) {
+                    writer.write({
+                      type: "data-status",
+                      transient: true,
+                      data: { message: statusLabel },
+                    } as UIMessageChunk);
+                  }
                 }
                 const commitsResponse = value.type === "text-delta" && value.delta.length > 0 || value.type === "file" ||
                   ((value.type === "tool-input-available" || value.type === "tool-output-available") &&
@@ -619,6 +659,7 @@ export class SmartModelRouter implements LlmGatewayPort {
     let structuredJsonOk = false;
     let toolCallingOk = false;
     let clientToolSchemaOk = false;
+    let toolRequestFailed = false;
     let errorSummary: string | undefined;
 
     try {
@@ -627,6 +668,8 @@ export class SmartModelRouter implements LlmGatewayPort {
         params.abortSignal
           ? AbortSignal.any([params.abortSignal, AbortSignal.timeout(20_000)])
           : AbortSignal.timeout(20_000);
+      // Reasoning tokens share the provider's output budget with the visible answer.
+      const maxOutputTokens = Math.min(1_024, target.model.maxOutputTokens);
 
       // Stage 1 & 2: HTTP 200 latency + Structured JSON compliance
       const jsonCheck = await generateText({
@@ -634,7 +677,7 @@ export class SmartModelRouter implements LlmGatewayPort {
         instructions:
           'Reply with valid JSON only matching {"ok":true,"echo":"folio-probe"} and nothing else.',
         prompt: "Return the probe confirmation JSON.",
-        maxOutputTokens: 256,
+        maxOutputTokens,
         temperature: 0,
         maxRetries: 0,
         abortSignal: probeSignal,
@@ -669,7 +712,7 @@ export class SmartModelRouter implements LlmGatewayPort {
               }),
             },
             toolChoice: { type: "tool", toolName: "ui_act" },
-            maxOutputTokens: 512,
+            maxOutputTokens,
             temperature: 0,
             maxRetries: 0,
             abortSignal: probeSignal,
@@ -684,11 +727,13 @@ export class SmartModelRouter implements LlmGatewayPort {
               uiActCall.input
             );
             clientToolSchemaOk = schemaValidation.success;
+            if (!clientToolSchemaOk) errorSummary = "The model emitted ui_act with invalid arguments.";
           } else {
             errorSummary =
               "Model responded to HTTP 200 but did not emit a valid ui_act tool call.";
           }
         } catch (toolErr) {
+          toolRequestFailed = !ToolChoiceViolationError.isInstance(toolErr);
           errorSummary =
             toolErr instanceof Error
               ? `Tool probe failed: ${safeProbeError(toolErr)}`
@@ -702,7 +747,7 @@ export class SmartModelRouter implements LlmGatewayPort {
 
     const latencyMs = Math.max(1, Date.now() - startMs);
     let status: ProbeStatus;
-    if (!httpOk) {
+    if (!httpOk || toolRequestFailed) {
       status = "failed";
     } else if (target.model.supportsTools && (!toolCallingOk || !clientToolSchemaOk)) {
       status = "no_tools";

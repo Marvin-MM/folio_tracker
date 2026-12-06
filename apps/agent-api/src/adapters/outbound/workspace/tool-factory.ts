@@ -13,10 +13,17 @@ import {
   PROPOSAL_OPERATION_DIFFICULTIES,
   PROPOSAL_OPERATION_DOMAINS,
   TaskActionsProposalSchema,
+  VisualReportInputSchema,
+  WorkspaceBundleInputSchema,
+  WorkspaceCreateBundleInputSchema,
+  WorkspaceAnalyticsInputSchema,
+  WorkspaceReadInputSchema,
   uiActInputSchema,
   uiQueryInputSchema,
   uiSnapshotInputSchema,
   type ProposalToolOutput,
+  type WorkspaceAnalyticsInput,
+  type WorkspaceReadInput,
 } from "@repo/contracts";
 import {
   scanOperationForSecrets,
@@ -39,16 +46,20 @@ import type {
   WorkspaceToolFactoryPort,
 } from "../../../application/ports/outbound/workspace-gateway-port";
 import { zonedWallClockToUtcMs } from "@repo/core/lib/reminder-presets";
-import { AgentValidationError } from "../../../domain/errors/agent-errors";
+import { AgentDomainError, AgentValidationError } from "../../../domain/errors/agent-errors";
 import type { ProposalLifecycleService } from "../../../application/services/proposal-lifecycle-service";
-import { isClearAutoApproval, resolveRequestedTaskTitle, type AutoApprovalHabit } from "../../../domain/policies/auto-approval-policy";
-import { getTaskRequestRequirements } from "../../../domain/policies/prompt-policy";
+import { evaluateAutoExecutionPolicy, mentions, resolveRequestedTaskTitle, type AutoApprovalHabit } from "../../../domain/policies/auto-approval-policy";
+import { getTaskRequestRequirements, getWorkspaceBundleRequirements, hasExistingWorkspaceTarget } from "../../../domain/policies/prompt-policy";
+import { completeExplicitBundleFields, explicitBundleLocalTime, validateWorkspaceBundleScope } from "../../../domain/policies/workspace-bundle-policy";
 import { wrapUntrustedData } from "../../../domain/policies/prompt-guard-policy";
 import {
   matchHabitByName,
   suggestUncompletedHabitStatus,
 } from "../../../domain/policies/semantic-habit-policy";
 import { WorkspaceAcidAdapter } from "./workspace-acid-adapter";
+import { prepareWorkspaceBundle } from "./workspace-bundle";
+import { readWorkspaceAnalytics } from "./workspace-analytics";
+import { readWorkspace } from "./workspace-read";
 
 /**
  * Exhaustive list of registered tool names across Plane 1 (Browser UI SDK) and
@@ -63,6 +74,8 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   "ui_act",
   // Plane 2 Tier 1: Auto-Execute Read Tools
   "getWorkspaceSnapshot",
+  "getWorkspaceAnalytics",
+  "readWorkspace",
   "getTasks",
   "findWritableTasks",
   "findWritableProjects",
@@ -75,11 +88,13 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   "getOperationDetails",
   "findOwnedOperations",
   "researchOperationTopic",
+  "renderVisualReport",
   // Plane 2 Tier 2: Mutating Proposal Tools (persist agent_proposals -> UI Card)
   "proposeTaskActions",
   "proposeNoteCreate",
   "proposeNoteUpdate",
   "proposeProjectChange",
+  "proposeWorkspaceBundle",
   "proposeHabitCheckIn",
   "proposeHabitMonthRollover",
   "proposeOperationDraft",
@@ -104,6 +119,16 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
     this.deps = deps;
   }
 
+  readWorkspace(input: WorkspaceReadInput, context: Pick<WorkspaceToolFactoryContext,
+    "verifiedUserId" | "userTimezone" | "activeProjectId">) {
+    return readWorkspace(this.deps.workspace.database, context.verifiedUserId, context.userTimezone, input, context.activeProjectId);
+  }
+
+  readAnalytics(input: WorkspaceAnalyticsInput, context: Pick<WorkspaceToolFactoryContext,
+    "verifiedUserId" | "userTimezone" | "activeProjectId">) {
+    return readWorkspaceAnalytics(this.deps.workspace.database, context.verifiedUserId, context.userTimezone, input, context.activeProjectId);
+  }
+
   createToolsForTurn(ctx: WorkspaceToolFactoryContext): ToolSet {
     // SECURITY INVARIANT: Every server tool closes over immutable `verifiedUserId`.
     // ZERO Zod tool schemas accept `userId`.
@@ -119,16 +144,38 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
     } = this.deps;
 
     let proposalInProgress = false;
-    let readUntrustedContent = false;
+    let quarantinedExternalContent = false;
+    let readForeignOperation = false;
+    let hasVerifiedReadInTurn = false;
+    const resolvedTimes = new Set<number>();
+    const scopeText = ctx.requestedScopeText ?? ctx.userText ?? "";
+    const requirements = getWorkspaceBundleRequirements(scopeText);
+    if (requirements.compound && requirements.reminder) {
+      const localNow = workspace.getLocalDateInfo(userTimezone, Date.parse(ctx.nowLocalIso));
+      const requested = explicitBundleLocalTime(scopeText, localNow.dateKey);
+      if (requested) {
+        const utcMs = zonedWallClockToUtcMs(requested.date, requested.time, userTimezone);
+        const roundTrip = utcMs == null ? null : workspace.getLocalDateInfo(userTimezone, utcMs);
+        if (utcMs != null && roundTrip?.dateKey === requested.date && roundTrip.localTime === requested.time) resolvedTimes.add(utcMs);
+      }
+    }
+    const newProjectOnly = requirements.projectCreate && requirements.relatedToNewProject && !requirements.projectUpdate &&
+      !hasExistingWorkspaceTarget(scopeText);
+    const bundleInput = newProjectOnly ? WorkspaceCreateBundleInputSchema : WorkspaceBundleInputSchema;
     const readSharedTitle = (title: string, projectId: string | null) => {
       if (!projectId) return title;
-      readUntrustedContent = true;
       return wrapUntrustedData(title, "shared-project-title");
     };
+    const isRequestedTitle = (title: string, requested: string) =>
+      title.normalize("NFKC").toLowerCase() === requested.normalize("NFKC").toLowerCase() &&
+      mentions(ctx.userText ?? "", requested);
     const persistProposal = async (
       summary: string,
       payload: ProposalToolOutput["payload"],
-      habits?: readonly AutoApprovalHabit[],
+      opts?: {
+        habits?: readonly AutoApprovalHabit[];
+        hasSecretBlockers?: boolean;
+      },
     ): Promise<ProposalToolOutput> => {
       abortSignal?.throwIfAborted();
       if (proposalInProgress) {
@@ -154,16 +201,21 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         payload,
       };
       if (ctx.approvalMode !== "auto" || !this.deps.proposals) return output;
-      if (readUntrustedContent || !isClearAutoApproval({
-        text: ctx.userText ?? "",
+      if (quarantinedExternalContent || (readForeignOperation && payload.proposalType !== "operation.revise_draft")) {
+        return { ...output, reviewReason: "External or imported content was read in this turn — review before applying." };
+      }
+      const decision = evaluateAutoExecutionPolicy({
+        text: scopeText,
         payload,
         today: workspace.getLocalDateInfo(userTimezone).dateKey,
         actorId: verifiedUserId,
         activeProjectId: ctx.activeProjectId,
         activeEntityId: ctx.activeEntityId,
-        habits,
-      })) {
-        return { ...output, reviewReason: "Review the proposed changes before applying them." };
+        habits: opts?.habits,
+        hasSecretBlockers: opts?.hasSecretBlockers,
+      });
+      if (!decision.allow) {
+        return { ...output, reviewReason: decision.reason ?? "Review the proposed changes before applying them." };
       }
       if (abortSignal?.aborted) return output;
 
@@ -175,8 +227,11 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           automaticallyApply: true,
         });
         return { ...output, status: "executed", execution };
-      } catch {
-        return { ...output, reviewReason: "Auto apply could not complete these changes. Review the proposal to continue." };
+      } catch (error) {
+        const reason = error instanceof AgentDomainError
+          ? error.message
+          : "Auto apply could not complete these changes. Review the proposal to continue.";
+        return { ...output, reviewReason: reason };
       }
     };
 
@@ -205,11 +260,57 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       // ───────────────────────────────────────────────────────────────
       // PLANE 2 TIER 1: Closure-Bound Auto-Execute Read Tools
       // ───────────────────────────────────────────────────────────────
+      getWorkspaceAnalytics: tool({
+        description: "Return a verified interactive chart of task status, recent task completions, task priorities, tasks by project, reminder status, habit check-ins, daily habit trends, or a quick workspace overview.",
+        inputSchema: WorkspaceAnalyticsInputSchema,
+        execute: async (query) => {
+          hasVerifiedReadInTurn = true;
+          return this.readAnalytics(query, ctx);
+        },
+      }),
+
+      renderVisualReport: tool({
+        description: "Compose a dynamic visual report with interactive Recharts charts (bar, horizontal_bar, line, area, donut, stacked_bar), KPI cards, progress lists, tables, and insight callouts grounded in workspace data fetched earlier in this turn.",
+        inputSchema: VisualReportInputSchema,
+        execute: async (report) => {
+          if (!hasVerifiedReadInTurn) {
+            throw new AgentValidationError("Inspect live workspace data first (with readWorkspace, getWorkspaceAnalytics, getTasks, or getHabitsForDate) before rendering a visual report.");
+          }
+          return {
+            kind: "workspace.visual_report" as const,
+            ...report,
+          };
+        },
+      }),
+
+      readWorkspace: tool({
+        description: "Get exact counts or bounded lists of accessible projects, tasks, notes, your reminders, habits, and operations. Use list for names and relationships, by_project for totals per project, by_target for task vs note reminders, flow for relationships. Use from/through for local task due dates or reminder dates. Counts are independent of paging. Task counts include open and completed tasks by default, reminders default to active. Use an explicit status if requested.",
+        inputSchema: WorkspaceReadInputSchema,
+        execute: async (query) => {
+          hasVerifiedReadInTurn = true;
+          return this.readWorkspace(query, ctx);
+        },
+        toModelOutput: ({ output }) => {
+          const sampleLimit = Math.max(2, Math.floor(12 / output.sections.length));
+          return { type: "text", value: wrapUntrustedData(JSON.stringify({
+            scope: output.scopeLabel, timezone: output.timezone,
+            sections: output.sections.map(({ entity, total, rows, groups, hasMore }) => ({
+              entity, total, hasMore,
+              rows: rows.slice(0, sampleLimit).map(({ title, project, status, target, at, reminderCount }) => ({
+                title: title.slice(0, 160), project, status, target, at, reminderCount,
+              })),
+              groups: groups.slice(0, sampleLimit).map(({ label, count }) => ({ label, count })),
+            })),
+          }), "workspace-read") };
+        },
+      }),
+
       getWorkspaceSnapshot: tool({
         description:
           "Get an overview of the signed-in user's workspace: sidebar counts, active projects, today tasks count, inbox count, and today's habit check-in progress.",
         inputSchema: z.object({}),
         execute: async () => {
+          hasVerifiedReadInTurn = true;
           const [sidebar, todayStrip] = await Promise.all([
             workspace.workspaceRepo.getSidebarSummary(
               verifiedUserId,
@@ -263,8 +364,13 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       findWritableNotes: tool({
         description: "Find editable notes by title. Returns matching IDs and optional project IDs.",
         inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
-        execute: async ({ title }) => (await workspace.findWritableNotes(verifiedUserId, title))
-          .map((entry) => ({ ...entry, title: readSharedTitle(entry.title, entry.projectId) })),
+        execute: async ({ title }) => {
+          const matches = await workspace.findWritableNotes(verifiedUserId, title);
+          const exact = title ? matches.filter((entry) => isRequestedTitle(entry.title, title)) : [];
+          return title && exact.length
+            ? exact.map((entry) => ({ ...entry, title }))
+            : matches.map((entry) => ({ ...entry, title: readSharedTitle(entry.title, entry.projectId) }));
+        },
       }),
 
       findWritableTasks: tool({
@@ -275,6 +381,13 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         }),
         execute: async ({ title, projectId }) => {
           const result = await workspace.findWritableTasks(verifiedUserId, title, projectId);
+          const exact = result.tasks.filter((entry) => isRequestedTitle(entry.title, title));
+          if (exact.length === 1 && !result.more) {
+            const entry = exact[0]!;
+            return { more: false, tasks: [{ ...entry, title,
+              projectName: mentions(ctx.userText ?? "", entry.projectName) ? entry.projectName : null,
+            }] };
+          }
           return { ...result, tasks: result.tasks.map((entry) => ({
             ...entry,
             title: readSharedTitle(entry.title, entry.projectId),
@@ -320,6 +433,9 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             }
             return { date, time, utcMs };
           });
+          for (const { utcMs } of result) {
+            if (utcMs !== null) resolvedTimes.add(utcMs);
+          }
           return { timezone: userTimezone, now: workspace.getLocalDateInfo(userTimezone), times: result };
         },
       }),
@@ -332,6 +448,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           includeCompleted: z.boolean().default(false),
         }),
         execute: async ({ view, includeCompleted }) => {
+          hasVerifiedReadInTurn = true;
           const result =
             view === "inbox"
               ? await workspace.taskRepo.listInboxWithReminders(verifiedUserId)
@@ -377,6 +494,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             .optional(),
         }),
         execute: async ({ dateKey }) => {
+          hasVerifiedReadInTurn = true;
           const local = workspace.getLocalDateInfo(userTimezone);
           const targetDateKey = dateKey ?? local.dateKey;
           const targetYearMonth = targetDateKey.slice(0, 7);
@@ -429,6 +547,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             .optional(),
         }),
         execute: async ({ yearMonth }) => {
+          hasVerifiedReadInTurn = true;
           const local = workspace.getLocalDateInfo(userTimezone);
           const targetMonth = yearMonth ?? local.dateKey.slice(0, 7);
           const prevMonth = shiftYearMonth(targetMonth, -1);
@@ -491,7 +610,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           limit: z.number().int().min(1).max(15).default(6),
         }),
         execute: async ({ query, entityTypes, limit }) => {
-          readUntrustedContent = true;
+          hasVerifiedReadInTurn = true;
           const hits = await searchVectors.execute(verifiedUserId, {
             query,
             entityTypes,
@@ -514,8 +633,8 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Resolve the exact ID of an Operation owned by the current user from its title.",
         inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
         execute: async ({ title }) => {
+          hasVerifiedReadInTurn = true;
           const operations = await workspace.findOwnedOperations(verifiedUserId, title);
-          if (operations.length) readUntrustedContent = true;
           return operations.map((operation) => ({ ...operation,
             title: wrapUntrustedData(operation.title, "operation-title"),
           }));
@@ -529,6 +648,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           operationId: z.string().trim().min(1).max(128),
         }),
         execute: async ({ operationId }) => {
+          hasVerifiedReadInTurn = true;
           const detail = await workspace.operationService.getOperationDetail(
             verifiedUserId,
             operationId
@@ -537,10 +657,10 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           const isUntrustedOperation = detail.operation.ownerId !== verifiedUserId ||
             detail.currentVersion.createdById !== verifiedUserId ||
             !await workspace.canReviseOperationInPlace(verifiedUserId, detail.operation) ||
-            await workspace.isForkedOperation(detail.operation);
+            await workspace.hasUntrustedOperationHistory(detail.operation);
           const rawSummary = detail.operation.summary;
           if (isUntrustedOperation) {
-            readUntrustedContent = true;
+            readForeignOperation = true;
             const combinedText = JSON.stringify({
               title: detail.operation.title, summary: rawSummary, steps: detail.currentVersion.steps,
               variables: detail.currentVersion.variables.map((v) => ({
@@ -553,6 +673,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               abortSignal
             );
             if (verdict.quarantined) {
+              quarantinedExternalContent = true;
               return {
                 operationId: detail.operation.id,
                 quarantined: true,
@@ -617,7 +738,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           maxSources: z.number().int().min(1).max(3).default(3),
         }),
         execute: async ({ query, maxSources }) => {
-          readUntrustedContent = true;
           const snapshot = await aiRegistry.getSnapshot();
           try {
             await quota.consumeOrThrow({
@@ -636,6 +756,9 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             maxResults: maxSources,
             abortSignal,
           });
+          if (research.quarantinedCount > 0) {
+            quarantinedExternalContent = true;
+          }
 
           return {
             query: research.query,
@@ -718,7 +841,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             const project = projectId
               ? await workspace.assertCanWriteProject(verifiedUserId, projectId)
               : null;
-            if (project?.hasOtherMembers) readUntrustedContent = true;
             if (action.assigneeId && !project) {
               throw new AgentValidationError("Choose a project before assigning a task.");
             }
@@ -795,7 +917,9 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             throw new AgentValidationError("Choose to append or replace the note content.");
           }
           const note = await workspace.getWritableNote(verifiedUserId, noteId);
-          if (note.projectId) readUntrustedContent = true;
+          if (note.projectId) {
+            await workspace.assertCanWriteProject(verifiedUserId, note.projectId);
+          }
           const nextTitle = title === note.title ? undefined : title;
           const nextContent = content === note.content ? undefined : content;
           if (nextTitle === undefined && append === undefined && nextContent === undefined) {
@@ -824,13 +948,42 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             throw new AgentValidationError("Specify what should change in the project.");
           }
           const project = await workspace.getOwnedProject(verifiedUserId, projectId);
-          if ((await workspace.assertCanWriteProject(verifiedUserId, projectId)).hasOtherMembers) {
-            readUntrustedContent = true;
-          }
+          await workspace.assertCanWriteProject(verifiedUserId, projectId);
           return persistProposal(summary, {
             proposalType: "project.update", projectId, projectName: project.name,
             expectedUpdatedAt: project.updatedAt, name, description,
           });
+        },
+      }),
+
+      proposeWorkspaceBundle: tool({
+        description: "Prepare one atomic proposal for multiple project, task, note or reminder changes. Include the whole request. Use a prior item's local id in projectRef or targetRef for dependencies. Use UTC times returned by resolveLocalTimes when needed. The server can attach one explicit date and time to a clearly requested new task or note reminder.",
+        inputSchema: bundleInput,
+        execute: async ({ changes }) => {
+          const text = ctx.requestedScopeText ?? ctx.userText ?? "";
+          let completed: typeof changes;
+          let payload: Awaited<ReturnType<typeof prepareWorkspaceBundle>>;
+          try {
+            completed = completeExplicitBundleFields(text, changes, resolvedTimes);
+            validateWorkspaceBundleScope(text, completed);
+            for (const change of completed) {
+              const due = "dueAtUtcMs" in change ? change.dueAtUtcMs : null;
+              const reminder = "remindAtUtcMs" in change ? change.remindAtUtcMs : null;
+              if ([due, reminder].some((time) => time != null && !resolvedTimes.has(time))) {
+                throw new AgentValidationError("Resolve the requested local times before preparing the plan.");
+              }
+            }
+            payload = await prepareWorkspaceBundle(workspace, verifiedUserId, userTimezone, text,
+              completed, () => {});
+          } catch (error) {
+            if (!(error instanceof AgentDomainError) || error.statusCode >= 500) throw error;
+            return {
+              kind: "workspace.bundle_correction" as const,
+              message: error.message.slice(0, 400),
+              nextStep: "No changes were made. Call proposeWorkspaceBundle again with the complete corrected plan, or ask the user about any ambiguity.",
+            };
+          }
+          return persistProposal(`Workspace plan · ${completed.length} ${completed.length === 1 ? "change" : "changes"}`, payload);
         },
       }),
 
@@ -865,7 +1018,19 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             monthWs.allHabits.map((h) => [h.id, h])
           );
 
-          const verifiedEntries = entries.map((entry) => {
+          const wantsHabitReminder =
+            !scopeText.trim() ||
+            /\b(?:remind|reminder|later|tonight|this evening|still plan|haven['’]?t done yet)\b/i.test(scopeText);
+          const filteredEntries = wantsHabitReminder
+            ? entries
+            : entries.filter((entry) => entry.status !== "remind_later");
+          if (filteredEntries.length === 0) {
+            throw new AgentValidationError(
+              "The user did not ask for a habit reminder. Log only the habits they asked to mark as done, missed, or skipped."
+            );
+          }
+
+          const verifiedEntries = filteredEntries.map((entry) => {
             const habit = ownedById.get(entry.habitId);
             if (!habit) {
               throw new Error(
@@ -878,7 +1043,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               status: entry.status,
               note: entry.note ?? null,
               missReason: entry.missReason ?? null,
-              remindAtUtcMs: entry.remindAtUtcMs ?? null,
+              remindAtUtcMs: entry.status === "remind_later" ? (entry.remindAtUtcMs ?? null) : null,
               reasoning: entry.reasoning ?? null,
             };
           });
@@ -890,12 +1055,14 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             entries: verifiedEntries,
           });
 
-          return persistProposal(summary, payload, monthWs.habits.map((habit) => ({
-            id: habit.id,
-            title: habit.title,
-            preferredTime: habit.preferredTime,
-            hasLog: Boolean(monthWs.logsByKey[`${habit.id}::${dateKey}`]),
-          })));
+          return persistProposal(summary, payload, {
+            habits: monthWs.habits.map((habit) => ({
+              id: habit.id,
+              title: habit.title,
+              preferredTime: habit.preferredTime,
+              hasLog: Boolean(monthWs.logsByKey[`${habit.id}::${dateKey}`]),
+            })),
+          });
         },
       }),
 
@@ -1199,7 +1366,9 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             citations,
           });
 
-          return persistProposal(summaryMessage, payload);
+          return persistProposal(summaryMessage, payload, {
+            hasSecretBlockers: report.blockers.length > 0,
+          });
         },
       }),
     };

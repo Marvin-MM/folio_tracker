@@ -623,17 +623,18 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
     ).rejects.toBeInstanceOf(QuotaExceededError);
   });
 
-  it("classifies live probe results across healthy (JSON + ui_act tool schema) and no_tools", async () => {
+  it("distinguishes a healthy probe from a provider error during its tool check", async () => {
     const snapshot = createTestSnapshot();
     const circuitBreaker = new RedisCircuitBreakerAdapter({ kind: "memory" });
 
-    let callNumber = 0;
+    const probeTokenBudgets: Array<number | undefined> = [];
+    let rejectToolCheck = false;
     const healthyToolModel = new MockLanguageModelV3({
       provider: "groq",
       modelId: "qwen/qwen3.8-27b",
-      doGenerate: async () => {
-        callNumber += 1;
-        if (callNumber === 1) {
+      doGenerate: async ({ maxOutputTokens }) => {
+        probeTokenBudgets.push(maxOutputTokens);
+        if (probeTokenBudgets.length % 2 === 1) {
           return {
             content: [
               {
@@ -645,6 +646,11 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
             usage: ZERO_USAGE,
             warnings: [],
           };
+        }
+        if (rejectToolCheck) {
+          throw new APICallError({
+            message: "Rate limited", statusCode: 429, url: "https://api.groq.com/", requestBodyValues: {},
+          });
         }
         return {
           content: [
@@ -680,6 +686,14 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
     expect(probe.structuredJsonOk).toBe(true);
     expect(probe.toolCallingOk).toBe(true);
     expect(probe.clientToolSchemaOk).toBe(true);
+    expect(probeTokenBudgets).toEqual([1_024, 1_024]);
+
+    rejectToolCheck = true;
+    const rateLimited = await router.probeModel({ modelRowId: "mod-groq-fast" });
+    expect(rateLimited).toMatchObject({
+      status: "failed", httpOk: true, structuredJsonOk: true, toolCallingOk: false,
+      errorSummary: expect.stringContaining("HTTP 429"),
+    });
   });
 
   it("idempotently seeds default providers, models, routing templates, and quotas", async () => {

@@ -105,6 +105,12 @@ export interface AgentThreadRepositoryPort {
     parts: readonly Record<string, unknown>[];
   }): Promise<boolean>;
 
+  deleteMessageForUser?(input: {
+    userId: string;
+    threadId: string;
+    messageId: string;
+  }): Promise<boolean>;
+
   createProposal(input: {
     threadId: string;
     userId: string;

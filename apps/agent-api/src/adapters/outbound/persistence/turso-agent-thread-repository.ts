@@ -208,6 +208,24 @@ export class TursoAgentThreadRepository implements AgentThreadRepositoryPort {
     return rows.length === 1;
   }
 
+  async deleteMessageForUser(input: {
+    userId: string;
+    threadId: string;
+    messageId: string;
+  }): Promise<boolean> {
+    const deleted = await this.database
+      .delete(agentMessages)
+      .where(
+        and(
+          eq(agentMessages.id, input.messageId),
+          eq(agentMessages.threadId, input.threadId),
+          eq(agentMessages.userId, input.userId)
+        )
+      )
+      .returning({ id: agentMessages.id });
+    return deleted.length > 0;
+  }
+
   async createProposal(input: {
     threadId: string;
     userId: string;

@@ -3,6 +3,7 @@ import type {
   ObservedUiChange,
   PageContext,
 } from "@repo/contracts";
+import { WorkspaceReadResultSchema } from "@repo/contracts";
 import { AgentConflictError, AgentNotFoundError, AgentValidationError } from "../../domain/errors/agent-errors";
 import { wrapUntrustedData } from "../../domain/policies/prompt-guard-policy";
 import {
@@ -14,6 +15,7 @@ import {
   selectTaskProfile,
 } from "../../domain/policies/prompt-policy";
 import { OUTPUT_HEADROOM_TOKENS } from "../../domain/policies/routing-policy";
+import { continueWorkspaceInventory, isWorkspaceInventoryFollowup, parseWorkspaceAnalyticsQuestion, parseWorkspaceInventoryQuestion, wantsWorkspaceFacts } from "../../domain/policies/workspace-read-policy";
 import type { AiRegistryPort } from "../ports/outbound/ai-registry-port";
 import type { AgentThreadRepositoryPort } from "../ports/outbound/agent-thread-repository-port";
 import type { LlmGatewayPort } from "../ports/outbound/llm-gateway-port";
@@ -131,9 +133,13 @@ export class RunAgentTurnUseCase {
     const timezone = input.userTimezone;
     const nowLocalIso = new Date().toISOString();
     const latest = request.messages.at(-1);
-    const isContinuation = latest?.role === "assistant";
-    const submittedText = latest?.role === "user" ? extractMessageText(latest) : "";
-    if ((!isContinuation && (!submittedText || submittedText.length > 8_000)) ||
+    const isRetry = Boolean(request.retryLastTurn);
+    const isContinuation = !isRetry && latest?.role === "assistant";
+    let submittedText = latest?.role === "user" ? extractMessageText(latest) : "";
+    if (isRetry && !request.threadId) {
+      throw new AgentValidationError("Choose a thread to retry.");
+    }
+    if ((!isContinuation && !isRetry && (!submittedText || submittedText.length > 8_000)) ||
       (isContinuation && !request.threadId)) {
       throw new AgentValidationError("Send one user message of up to 8,000 characters or reply to a pending UI tool.");
     }
@@ -153,6 +159,38 @@ export class RunAgentTurnUseCase {
       });
     }
 
+    if (isRetry && thread) {
+      const existingMessages = await repo.listMessagesForThread(userId, thread.id, 32);
+      const retryUserIdx = existingMessages.findLastIndex((m) => m.role === "user");
+      if (retryUserIdx < 0) {
+        throw new AgentValidationError("No previous message found to retry.");
+      }
+      const trailing = existingMessages.slice(retryUserIdx + 1);
+      const hasAppliedAction = trailing.some((m) =>
+        getPersistedParts(m.partsJson).some((part) => {
+          if (part.type === "system_event" && part.event === "proposal_executed") return true;
+          const output = part.output;
+          return Boolean(
+            output && typeof output === "object" && "status" in output && (output as { status?: unknown }).status === "executed"
+          );
+        })
+      );
+      if (hasAppliedAction) {
+        throw new AgentConflictError("The last turn already applied workspace changes and cannot be retried.");
+      }
+      if (repo.deleteMessageForUser) {
+        for (const msg of trailing) {
+          if (msg.role === "assistant") {
+            await repo.deleteMessageForUser({ userId, threadId: thread.id, messageId: msg.id });
+          }
+        }
+      }
+      submittedText = extractMessageText({ parts: getPersistedParts(existingMessages[retryUserIdx]!.partsJson) });
+      if (!submittedText) {
+        throw new AgentValidationError("No previous user prompt found to retry.");
+      }
+    }
+
     if (!thread) {
       thread = await repo.createThread({
         userId,
@@ -161,7 +199,7 @@ export class RunAgentTurnUseCase {
       });
     }
 
-    if (!isContinuation) {
+    if (!isContinuation && !isRetry) {
       await repo.appendMessage({
         threadId: thread.id,
         userId,
@@ -169,6 +207,59 @@ export class RunAgentTurnUseCase {
         parts: [{ type: "text", text: submittedText }],
         status: "completed",
       });
+    }
+
+    let inventory = !isContinuation ? parseWorkspaceInventoryQuestion(submittedText) : null;
+    const analytics = !inventory && !isContinuation ? parseWorkspaceAnalyticsQuestion(submittedText) : null;
+    let inventoryProjectId = request.pageContext?.activeProjectId ?? undefined;
+    if (!inventory && !isContinuation && request.threadId && isWorkspaceInventoryFollowup(submittedText)) {
+      const history = await repo.listMessagesForThread(userId, thread.id, 32);
+      const previous = history.findLast(({ role }) => role === "assistant");
+      for (const part of getPersistedParts(previous?.partsJson ?? "[]").reverse()) {
+        const data = part.type === "data-workspace-read" ? part.data : part.type === "tool-readWorkspace" ? part.output : undefined;
+        const result = WorkspaceReadResultSchema.safeParse(data);
+        if (!result.success) continue;
+        inventory = continueWorkspaceInventory(submittedText, result.data);
+        if (!inventory) continue;
+        if (inventory.scope === "project" && !/\bthis project\b/i.test(submittedText)) {
+          inventoryProjectId = result.data.scopeProjectId;
+        }
+        break;
+      }
+    }
+    if (inventory || analytics) {
+      let part: Record<string, unknown>;
+      try {
+        const context = {
+          verifiedUserId: userId, userTimezone: timezone,
+          activeProjectId: inventoryProjectId,
+        };
+        part = inventory
+          ? { type: "data-workspace-read", data: await this.deps.toolFactory.readWorkspace(inventory, context) }
+          : { type: "data-workspace-analytics", data: await this.deps.toolFactory.readAnalytics(analytics!, context) };
+      } catch (error) {
+        if (!(error instanceof AgentNotFoundError || error instanceof AgentValidationError)) throw error;
+        part = { type: "text", text: error.message };
+      }
+      abortSignal?.throwIfAborted();
+      const message = await repo.appendMessage({ threadId: thread.id, userId, role: "assistant", parts: [part], status: "completed" });
+      return {
+        threadId: thread.id,
+        uiChunkStream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: message.id });
+            if (part.type === "text") {
+              controller.enqueue({ type: "text-start", id: message.id });
+              controller.enqueue({ type: "text-delta", id: message.id, delta: part.text });
+              controller.enqueue({ type: "text-end", id: message.id });
+            } else {
+              controller.enqueue(part);
+            }
+            controller.enqueue({ type: "finish", finishReason: "stop" });
+            controller.close();
+          },
+        }),
+      };
     }
 
     const persisted = await repo.listMessagesForThread(userId, thread.id, 32);
@@ -326,6 +417,7 @@ export class RunAgentTurnUseCase {
       userTimezone: timezone,
       nowLocalIso,
       userText: lastUserText,
+      requestedScopeText: routingText,
       approvalMode: isContinuation ? "review" : request.approvalMode,
       activeProjectId: request.pageContext?.activeProjectId ?? undefined,
       activeEntityId: request.pageContext?.activeEntityId ?? undefined,
@@ -344,7 +436,7 @@ export class RunAgentTurnUseCase {
         .map(({ valuePreview: _value, ...change }): ObservedUiChange => ({ ...change, valuePreview: null })) : [],
       enabledTools: new Set(Object.keys(tools)),
     }) + (!isContinuation && request.approvalMode === "auto"
-      ? "\nAuto apply is enabled for this message. Use the normal proposal tools. The server applies clear changes and returns their actual status. Ask about ambiguous targets, instructions, dates or scope before calling a proposal tool. Keep drafts private and never publish."
+      ? "\nAuto apply is enabled (Full Access Mode). Execute clear requested workspace changes directly using the normal proposal tools — the server applies them automatically and returns their executed status. Do not ask for confirmation unless a target or time is genuinely ambiguous. After the tool returns, stream one concise sentence confirming what was done. Operations are always saved strictly as Private Drafts for the user to open in Builder and publish."
       : "") + (finalUiResponse
       ? "\nBrowser inspection is finished. Use the final observation for the outcome. A successful ui_act is newer than any earlier snapshot. If the action did not run and the requested value is not observed, say it was not confirmed. Workspace search results cannot confirm a UI action."
       : "");
@@ -368,13 +460,20 @@ export class RunAgentTurnUseCase {
       : 0;
     const workspaceLookups = Math.max(
       taskLookups,
+      tools.proposeWorkspaceBundle
+        ? ["findWritableProjects", "findWritableTasks", "findWritableNotes", "findAssignableMembers", "resolveLocalTimes"]
+          .filter((name) => tools[name]).length
+        : 0,
       tools.findWritableTasks ? 1 : 0,
       tools.proposeOperationRevision ? 2 : 0,
       tools.proposeNoteUpdate || tools.proposeHabitCheckIn || tools.proposeProjectChange ? 1 : 0,
-      tools.researchOperationTopic || tools.getTasks || tools.semanticSearchWorkspace ? 1 : 0,
+      tools.researchOperationTopic || tools.getTasks || tools.semanticSearchWorkspace || tools.getWorkspaceAnalytics || tools.readWorkspace ? 1 : 0,
     );
     const expectedSteps = Math.min(maxSteps, workspaceLookups + 1);
-    const expectedResultTokens = tools.researchOperationTopic ? 3_000 : 450;
+    const expectedResultTokens = tools.researchOperationTopic ? 3_000 : tools.readWorkspace ? 750 : 450;
+    const requiresWorkspaceRead = !isContinuation && tools.readWorkspace && !tools.getWorkspaceAnalytics && !tools.ui_snapshot &&
+      !Object.keys(tools).some((name) => name.startsWith("propose")) && wantsWorkspaceFacts(lastUserText) &&
+      /\b(?:projects?|tasks?|notes?|reminders?|habits?|operations?|blueprints?|workspace)\b/i.test(lastUserText);
     abortSignal?.throwIfAborted();
     if (claimUi && !(await claimUi())) throw new AgentConflictError("The UI tool result was already accepted.");
     const streamHandle = await this.deps.llmGateway.streamWithFailover({
@@ -392,7 +491,8 @@ export class RunAgentTurnUseCase {
       tools,
       firstTool: simpleTabNavigation && tools.ui_snapshot
         ? !isContinuation ? "ui_snapshot" : hasTabTarget && tools.ui_act ? "ui_act" : undefined
-        : undefined,
+        : requiresWorkspaceRead ? "readWorkspace" : tools.getWorkspaceAnalytics && Object.keys(tools).length === 1
+          ? "getWorkspaceAnalytics" : undefined,
       maxSteps,
       abortSignal,
       onFinish: async (summary) => {

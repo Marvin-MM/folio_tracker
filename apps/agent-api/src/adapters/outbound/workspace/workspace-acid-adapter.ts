@@ -1,5 +1,5 @@
 import { ulid } from "ulidx";
-import { and, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, like, ne, or, sql } from "drizzle-orm";
 import type {
   AgentAffectedDomain,
   AgentProposalPayload,
@@ -76,6 +76,7 @@ import {
   AgentNotFoundError,
   AgentValidationError,
 } from "../../../domain/errors/agent-errors";
+import { executeWorkspaceBundle, undoWorkspaceBundle } from "./workspace-bundle";
 
 export interface WorkspaceAcidAdapterDeps {
   readonly database?: AppDatabase;
@@ -276,33 +277,18 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     automaticallyApply?: boolean;
   }): Promise<WorkspaceExecutionResult> {
     const { userId, timezone, payload } = input;
+    if (payload.proposalType === "workspace.bundle") {
+      return executeWorkspaceBundle(this, userId, payload, input.automaticallyApply);
+    }
 
     if (input.automaticallyApply) {
-      const projectIds = new Set<string>();
-      switch (payload.proposalType) {
-        case "task.actions":
-          for (const action of payload.actions.filter(({ selected }) => selected)) {
-            const projectId = action.taskId ? (await this.getTaskForProposal(userId, action.taskId)).projectId : action.projectId;
-            if (projectId) projectIds.add(projectId);
-          }
-          break;
-        case "project.update": projectIds.add(payload.projectId); break;
-        case "note.update": {
-          const note = await this.getWritableNote(userId, payload.noteId);
-          if (note.projectId) throw new AgentConflictError("Review changes to shared notes before applying them.");
-          break;
-        }
-        case "note.create":
-          if (payload.projectId) throw new AgentConflictError("Review changes to shared notes before applying them.");
-          break;
-        case "project.create":
-        case "habit.check_in": break;
-        default: throw new AgentConflictError("Review this proposal before applying it.");
-      }
-      for (const projectId of projectIds) {
-        if ((await this.assertCanWriteProject(userId, projectId)).hasOtherMembers) {
-          throw new AgentConflictError("Review changes to shared projects before applying them.");
-        }
+      // Security double-lock in Auto (Full Access) Mode: Operations must always
+      // stay private drafts, and all target records still pass ownership/editor checks below.
+      if (
+        payload.proposalType === "operation.create_draft" &&
+        payload.visibility !== "private"
+      ) {
+        throw new AgentValidationError("Agent operation drafts must always remain private.");
       }
     }
 
@@ -354,7 +340,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       case "note.update":
         return this.executeNoteUpdate(userId, payload);
       case "habit.check_in":
-        return this.executeHabitCheckIn(userId, payload.timezone || timezone, payload, input.automaticallyApply);
+        return this.executeHabitCheckIn(userId, payload.timezone || timezone, payload);
       case "habit.log":
         return this.executeHabitCheckIn(userId, timezone, {
           proposalType: "habit.check_in",
@@ -448,6 +434,9 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       taskCount++;
 
       if (action.kind === "create") {
+        if ((action.status === "done" || action.status === "archived") && action.remindAtUtcMs != null) {
+          throw new AgentValidationError("An active reminder needs an open task.");
+        }
         if (action.assigneeId) {
           if (!action.projectId) throw new AgentValidationError("Choose a project before assigning a task.");
           await this.getAssignableMember(userId, action.projectId, action.assigneeId);
@@ -462,9 +451,12 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
           remindAt: action.remindAtUtcMs ?? null,
           timezone: action.timezone || timezone,
         });
-        createdTaskIds.push(created.task.id);
-        changedTasks.set(created.task.id, created.task);
-        if (action.note) await createNote(action.note, created.task.projectId, action.timezone || timezone);
+        const task = action.status && action.status !== created.task.status
+          ? await this.taskService.updateTask(userId, created.task.id, { status: action.status })
+          : created.task;
+        createdTaskIds.push(task.id);
+        changedTasks.set(task.id, task);
+        if (action.note) await createNote(action.note, task.projectId, action.timezone || timezone);
         if (created.reminder) {
           createdReminderIds.push(created.reminder.id);
           domains.add("reminders");
@@ -702,7 +694,6 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     userId: string,
     timezone: string,
     payload: HabitCheckInProposal,
-    protectExistingLogs = false,
   ): Promise<WorkspaceExecutionResult> {
     const beforeLogs: Array<{
       habitId: string;
@@ -737,7 +728,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         const created = await this.taskService.createTask(userId, {
           title: `Habit reminder: ${ownedHabit.title}`,
           description: entry.note
-            ? `Scheduled from Folio Assistant: ${entry.note}`
+            ? `Scheduled from Panda: ${entry.note}`
             : `Reminder to complete "${ownedHabit.title}" today.`,
           priority: "medium",
           dueAt: remindAtMs,
@@ -764,10 +755,6 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
           )
         )
         .limit(1);
-
-      if (protectExistingLogs && existingLog) {
-        throw new AgentConflictError("This habit already has a check-in. Review before replacing it.");
-      }
 
       beforeLogs.push({
         habitId: entry.habitId,
@@ -993,10 +980,11 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       estimatedMinutes: payload.estimatedMinutes ?? null,
       tags: payload.tags,
       visibility: "private",
+      status: "draft",
       variables: normalizedVars,
       prerequisites: normalizedPrereqs,
       steps: normalizedSteps,
-      changeSummary: "Drafted privately via Folio Assistant",
+      changeSummary: "Drafted privately via Panda",
       acknowledgeWarnings: false,
     });
 
@@ -1008,13 +996,14 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       .join("\n");
 
     return {
-      summary: `Saved private Operation draft "${created.operation.title}" (${scanReport.findings.length} secret advisories).`,
+      summary: `Saved private Operation draft "${created.operation.title}" (${scanReport.findings.length} secret advisories). Open in Builder to publish.`,
       affectedDomains: ["operations", "sidebar"],
       beforeSnapshot: {},
       afterSnapshot: {
         createdOperationId: created.operation.id,
         editVersion: created.operation.editVersion,
         visibility: "private",
+        status: "draft",
       },
       createdEntityUrl: `/app/operations/${created.operation.id}/edit`,
       indexItems: [
@@ -1075,14 +1064,21 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
     return !invitation;
   }
 
-  async isForkedOperation(operation: typeof operations.$inferSelect) {
+  async hasUntrustedOperationHistory(operation: typeof operations.$inferSelect) {
     if (operation.forkedFromId !== null) return true;
-    // Deleting a source clears the foreign key, while the initial version records the fork.
-    const [initial] = await this.database.select({ changeSummary: operationVersions.changeSummary })
+    // A later owner-authored version can retain imported or collaborator-authored content.
+    const [version] = await this.database.select({ id: operationVersions.id })
       .from(operationVersions)
-      .where(and(eq(operationVersions.operationId, operation.id), eq(operationVersions.versionNumber, 1)))
+      .where(and(eq(operationVersions.operationId, operation.id), or(
+        isNull(operationVersions.createdById),
+        ne(operationVersions.createdById, operation.ownerId),
+        and(eq(operationVersions.versionNumber, 1), or(
+          like(operationVersions.changeSummary, 'Forked from "%'),
+          eq(operationVersions.changeSummary, "Revised privately via Panda"),
+        )),
+      )))
       .limit(1);
-    return initial?.changeSummary?.startsWith('Forked from "') ?? false;
+    return Boolean(version);
   }
 
   buildOperationRevisionSteps(existingSteps: readonly OperationStep[], changes: ReviseOperationDraftProposal["changes"]) {
@@ -1140,9 +1136,10 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       difficulty: operation.difficulty,
       estimatedMinutes: operation.estimatedMinutes,
       visibility: "private" as const,
+      status: payload.saveAsCopy ? ("draft" as const) : operation.status,
       allowForking: operation.allowForking,
       reviewCycleDays: operation.reviewCycleDays,
-      changeSummary: "Revised privately via Folio Assistant",
+      changeSummary: "Revised privately via Panda",
       prerequisites: detail.currentVersion.prerequisites,
       variables: detail.currentVersion.variables,
       steps: ordered,
@@ -1246,6 +1243,9 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
   }): Promise<WorkspaceUndoResult> {
     const { userId, timezone, actionType, beforeSnapshot, afterSnapshot } =
       input;
+    if (actionType === "workspace.bundle") {
+      return undoWorkspaceBundle(this, userId, timezone, afterSnapshot);
+    }
     const createdReminderIds = (afterSnapshot.createdReminderIds as string[] | undefined) ?? [];
     await this.assertReminderVersions(
       userId,
@@ -1564,7 +1564,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
         const restored = await this.operationService.rollbackToVersion(userId, operationId, {
           expectedEditVersion: detail.operation.editVersion,
           targetVersionNumber: beforeSnapshot.versionNumber as number,
-          changeSummary: "Undid Folio Assistant revision",
+          changeSummary: "Undid Panda's revision",
         });
         return { summary: "Undid the operation revision.", affectedDomains: ["operations", "sidebar"],
           indexItems: [{ entityType: "operation", entityId: operationId, title: restored.operation.title, content: restored.operation.summary }] };

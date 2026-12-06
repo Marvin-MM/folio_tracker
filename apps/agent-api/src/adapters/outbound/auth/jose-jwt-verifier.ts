@@ -19,6 +19,7 @@ export interface JoseJwtVerifierConfig {
   readonly resolveAccount?: (userId: string) => Promise<{
     role: VerifiedAgentUser["role"];
     timezone: string;
+    assistantAutoApply?: boolean;
     isSuspended: boolean;
   } | null>;
 }
@@ -92,6 +93,7 @@ export class JoseJwtVerifier implements TokenVerifierPort {
       userId: parsed.data.sub,
       role: account?.role === "user" ? "user" : parsed.data.role,
       timezone: account?.timezone ?? parsed.data.timezone,
+      assistantAutoApply: account?.assistantAutoApply,
       jti: parsed.data.jti,
       expiresAtMs: parsed.data.exp * 1000,
     });
