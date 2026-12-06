@@ -41,6 +41,10 @@ export function GoogleAuthButton({
         callbackURL: safeCallback,
         errorCallbackURL: loginUrlFor(safeCallback),
       });
+      if (error?.code === "AUTH_ORIGIN_MISMATCH") {
+        window.location.assign(loginUrlFor(safeCallback));
+        return;
+      }
       if (error) {
         setErrorMessage("Unable to sign in with Google. Please try again.");
       }

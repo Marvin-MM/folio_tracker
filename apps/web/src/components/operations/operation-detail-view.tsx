@@ -76,7 +76,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { useQueryClient } from "@tanstack/react-query";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
+import { workspaceQueryKeys } from "@/lib/query/query-keys";
 import { setEphemeralRunSecrets } from "@/lib/ephemeral-run-secrets";
 import { zonedWallClockToUtcMs } from "@/lib/reminder-presets";
 import { cn } from "@/lib/utils";
@@ -109,6 +111,7 @@ export function OperationDetailView({
   autoOpenStartDialog = false,
 }: OperationDetailViewProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const invalidate = useInvalidateWorkspace();
   const [isPending, startTransition] = useTransition();
 
@@ -311,9 +314,15 @@ export function OperationDetailView({
         return;
       }
       setDeleteDialogOpen(false);
-      await invalidate(["operations", "sidebar"]);
+      await queryClient.cancelQueries({
+        queryKey: workspaceQueryKeys.operationDetail(userId, operation.id),
+      });
+      queryClient.removeQueries({
+        queryKey: workspaceQueryKeys.operationDetail(userId, operation.id),
+      });
       toast.success("Operation deleted.");
       router.push("/app/operations");
+      void invalidate(["operations", "sidebar"]);
     });
   };
 
@@ -351,9 +360,8 @@ export function OperationDetailView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-5 md:px-6">
-      {/* Top Breadcrumb */}
-      <div className="flex items-center justify-between gap-2">
+    <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-5 md:px-6">
+      <header className="sticky top-0 z-30 -mx-4 flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 md:-mx-6 md:px-6">
         <Link
           href="/app/operations"
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -361,10 +369,37 @@ export function OperationDetailView({
           <ArrowLeft className="size-3.5" />
           Back to Operations
         </Link>
-        <span className="mono-tabular text-[11px] text-muted-foreground">
+        <span className="mono-tabular min-w-0 truncate text-[11px] text-muted-foreground">
           /{operation.slug}
         </span>
-      </div>
+      </header>
+
+      {/* Private Draft Notice */}
+      {operation.status === "draft" ? (
+        <div
+          role="status"
+          data-testid="operation-detail-draft-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-reminder/40 bg-reminder/10 px-4 py-3 text-xs text-foreground"
+        >
+          <div className="flex items-start gap-2">
+            <Lock className="mt-0.5 size-3.5 shrink-0 text-reminder" aria-hidden="true" />
+            <div>
+              <p className="font-medium text-foreground">Private Draft</p>
+              <p className="text-[11px] text-muted-foreground">
+                This Operation is still a private draft. Open it in the Builder to review and publish before sharing.
+              </p>
+            </div>
+          </div>
+          {capabilities.canEditSteps ? (
+            <Button asChild size="sm" className="h-8 gap-1.5 px-3 text-xs">
+              <Link href={`/app/operations/${operation.id}/edit`}>
+                <Pencil className="size-3.5" />
+                Open in Builder to Publish
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Header Card */}
       <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-5">
@@ -380,6 +415,15 @@ export function OperationDetailView({
               <span className="mono-tabular rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground">
                 v{operation.currentVersion}
               </span>
+              {operation.status === "draft" ? (
+                <span
+                  data-testid="operation-detail-draft-badge"
+                  className="inline-flex items-center gap-1 rounded border border-reminder/40 bg-reminder/10 px-1.5 py-0.5 text-[10px] font-medium text-reminder"
+                >
+                  <Lock className="size-2.5" aria-hidden="true" />
+                  Draft
+                </span>
+              ) : null}
               <span className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {operation.visibility === "public" ? (
                   <Globe className="size-2.5 text-done" />
@@ -488,7 +532,7 @@ export function OperationDetailView({
                 Start Run
               </Button>
             ) : null}
-            {capabilities.canManageSharing ? (
+            {capabilities.canManageSharing && operation.status !== "draft" ? (
               <Button
                 type="button"
                 variant="outline"

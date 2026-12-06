@@ -176,9 +176,8 @@ export function OperationsHubView({
   });
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-5 px-4 py-5 md:px-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="mx-auto w-full max-w-5xl space-y-5 px-4 pb-5 md:px-6">
+      <header className="sticky top-0 z-30 -mx-4 flex flex-wrap items-start justify-between gap-3 border-b border-border bg-background px-4 py-3 md:-mx-6 md:px-6">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
             <BookOpenCheck className="size-4 text-reminder" />
@@ -202,7 +201,7 @@ export function OperationsHubView({
             New Operation
           </Link>
         </Button>
-      </div>
+      </header>
 
       {/* 4-Tab Operations Hub */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
@@ -429,6 +428,15 @@ export function OperationsHubView({
                           <span className="mono-tabular rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                             v{operation.currentVersion}
                           </span>
+                          {operation.status === "draft" ? (
+                            <span
+                              data-testid={`operation-draft-badge-${operation.id}`}
+                              className="inline-flex items-center gap-1 rounded border border-reminder/40 bg-reminder/10 px-1.5 py-0.5 text-[10px] font-medium text-reminder"
+                            >
+                              <Lock className="size-2.5" aria-hidden="true" />
+                              Draft
+                            </span>
+                          ) : null}
                           <span className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                             {operation.visibility === "public" ? (
                               <Globe className="size-2.5 text-done" />

@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { Plus, Sparkles } from "lucide-react";
+import { Plus } from "lucide-react";
+import { PandaIcon } from "@/components/agent/panda-icon";
 import { NotificationBell } from "@/components/shell/notification-bell";
 import { useWorkspaceChrome } from "@/components/shell/workspace-chrome-context";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
 
 interface ViewHeaderProps {
@@ -14,6 +16,7 @@ interface ViewHeaderProps {
   meta?: string;
   metaHref?: string;
   actions?: React.ReactNode;
+  sticky?: boolean;
 }
 
 export function ViewHeader({
@@ -22,6 +25,7 @@ export function ViewHeader({
   meta,
   metaHref,
   actions,
+  sticky = true,
 }: ViewHeaderProps) {
   const { openQuickCapture, notifications, unreadCount, timezone } = useWorkspaceChrome();
   const assistantDrawerOpen = useWorkspaceUIStore((s) => s.assistantDrawerOpen);
@@ -30,13 +34,14 @@ export function ViewHeader({
   );
 
   return (
-    <div className="sticky top-0 z-30 flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6">
-      <div className="flex min-w-0 items-baseline gap-2.5">
-        <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
+    <div className={cn("flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 md:px-6",
+      sticky && "sticky top-0 z-30")}>
+      <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+        <h1 className="max-w-[16rem] shrink-0 truncate text-sm font-semibold tracking-tight text-foreground">
           {title}
         </h1>
         {subtitle ? (
-          <span className="hidden min-w-0 truncate text-xs text-muted-foreground xl:inline">
+          <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground xl:inline">
             {subtitle}
           </span>
         ) : null}
@@ -62,12 +67,12 @@ export function ViewHeader({
           variant={assistantDrawerOpen ? "default" : "outline"}
           size="sm"
           onClick={toggleAssistantDrawer}
-          aria-label="Toggle Folio Assistant"
+          aria-label="Toggle Panda"
           aria-pressed={assistantDrawerOpen}
           className="hidden h-7 gap-1 border-border px-2 text-xs font-normal md:inline-flex"
         >
-          <Sparkles className="size-3" aria-hidden="true" />
-          <span>Assistant</span>
+          <PandaIcon size={17} />
+          <span>Panda</span>
           <kbd
             className={
               assistantDrawerOpen

@@ -19,6 +19,7 @@ import {
 import { createAuthEmailDispatcher } from "@repo/core/providers/auth-email-dispatcher";
 import { isValidIanaTimezone } from "@repo/core/services/user-preferences-service";
 import { dispatchAuthEmail } from "./providers/dispatch-auth-email";
+import { isLoopbackHost, parseHttpOrigin } from "@/lib/loopback-url";
 
 const authEmailDispatcher = createAuthEmailDispatcher();
 
@@ -57,6 +58,8 @@ export { isEmailPasswordAuthEnabled, isGoogleOAuthConfigured };
 const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
 const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
 const isProduction = process.env.NODE_ENV === "production";
+const authOrigin = parseHttpOrigin(process.env.BETTER_AUTH_URL);
+const useSecureCookies = authOrigin?.protocol === "https:" || (isProduction && !isLoopbackHost(authOrigin?.hostname ?? ""));
 const emailPasswordEnabled = isEmailPasswordAuthEnabled();
 
 export const auth = betterAuth({
@@ -231,11 +234,11 @@ export const auth = betterAuth({
     },
   },
   advanced: {
-    useSecureCookies: isProduction,
+    useSecureCookies,
     defaultCookieAttributes: {
       httpOnly: true,
       sameSite: "lax",
-      secure: isProduction,
+      secure: useSecureCookies,
     },
     database: {
       joins: true,

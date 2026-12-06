@@ -129,9 +129,10 @@ const MARKDOWN_COMPONENTS: Components = {
 interface SafeMarkdownProps {
   content: string;
   className?: string;
+  allowLinks?: boolean;
 }
 
-export function SafeMarkdown({ content, className }: SafeMarkdownProps) {
+export function SafeMarkdown({ content, className, allowLinks = true }: SafeMarkdownProps) {
   if (!content.trim()) return null;
 
   return (
@@ -139,7 +140,7 @@ export function SafeMarkdown({ content, className }: SafeMarkdownProps) {
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml={true}
-        urlTransform={sanitizeMarkdownUrl}
+        urlTransform={allowLinks ? sanitizeMarkdownUrl : () => ""}
         components={MARKDOWN_COMPONENTS}
       >
         {content}

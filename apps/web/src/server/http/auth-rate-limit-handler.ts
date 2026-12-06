@@ -1,6 +1,7 @@
 import { toNextJsHandler } from "better-auth/next-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { auth } from "@/server/auth";
+import { getCanonicalLoopbackUrl } from "@/lib/loopback-url";
 import {
   isEmailPasswordAuthEnabled,
   isEmailPasswordAuthPath,
@@ -111,6 +112,12 @@ export async function handleRateLimitedAuthPost(
   emailPasswordEnabled: boolean = isEmailPasswordAuthEnabled()
 ): Promise<Response> {
   const pathname = normalizeAuthPathname(request.nextUrl.pathname);
+
+  if (pathname === "/api/auth/sign-in/social" &&
+      getCanonicalLoopbackUrl(request.url, request.headers.get("host"), process.env.BETTER_AUTH_URL)) {
+    return NextResponse.json({ code: "AUTH_ORIGIN_MISMATCH", message: "Open sign-in at the configured local web address." },
+      { status: 400, headers: { "Cache-Control": "private, no-store" } });
+  }
 
   if (!emailPasswordEnabled && isEmailPasswordAuthPath(pathname)) {
     return buildAuthMethodDisabledResponse();

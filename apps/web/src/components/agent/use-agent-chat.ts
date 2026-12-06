@@ -11,7 +11,8 @@ import {
   type UIMessage,
 } from "ai";
 import { toast } from "sonner";
-import { ProposalToolOutputSchema, uiActInputSchema, uiQueryInputSchema } from "@repo/contracts";
+import { isLoopbackHost, parseHttpOrigin } from "@/lib/loopback-url";
+import { AgentPreferencesSchema, ProposalToolOutputSchema, uiActInputSchema, uiQueryInputSchema } from "@repo/contracts";
 import type {
   AgentApprovalMode,
   AgentProposalPayload,
@@ -76,14 +77,8 @@ async function fetchFreshAgentJwt(): Promise<CachedAgentJwt> {
 }
 
 function getAgentApiBaseUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_AGENT_API_URL?.trim();
-  if (configured) {
-    return configured.replace(/\/+$/, "");
-  }
-  if (typeof window !== "undefined") {
-    return `${window.location.protocol}//${window.location.hostname}:4000`;
-  }
-  return "http://localhost:4000";
+  if (typeof window === "undefined" || isLoopbackHost(window.location.hostname)) return "/api/agent/runtime";
+  return parseHttpOrigin(process.env.NEXT_PUBLIC_AGENT_API_URL)?.origin ?? "/api/agent/runtime";
 }
 
 export function useAgentChat(params: {
@@ -103,6 +98,7 @@ export function useAgentChat(params: {
   const liveContext = useRef<LiveTransportContext>({ threadId: activeThreadId, pageContext });
   const threadSelection = useRef(0);
   const threadLoad = useRef<AbortController | null>(null);
+  const threadListLoad = useRef<AbortController | null>(null);
   const uiToolController = useRef<AbortController | null>(null);
   const uiToolCalls = useRef(new Set<string>());
   const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
@@ -115,6 +111,7 @@ export function useAgentChat(params: {
     Record<string, ClientProposalRuntimeState>
   >({});
   const tokenCache = useRef<CachedAgentJwt | null>(null);
+  const tokenRequest = useRef<Promise<CachedAgentJwt> | null>(null);
   const tokenGeneration = useRef(0);
 
   useEffect(() => {
@@ -128,19 +125,28 @@ export function useAgentChat(params: {
   useEffect(() => () => {
     threadSelection.current++;
     threadLoad.current?.abort();
+    threadListLoad.current?.abort();
+    threadListLoad.current = null;
     uiToolController.current?.abort();
     tokenGeneration.current++;
     tokenCache.current = null;
+    tokenRequest.current = null;
   }, [userId]);
 
   const getBearerToken = useCallback(async () => {
     const cached = tokenCache.current;
     if (cached && cached.expiresAtMs - Date.now() > 15_000) return cached.token;
-    const generation = tokenGeneration.current;
-    const minted = await fetchFreshAgentJwt();
-    if (generation !== tokenGeneration.current) throw new Error("Assistant session changed.");
-    tokenCache.current = minted;
-    return minted.token;
+    if (!tokenRequest.current) {
+      const generation = tokenGeneration.current;
+      tokenRequest.current = fetchFreshAgentJwt().then((minted) => {
+        if (generation !== tokenGeneration.current) throw new Error("Assistant session changed.");
+        tokenCache.current = minted;
+        return minted;
+      }).finally(() => {
+        if (generation === tokenGeneration.current) tokenRequest.current = null;
+      });
+    }
+    return (await tokenRequest.current).token;
   }, []);
 
   const fetchAgent = useCallback<typeof fetch>(async (input, init) => {
@@ -152,27 +158,52 @@ export function useAgentChat(params: {
 
   const apiBase = useMemo(() => getAgentApiBaseUrl(), []);
 
+  const assistantPreference = useCallback(async (checked?: boolean, signal?: AbortSignal) => {
+    const token = await getBearerToken();
+    const res = await fetchAgent(`${apiBase}/v1/preferences`, {
+      method: checked === undefined ? "GET" : "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(checked !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: checked === undefined ? undefined : JSON.stringify({ assistantAutoApply: checked }),
+      signal,
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error("Panda's Auto apply preference is unavailable.");
+    const { data } = await res.json() as { data?: unknown };
+    return AgentPreferencesSchema.parse(data).assistantAutoApply;
+  }, [apiBase, fetchAgent, getBearerToken]);
+
   const refreshThreads = useCallback(async () => {
+    threadListLoad.current?.abort();
+    const load = new AbortController();
+    threadListLoad.current = load;
     setThreadsLoading(true);
     try {
       const token = await getBearerToken();
+      if (load.signal.aborted) return;
       const res = await fetchAgent(`${apiBase}/v1/threads`, {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
+        signal: load.signal,
       });
       if (!res.ok) return;
       const body = (await res.json()) as {
         ok?: boolean;
         data?: { threads: AgentThreadSummary[] };
       };
-      if (body.ok && body.data) {
+      if (!load.signal.aborted && body.ok && body.data) {
         setThreads(body.data.threads);
       }
     } catch {
       // Fail soft when VPS runtime is offline
     } finally {
-      setThreadsLoading(false);
+      if (threadListLoad.current === load) {
+        threadListLoad.current = null;
+        setThreadsLoading(false);
+      }
     }
   }, [apiBase, fetchAgent, getBearerToken]);
 
@@ -194,12 +225,13 @@ export function useAgentChat(params: {
     return response;
   }, [fetchAgent, getBearerToken, refreshThreads, setActiveThreadId]);
 
-  const prepareChat = useCallback<PrepareSendMessagesRequest<UIMessage>>(({ messages, body }) => {
+  const prepareChat = useCallback<PrepareSendMessagesRequest<UIMessage>>(({ messages, body, trigger }) => {
     const { threadId, pageContext } = liveContext.current;
     return {
       body: {
         ...body,
         ...(threadId ? { threadId } : {}),
+        ...(trigger === "regenerate-message" && threadId ? { retryLastTurn: true } : {}),
         messages: messages.slice(-1),
         pageContext,
       },
@@ -425,11 +457,12 @@ export function useAgentChat(params: {
         if (liveContext.current.threadId === threadId) {
           startNewThread();
         }
+        void refreshThreads();
       } catch {
         toast.error("Unable to delete thread.");
       }
     },
-    [apiBase, fetchAgent, getBearerToken, startNewThread]
+    [apiBase, fetchAgent, getBearerToken, refreshThreads, startNewThread]
   );
 
   const executeProposal = useCallback(
@@ -644,7 +677,7 @@ export function useAgentChat(params: {
   );
 
   const sendPrompt = useCallback(
-    async (text: string, approvalMode: AgentApprovalMode = "review") => {
+    async (text: string, approvalMode?: AgentApprovalMode) => {
       const trimmed = text.trim();
       if (!trimmed || pendingUiTools > 0 || chat.status === "submitted" || chat.status === "streaming") return;
       threadLoad.current?.abort();
@@ -654,12 +687,28 @@ export function useAgentChat(params: {
       uiToolController.current?.abort();
       uiToolController.current = new AbortController();
       uiToolCalls.current.clear();
-      await chat.sendMessage({ text: trimmed }, { body: { approvalMode } });
+      await chat.sendMessage({ text: trimmed }, approvalMode ? { body: { approvalMode } } : undefined);
     },
     [chat, pendingUiTools]
   );
 
+  const retryLastTurn = useCallback(async () => {
+    if (pendingUiTools > 0 || chat.status === "submitted" || chat.status === "streaming") return;
+    const hasUser = chat.messages.some((m) => m.role === "user");
+    if (!hasUser) return;
+    threadLoad.current?.abort();
+    threadLoad.current = null;
+    setThreadLoading(false);
+    setStreamNotice(null);
+    uiToolController.current?.abort();
+    uiToolController.current = new AbortController();
+    uiToolCalls.current.clear();
+    chat.clearError();
+    await chat.regenerate();
+  }, [chat, pendingUiTools]);
+
   return {
+    assistantPreference,
     messages: chat.messages,
     status: chat.status,
     uiToolsPending: pendingUiTools > 0,
@@ -668,6 +717,7 @@ export function useAgentChat(params: {
     stop: cancelTurn,
     clearError: chat.clearError,
     sendPrompt,
+    retryLastTurn,
     activeThreadId,
     threads,
     threadsLoading,

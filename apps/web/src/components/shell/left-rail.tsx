@@ -18,10 +18,10 @@ import {
   Repeat2,
   Settings,
   Shield,
-  Sparkles,
   Users,
 } from "lucide-react";
-import { BrandMark } from "@/components/brand-mark";
+import { BrandLogo } from "@/components/brand-mark";
+import { PandaIcon } from "@/components/agent/panda-icon";
 import { CreateProjectDialog } from "@/components/projects/create-project-dialog";
 import { useWorkspaceActions } from "@/components/shell/workspace-chrome-context";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -46,7 +46,6 @@ import {
   hardNavigateAfterSignOut,
   performSecureSignOut,
 } from "@/lib/client-sign-out";
-import { APP_NAME } from "@/lib/constants";
 import { getCurrentYearMonthForTimezone } from "@/lib/query/clock";
 import { cn } from "@/lib/utils";
 import { useWorkspaceUIStore } from "@/stores/workspace-ui-store";
@@ -261,10 +260,9 @@ export function LeftRail({
             <Link
               href="/app/inbox"
               onClick={onNavigate}
-              className="inline-flex min-w-0 items-center gap-2 text-xs font-semibold tracking-tight text-sidebar-foreground"
+              className="inline-flex min-w-0 items-center text-sidebar-foreground"
             >
-              <BrandMark />
-              <span className="truncate">{APP_NAME}</span>
+              <BrandLogo height={20} priority />
             </Link>
           ) : null}
 
@@ -287,7 +285,7 @@ export function LeftRail({
           ) : null}
         </div>
 
-        {/* Quick Capture & Folio Assistant Triggers */}
+        {/* Quick Capture & Panda Triggers */}
         <div className="space-y-1.5 px-2 pt-2">
           {collapsed ? (
             <>
@@ -321,14 +319,14 @@ export function LeftRail({
                       onNavigate?.();
                       useWorkspaceUIStore.getState().toggleAssistantDrawer();
                     }}
-                    aria-label="Toggle Folio Assistant"
+                    aria-label="Toggle Panda"
                     className="mira-icon-btn mx-auto flex border-border bg-background text-foreground"
                   >
-                    <Sparkles className="size-3.5" />
+                    <PandaIcon size={19} />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right" className="text-xs">
-                  Folio Assistant (⌘J)
+                  Panda (⌘J)
                 </TooltipContent>
               </Tooltip>
             </>
@@ -360,11 +358,12 @@ export function LeftRail({
                   onNavigate?.();
                   useWorkspaceUIStore.getState().toggleAssistantDrawer();
                 }}
+                aria-label="Toggle Panda"
                 className="mira-row w-full justify-between border-border bg-background px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
               >
                 <span className="inline-flex items-center gap-1.5 text-foreground">
-                  <Sparkles className="size-3.5" />
-                  Assistant
+                  <PandaIcon size={19} />
+                  Panda
                 </span>
                 <kbd className="mono-tabular rounded border border-border bg-card px-1 py-0.5 text-[10px] text-muted-foreground">
                   ⌘J

@@ -52,7 +52,7 @@ export function ProposalCardFooter({
                 className="h-7 gap-1 px-2 text-[11px]"
               >
                 <Link href={state.createdEntityUrl}>
-                  {state.createdEntityUrl.startsWith("/app/operations/") ? "Open in Builder" : "Open project"}
+                  {state.createdEntityUrl.startsWith("/app/operations/") ? "Open Draft in Builder" : "Open project"}
                   <ArrowUpRight className="size-3" aria-hidden="true" />
                 </Link>
               </Button>

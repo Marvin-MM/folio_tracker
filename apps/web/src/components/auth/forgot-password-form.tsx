@@ -61,7 +61,7 @@ export function ForgotPasswordForm() {
             </p>
           </div>
         ) : (
-          <form
+          <form method="post"
             onSubmit={handleSubmit}
             className="space-y-3"
             noValidate

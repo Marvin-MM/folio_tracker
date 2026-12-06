@@ -1,6 +1,7 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { loginUrlFor, WORKSPACE_PATH_HEADER } from "@/lib/redirect";
+import { getCanonicalLoopbackUrl } from "@/lib/loopback-url";
 
 /**
  * Next.js 16 optimistic network-boundary redirect & cache-isolation proxy.
@@ -19,6 +20,17 @@ import { loginUrlFor, WORKSPACE_PATH_HEADER } from "@/lib/redirect";
  */
 export function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
+  if (pathname === "/login" || pathname === "/register") {
+    const canonical = getCanonicalLoopbackUrl(request.url, request.headers.get("host"), process.env.BETTER_AUTH_URL);
+    if (canonical) {
+      // Next dev can rewrite a loopback Location to a relative URL.
+      const href = canonical.href.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+      return new NextResponse(
+        `<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${href}"><title>Folio sign-in</title><a href="${href}">Continue to Folio sign-in</a></html>`,
+        { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } },
+      );
+    }
+  }
 
   if (pathname === "/app" || pathname.startsWith("/app/")) {
     const sessionCookie = getSessionCookie(request);
@@ -58,5 +70,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/app", "/app/:path*", "/invite/:path*", "/ops/:path*"],
+  matcher: ["/app", "/app/:path*", "/login", "/register", "/invite/:path*", "/ops/:path*"],
 };

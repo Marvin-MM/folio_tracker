@@ -75,19 +75,19 @@ export function getPageAwareSuggestions(
           id: "habits-natural-checkin",
           label: "Natural habit check-in",
           prompt:
-            "Check my habits for today and help me log what I finished or should be reminded about later.",
+            "Check my habits for today and help me mark what I completed or missed.",
+        },
+        {
+          id: "habits-chart-trends",
+          label: "Chart my habit progress",
+          prompt:
+            "Show me a visual chart of my habit check-ins and daily habit completions over the last 14 days.",
         },
         {
           id: "habits-switch-mode",
           label: "Switch to Full Month mode",
           prompt:
             "Switch the Scoring Mode control on this page to Full Month using ui_act.",
-        },
-        {
-          id: "habits-weakest",
-          label: "Review this month's trends",
-          prompt:
-            "Summarize my strongest and weakest habits this month and suggest one small adjustment.",
         },
       ],
     };
@@ -187,15 +187,15 @@ export function getPageAwareSuggestions(
   }
 
   return {
-    headline: "Folio Assistant",
+    headline: "Panda",
     subtitle:
       "Inspect your workspace, capture tasks & notes, log habits semantically, or draft Operations.",
     featuredCard: null,
     chips: [
       {
         id: "default-snapshot",
-        label: "Workspace overview",
-        prompt: "Give me a quick overview of my tasks and habits today.",
+        label: "Chart my workspace progress",
+        prompt: "Give me a visual breakdown and charts of my tasks, projects, and habit check-ins.",
       },
       {
         id: "default-capture",
@@ -205,8 +205,8 @@ export function getPageAwareSuggestions(
       },
       {
         id: "default-search",
-        label: "Search notes & operations",
-        prompt: "Search my workspace notes and operations for recent topics.",
+        label: "Draft a private Operation",
+        prompt: "Help me turn a process into a structured private Operation draft.",
       },
     ],
   };

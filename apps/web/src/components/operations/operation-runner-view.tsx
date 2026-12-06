@@ -1141,9 +1141,8 @@ export function OperationRunnerView({
   const activeStep = pinnedVersion.steps[activeIndex] ?? pinnedVersion.steps[0];
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-4 px-4 py-5 pb-20 md:px-6">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="mx-auto w-full max-w-4xl space-y-4 px-4 pb-20 md:px-6">
+      <header className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 md:-mx-6 md:px-6">
         <Link
           href={`/app/operations/${operation.id}`}
           className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
@@ -1218,7 +1217,7 @@ export function OperationRunnerView({
             </Badge>
           )}
         </div>
-      </div>
+      </header>
 
       {/* Progress & Mode Header */}
       <section className="space-y-3 rounded-lg border border-border bg-card p-4">

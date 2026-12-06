@@ -179,7 +179,7 @@ export function LoginForm({
           <Separator className="flex-1" />
         </div>
 
-        <form
+        <form method="post"
           onSubmit={handleSubmit}
           className="space-y-3"
           noValidate

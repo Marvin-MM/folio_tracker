@@ -91,7 +91,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
             <p>Request a new password reset email to continue.</p>
           </div>
         ) : (
-          <form
+          <form method="post"
             onSubmit={handleSubmit}
             className="space-y-3"
             noValidate

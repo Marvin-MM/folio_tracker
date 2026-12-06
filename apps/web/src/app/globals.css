@@ -155,6 +155,16 @@
   body {
     @apply bg-background text-foreground;
   }
+
+  /* Lock the outer document viewport strictly on authenticated workspace routes
+     so Left Rail and docked Panda stay static while only #main-content scrolls. */
+  html:has([data-workspace-shell]),
+  body:has([data-workspace-shell]) {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
 }
 
 /* Tabular mono timestamps, counters, and keyboard shortcuts */

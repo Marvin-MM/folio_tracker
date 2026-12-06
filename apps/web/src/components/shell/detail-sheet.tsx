@@ -89,6 +89,7 @@ import {
 
 interface DetailSheetProps {
   timezone: string;
+  compact?: boolean;
 }
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -1710,7 +1711,7 @@ function getServerDesktopViewportSnapshot(): boolean {
  * Supports full interactive editing for Tasks, Notes, and Reminders,
  * including the header "Add reminder" popover.
  */
-export function DetailSheet({ timezone }: DetailSheetProps) {
+export function DetailSheet({ timezone, compact = false }: DetailSheetProps) {
   const { activeItem, detailSession, isOpen, updateActiveDetail, closeDetail } =
     useDetailSheet();
   const isDesktop = useSyncExternalStore(
@@ -1868,7 +1869,7 @@ export function DetailSheet({ timezone }: DetailSheetProps) {
     return (
       <aside
         aria-label="Item detail inspector"
-        className="flex h-full w-[440px] shrink-0 flex-col border-l border-border bg-card"
+        className={cn("flex h-full shrink-0 flex-col border-l border-border bg-card", compact ? "w-[340px]" : "w-[440px]")}
       >
         <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">

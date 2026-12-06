@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { SettingsPanel } from "@/components/workspace/settings-panel";
-import { SettingsSubnav } from "@/components/workspace/settings-subnav";
-import { ViewHeader } from "@/components/workspace/view-header";
+import { SettingsPageHeader } from "@/components/workspace/settings-subnav";
 import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { userRepository } from "@repo/core/dal/user-repository";
 
@@ -42,6 +41,7 @@ export default async function SettingsPage() {
     role: "user" as const,
     isSuspended: false,
     timezone: user.timezone || "UTC",
+    assistantAutoApply: false,
     emailRemindersEnabled: user.emailRemindersEnabled ?? true,
     handle: typeof user.handle === "string" ? user.handle : null,
     bio: typeof user.bio === "string" ? user.bio : null,
@@ -49,13 +49,11 @@ export default async function SettingsPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <ViewHeader
-        title="Settings"
+      <SettingsPageHeader
         subtitle="Account preferences, timezone, and theme"
         meta={resolvedProfile.timezone}
       />
       <div className="mx-auto w-full max-w-2xl p-4 md:p-6">
-        <SettingsSubnav />
         <SettingsPanel
           profile={resolvedProfile}
           connectedProviders={connectedProviders}

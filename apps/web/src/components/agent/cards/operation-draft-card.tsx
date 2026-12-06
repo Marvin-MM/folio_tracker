@@ -196,7 +196,7 @@ export function OperationDraftCard({
 
       <ProposalCardFooter
         state={state}
-        approveLabel="Save as Private Draft & Open in Builder"
+        approveLabel="Save as Private Draft"
         confirmPrompt={`Save "${initialPayload.title}" as a private Operation draft?`}
         onApprove={() =>
           onApprove({

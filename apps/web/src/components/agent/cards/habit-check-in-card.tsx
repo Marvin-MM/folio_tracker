@@ -104,6 +104,7 @@ export function HabitCheckInCard({
             <HabitStatusPicker
               aria-label={`Status for ${entry.habitTitle}`}
               value={entry.status as HabitPickerStatus}
+              includeRemindLater={entries.some((item) => item.status === "remind_later")}
               disabled={isLocked || excluded.includes(entry.habitId)}
               onValueChange={(nextStatus) => {
                 if (nextStatus) {

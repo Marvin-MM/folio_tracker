@@ -174,6 +174,7 @@ export function OperationBuilderView({
 
   const existingOp = detail?.operation;
   const existingVer = detail?.currentVersion;
+  const isDraft = existingOp?.status === "draft";
   const isCollaboratorMode =
     mode === "edit" &&
     detail !== undefined &&
@@ -455,7 +456,7 @@ export function OperationBuilderView({
     );
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = (targetStatus?: "draft" | "published") => {
     if (hasNewerVersion || concurrencyConflict) return;
     if (!title.trim()) {
       toast.error("Enter a title for this operation.");
@@ -481,6 +482,9 @@ export function OperationBuilderView({
       ? Number.parseInt(reviewCycleDays, 10)
       : null;
 
+    const effectiveStatus = targetStatus ?? "published";
+    const effectiveVisibility = effectiveStatus === "draft" ? "private" : visibility;
+
     const basePayload = {
       title: title.trim(),
       summary: summary.trim(),
@@ -489,7 +493,8 @@ export function OperationBuilderView({
       difficulty: difficulty === "none" ? null : difficulty,
       estimatedMinutes: Number.isFinite(estMin) && estMin! > 0 ? estMin : null,
       reviewCycleDays: Number.isFinite(revDays) && revDays! > 0 ? revDays : null,
-      visibility,
+      visibility: effectiveVisibility,
+      status: effectiveStatus,
       allowForking,
       projectId: projectId === "none" ? null : projectId,
       linkedHabitId: linkedHabitId === "none" ? null : linkedHabitId,
@@ -520,7 +525,7 @@ export function OperationBuilderView({
             `Operation created with ${result.data.secretScanWarnings.length} scanner advisory note(s).`
           );
         } else {
-          toast.success("Operation created.");
+          toast.success(effectiveStatus === "draft" ? "Draft saved." : "Operation created.");
         }
         router.push(`/app/operations/${result.data.operation.id}`);
         return;
@@ -548,10 +553,16 @@ export function OperationBuilderView({
 
       setEditVersion(result.data.operation.editVersion);
       await invalidate(["operations", "sidebar"]);
-      toast.success(
-        `Published v${result.data.operation.currentVersion} cleanly.`
-      );
-      router.push(`/app/operations/${result.data.operation.id}`);
+      if (effectiveStatus === "draft") {
+        toast.success("Draft updated privately.");
+      } else {
+        toast.success(
+          isDraft
+            ? `Published "${result.data.operation.title}" cleanly.`
+            : `Published v${result.data.operation.currentVersion} cleanly.`
+        );
+        router.push(`/app/operations/${result.data.operation.id}`);
+      }
     });
   };
 
@@ -589,10 +600,9 @@ export function OperationBuilderView({
   return (
     <div
       data-agent-stage-root=""
-      className="mx-auto w-full max-w-4xl space-y-5 px-4 py-5 pb-20 md:px-6"
+      className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-20 md:px-6"
     >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <header className="sticky top-0 z-30 -mx-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 md:-mx-6 md:px-6">
         <div className="flex items-center gap-3">
           <Link
             href={
@@ -621,12 +631,27 @@ export function OperationBuilderView({
             </Button>
           ) : null}
 
+          {mode === "edit" && isDraft ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-agent-hidden
+              disabled={isPending || hasNewerVersion || concurrencyConflict}
+              onClick={() => handleSubmit("draft")}
+              className="h-9 gap-1.5 text-xs md:h-8"
+            >
+              <Save className="size-3.5" />
+              Save Draft
+            </Button>
+          ) : null}
+
           <Button
             type="button"
             data-agent-hidden
             data-agent-confirm="Save changes to this operation?"
             disabled={isPending || hasNewerVersion || concurrencyConflict}
-            onClick={handleSubmit}
+            onClick={() => handleSubmit("published")}
             className="h-9 gap-1.5 px-3 text-xs md:h-8"
           >
             {isPending ? (
@@ -636,10 +661,34 @@ export function OperationBuilderView({
             )}
             {mode === "create"
               ? "Save & Create Operation"
-              : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
+              : isDraft
+                ? "Publish Operation"
+                : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
           </Button>
         </div>
-      </div>
+      </header>
+
+      {/* Private Draft Notice */}
+      {mode === "edit" && isDraft ? (
+        <div
+          role="status"
+          data-testid="operation-draft-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-reminder/40 bg-reminder/10 px-4 py-2.5 text-xs text-foreground"
+        >
+          <div className="flex items-start gap-2">
+            <Lock className="mt-0.5 size-3.5 shrink-0 text-reminder" aria-hidden="true" />
+            <div>
+              <p className="font-medium text-foreground">Private Draft</p>
+              <p className="text-[11px] text-muted-foreground">
+                This Operation was saved as a private draft. Review the steps and variables below, then click <strong>Publish Operation</strong> when ready.
+              </p>
+            </div>
+          </div>
+          <Badge variant="outline" className="border-reminder/40 bg-background text-[10px] text-reminder">
+            Draft · Private
+          </Badge>
+        </div>
+      ) : null}
 
       {/* Collaborator Mode Notice */}
       {isCollaboratorMode ? (
@@ -1776,23 +1825,40 @@ export function OperationBuilderView({
           />
         </div>
 
-        <Button
-          type="button"
-          data-agent-hidden
-          data-agent-confirm="Save changes to this operation?"
-          disabled={isPending || hasNewerVersion || concurrencyConflict}
-          onClick={handleSubmit}
-          className="h-9 gap-1.5 px-4 text-xs md:h-8"
-        >
-          {isPending ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : (
-            <Save className="size-3.5" />
-          )}
-          {mode === "create"
-            ? "Save & Create Operation"
-            : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === "edit" && isDraft ? (
+            <Button
+              type="button"
+              variant="outline"
+              data-agent-hidden
+              disabled={isPending || hasNewerVersion || concurrencyConflict}
+              onClick={() => handleSubmit("draft")}
+              className="h-9 gap-1.5 px-3 text-xs md:h-8"
+            >
+              <Save className="size-3.5" />
+              Save Draft
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            data-agent-hidden
+            data-agent-confirm="Save changes to this operation?"
+            disabled={isPending || hasNewerVersion || concurrencyConflict}
+            onClick={() => handleSubmit("published")}
+            className="h-9 gap-1.5 px-4 text-xs md:h-8"
+          >
+            {isPending ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Save className="size-3.5" />
+            )}
+            {mode === "create"
+              ? "Save & Create Operation"
+              : isDraft
+                ? "Publish Operation"
+                : `Save & Publish v${(existingOp?.currentVersion ?? 1) + 1}`}
+          </Button>
+        </div>
       </section>
 
       {/* Version History Drawer in Edit Mode */}

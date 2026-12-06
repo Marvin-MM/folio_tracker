@@ -15,6 +15,10 @@ import {
 import { HabitCheckInCard } from "../cards/habit-check-in-card";
 import { TaskAndNoteProposalCard } from "../cards/task-and-note-proposal-card";
 import { WorkspaceChangeCard } from "../cards/workspace-change-card";
+import { WorkspaceBundleCard } from "../cards/workspace-bundle-card";
+import { WorkspaceAnalyticsCard } from "../cards/workspace-analytics-card";
+import { ConversationTurns } from "../conversation-turns";
+import type { UIMessage } from "ai";
 import type { ReviseOperationDraftProposal } from "@repo/contracts";
 import {
   PageContextProvider,
@@ -60,6 +64,65 @@ afterEach(() => {
 });
 
 describe("Phase 3 — UI SDK Bridge, Security Marks, Stage/Revert & Generative UI Cards", () => {
+  it("keeps earlier responses visible by default, allows collapsing them, and copies the original prompt", async () => {
+    const user = userEvent.setup();
+    const message = (id: string, role: UIMessage["role"], text: string): UIMessage =>
+      ({ id, role, parts: [{ type: "text", text }] });
+    const first = message("old-prompt", "user", "First prompt\nwith spacing");
+    const firstReply = message("old-reply", "assistant", "Earlier answer");
+    const renderMessage = (item: UIMessage) => <p key={item.id}>{item.parts[0]?.type === "text" ? item.parts[0].text : null}</p>;
+    const { rerender } = render(<ConversationTurns messages={[first, firstReply]} renderMessage={renderMessage} />);
+    expect(screen.queryByRole("button", { name: /response to first prompt/i })).toBeNull();
+
+    rerender(<ConversationTurns messages={[first, firstReply, message("new-prompt", "user", "Next prompt"),
+      message("new-reply", "assistant", "Current answer")]} renderMessage={renderMessage} />);
+    const trigger = screen.getByRole("button", { name: /response to first prompt/i });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Earlier answer")).toBeTruthy();
+    expect(screen.getByText("Current answer")).toBeTruthy();
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await user.click(screen.getAllByRole("button", { name: "Copy prompt" })[0]!);
+    expect(await navigator.clipboard.readText()).toBe("First prompt\nwith spacing");
+  });
+
+  it("shows the complete dependent plan behind one guarded approval", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn();
+    render(<WorkspaceBundleCard payload={{ proposalType: "workspace.bundle", timezone: "UTC", changes: [
+      { id: "project", kind: "project.create", name: "Launch" },
+      { id: "task", kind: "task.create", title: "Review copy", projectRef: "project", projectName: "Launch" },
+      { id: "note", kind: "note.create", title: "Release notes", projectRef: "project", projectName: "Launch", content: "Overview", tags: [] },
+      { id: "reminder", kind: "reminder.schedule", targetType: "note", targetRef: "note",
+        targetTitle: "Release notes", remindAtUtcMs: Date.UTC(2026, 11, 20, 20) },
+    ] }} state={{ status: "pending", actionLogId: null, summary: null, createdEntityUrl: null, error: null }}
+      onApprove={onApprove} onReject={vi.fn()} onUndo={vi.fn()} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getByText("Reminder for note · Release notes")).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve plan (4)" });
+    expect(approve.getAttribute("data-agent-confirm")).toBeTruthy();
+    await user.click(approve);
+    expect(onApprove).toHaveBeenCalledOnce();
+  });
+
+  it("exposes the exact data behind a Panda analytics chart", async () => {
+    const user = userEvent.setup();
+    render(<WorkspaceAnalyticsCard result={{ kind: "workspace.analytics", title: "Task completions", scopeLabel: "Your workspace",
+      timezone: "UTC", description: "Tasks by recorded completion date.", period: { from: "2026-12-01", through: "2026-12-02" },
+      points: [{ id: "2026-12-01", label: "2026-12-01", value: 2 }, { id: "2026-12-02", label: "2026-12-02", value: 0 }],
+    }} />);
+    expect(screen.getByRole("article", { name: "Task completions" })).toBeTruthy();
+    const summary = screen.getByText("Daily values");
+    await user.click(summary);
+    expect(summary.parentElement?.hasAttribute("open")).toBe(true);
+    expect(screen.getByRole("row", { name: "Dec 1 2" })).toBeTruthy();
+    expect(screen.getByRole("row", { name: "Dec 2 0" })).toBeTruthy();
+  });
+
   it("shows step details and hides changes excluded from an applied draft revision", async () => {
     const user = userEvent.setup();
     const approve = vi.fn();

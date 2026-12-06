@@ -7,13 +7,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import dynamic from "next/dynamic";
 import { useQueryClient } from "@tanstack/react-query";
-import { Menu, Plus, Sparkles, WifiOff } from "lucide-react";
+import { Menu, Plus, WifiOff } from "lucide-react";
+import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable";
+import { PandaIcon } from "@/components/agent/panda-icon";
 import { PageContextProvider } from "@/components/agent/page-context-provider";
 import { WebMcpBridgeEffect } from "@/components/agent/webmcp-bridge-effect";
-import { BrandMark } from "@/components/brand-mark";
+import { BrandLogo } from "@/components/brand-mark";
 import { DetailSheetProvider } from "@/components/shell/detail-sheet-context";
 import { LeftRail, type ShellUser } from "@/components/shell/left-rail";
 import { NotificationBell } from "@/components/shell/notification-bell";
@@ -59,6 +62,21 @@ const AssistantDrawer = dynamic(
   { ssr: false }
 );
 
+const dockQuery = "(min-width: 1024px)";
+const alongsideInspectorQuery = "(min-width: 1440px)";
+const closedPandaLayout = [100, 0];
+
+function subscribePanelViewport(onChange: () => void) {
+  const queries = [window.matchMedia(dockQuery), window.matchMedia(alongsideInspectorQuery)];
+  for (const query of queries) query.addEventListener("change", onChange);
+  return () => { for (const query of queries) query.removeEventListener("change", onChange); };
+}
+
+function readPanelViewport() {
+  return window.matchMedia(alongsideInspectorQuery).matches ? "wide"
+    : window.matchMedia(dockQuery).matches ? "desktop" : "compact";
+}
+
 interface WorkspaceShellProps {
   user: ShellUser;
   summary: SidebarSummary;
@@ -99,6 +117,10 @@ export function WorkspaceShell({
   const [quickCaptureMounted, setQuickCaptureMounted] = useState(false);
   const [assistantMounted, setAssistantMounted] = useState(false);
   const [railHydrated, setRailHydrated] = useState(false);
+  const [pandaLayout, setPandaLayout] = useState([64, 36]);
+  const panelViewport = useSyncExternalStore(subscribePanelViewport, readPanelViewport, () => "compact" as const);
+  const showPanda = assistantDrawerOpen && (!hasActiveDetail || panelViewport === "wide");
+  const dockPanda = showPanda && panelViewport !== "compact";
 
   useEffect(() => useWorkspaceUIStore.subscribe((state) => {
     if (state.assistantDrawerOpen) setAssistantMounted(true);
@@ -205,7 +227,7 @@ export function WorkspaceShell({
     [setQuickCaptureOpen]
   );
 
-  // Global ⌘K (Quick Capture) & ⌘J (Folio Assistant) shortcuts
+  // Global ⌘K (Quick Capture) & ⌘J (Panda) shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -269,7 +291,10 @@ export function WorkspaceShell({
           Skip to main content
         </a>
 
-        <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground md:flex-row">
+        <div
+          data-workspace-shell=""
+          className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden overscroll-none bg-background text-foreground md:flex-row"
+        >
           {/* Mobile header with Sheet drawer trigger, Quick Capture & Bell */}
           <header className="flex h-[calc(2.75rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-border bg-sidebar px-2.5 pt-[env(safe-area-inset-top)] md:hidden">
             <div className="flex items-center gap-2">
@@ -284,9 +309,8 @@ export function WorkspaceShell({
               >
                 <Menu className="size-4" />
               </Button>
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-tight">
-                <BrandMark />
-                {APP_NAME}
+              <span className="inline-flex items-center">
+                <BrandLogo height={19} priority />
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -299,10 +323,10 @@ export function WorkspaceShell({
                   setAssistantMounted(true);
                   useWorkspaceUIStore.getState().toggleAssistantDrawer();
                 }}
-                aria-label="Toggle Folio Assistant"
+                aria-label="Toggle Panda"
                 className="mira-icon-btn text-foreground"
               >
-                <Sparkles className="size-4" />
+                <PandaIcon size={21} />
               </Button>
               <Button
                 type="button"
@@ -377,41 +401,61 @@ export function WorkspaceShell({
             </Suspense>
           </aside>
 
-          {/* Zone 2: Main Canvas */}
-          <main
-            id="main-content"
-            tabIndex={-1}
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background outline-none max-md:pb-[env(safe-area-inset-bottom)]"
+          <Resizable
+            className="flex h-full max-h-full min-h-0 min-w-0 flex-1 overflow-hidden"
+            layout={dockPanda ? pandaLayout : closedPandaLayout}
+            disabled={!dockPanda}
+            onLayoutChange={(layout, details) => {
+              if (details.source === "agent") details.cancel();
+              else if (dockPanda && (details.reason === "drag" || details.reason === "step-key")) setPandaLayout(layout);
+            }}
           >
-            {!isOnline ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex shrink-0 items-center justify-center gap-2 border-b border-reminder/35 bg-reminder/10 px-4 py-1.5 text-xs text-foreground"
+            <ResizablePanel id="workspace-content-panel" defaultSize={100}
+              minSize={dockPanda && hasActiveDetail ? "600px" : dockPanda ? "360px" : 0}
+              className="flex h-full max-h-full min-h-0 min-w-0 overflow-hidden"
+            >
+              <main
+                id="main-content"
+                tabIndex={-1}
+                className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-background outline-none max-md:pb-[env(safe-area-inset-bottom)]"
               >
-                <WifiOff className="size-3.5 shrink-0 text-reminder" />
-                <span>
-                  You&rsquo;re offline. Cached views remain readable; changes
-                  will save once connection returns.
-                </span>
-              </div>
-            ) : null}
-            {children}
-          </main>
+                {!isOnline ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex shrink-0 items-center justify-center gap-2 border-b border-reminder/35 bg-reminder/10 px-4 py-1.5 text-xs text-foreground"
+                  >
+                    <WifiOff className="size-3.5 shrink-0 text-reminder" />
+                    <span>
+                      You&rsquo;re offline. Cached views remain readable; changes
+                      will save once connection returns.
+                    </span>
+                  </div>
+                ) : null}
+                {children}
+              </main>
 
-          {/* Zone 3: Right Slide-Over Detail Sheet (440px, lazy-loaded on first inspect) */}
-          {hasActiveDetail ? <DetailSheet timezone={liveTimezone} /> : null}
-          {/* Collapsible Mira Paper & Ink AI Assistant Drawer (⌘J) */}
-          {assistantMounted || assistantDrawerOpen ? (
-            <AssistantDrawer
-              key={user.id}
-              open={assistantDrawerOpen}
-              onClose={() => setAssistantDrawerOpen(false)}
-              onMobileCloseAutoFocus={() => mobileAssistantTriggerRef.current?.focus({ preventScroll: true })}
-              userId={user.id}
-              timezone={liveTimezone}
+              {hasActiveDetail ? <DetailSheet timezone={liveTimezone} compact={dockPanda} /> : null}
+            </ResizablePanel>
+            <ResizableHandle aria-label="Resize Panda panel" data-agent-hidden
+              className={cn("h-full w-px shrink-0 bg-border outline-none focus-visible:bg-ring focus-visible:ring-2 focus-visible:ring-ring data-dragging:bg-ring data-hovering:bg-ring", !dockPanda && "hidden")}
             />
-          ) : null}
+            <ResizablePanel id="panda-content-panel" defaultSize={0} minSize={dockPanda ? "320px" : 0}
+              maxSize={dockPanda ? "560px" : 0} className="flex h-full max-h-full min-h-0 min-w-0 flex-col overflow-hidden"
+            >
+              {assistantMounted || assistantDrawerOpen ? (
+                <AssistantDrawer
+                  key={user.id}
+                  open={showPanda}
+                  docked={dockPanda}
+                  onClose={() => setAssistantDrawerOpen(false)}
+                  onMobileCloseAutoFocus={() => mobileAssistantTriggerRef.current?.focus({ preventScroll: true })}
+                  userId={user.id}
+                  timezone={liveTimezone}
+                />
+              ) : null}
+            </ResizablePanel>
+          </Resizable>
           <AgentConfirmHost />
         </div>
         </DetailSheetProvider>

@@ -44,12 +44,17 @@ function StatusIcon({ status }: { status: HabitPickerStatus }) {
 export type HabitStatusPickerProps = HabitStatusPickerOptions &
   Omit<PartProps<"div">, "defaultValue" | "onChange"> & {
     className?: string;
+    includeRemindLater?: boolean;
   };
 
 export function HabitStatusPicker({
   className,
+  includeRemindLater = false,
   ...props
 }: HabitStatusPickerProps) {
+  const items = includeRemindLater
+    ? HABIT_PICKER_ITEMS
+    : HABIT_PICKER_ITEMS.filter((item) => item.value !== "remind_later");
   return (
     <parts.Root
       {...props}
@@ -58,7 +63,7 @@ export function HabitStatusPicker({
         className
       )}
     >
-      {HABIT_PICKER_ITEMS.map((item) => (
+      {items.map((item) => (
         <parts.Option
           key={item.value}
           value={item.value}

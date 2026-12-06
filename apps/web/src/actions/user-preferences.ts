@@ -44,20 +44,9 @@ export async function syncUserTimezoneAction(
   try {
     const { user } = await requireSession();
     if (user.timezone === parsed.data.timezone) {
-      return actionOk({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        emailVerified: user.emailVerified,
-        role: user.role === "admin" ? "admin" : "user",
-        isSuspended: Boolean(user.isSuspended),
-        timezone: user.timezone ?? "UTC",
-        emailRemindersEnabled: user.emailRemindersEnabled ?? true,
-        handle: typeof user.handle === "string" ? user.handle : null,
-        bio: typeof user.bio === "string" ? user.bio : null,
-      });
+      const preferences = await userRepository.getById(user.id);
+      if (preferences) return actionOk(preferences);
     }
-
     const updated = await userPreferencesService.syncTimezone(
       user.id,
       parsed.data.timezone

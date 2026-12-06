@@ -8,7 +8,7 @@ import {
 import { UnauthorizedError } from "@repo/core/dal/errors";
 import { InMemoryRateLimiter } from "@repo/core/providers/redis/rate-limiter";
 import type { AuthenticatedContext } from "@/server/dal/auth-guard";
-import { handleAgentTokenPost } from "../route";
+import { handleAgentTokenPost } from "../handler";
 
 const TEST_SECRET = "web-agent-token-test-secret-32-chars-minimum";
 
