@@ -264,7 +264,7 @@ export function TodayHabitsStrip({
             show everything.
           </p>
         ) : (
-          <div className="flex flex-wrap gap-1.5 border-t border-border px-3 py-2.5">
+          <div className="grid grid-cols-1 gap-2 border-t border-border p-3 sm:grid-cols-2 lg:grid-cols-3">
             {visibleItems.map((item) => {
               const status = item.log?.status ?? null;
               const isDone = status === "done";
@@ -276,7 +276,7 @@ export function TodayHabitsStrip({
                   key={item.habit.id}
                   data-habit-status={status ?? "pending"}
                   className={cn(
-                    "inline-flex min-h-9 flex-wrap items-center gap-1 rounded-md border px-2 text-xs transition-colors md:min-h-7",
+                    "flex min-w-0 flex-col justify-between gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors",
                     isDone
                       ? "border-done/45 bg-done/10 text-foreground"
                       : isMissed
@@ -286,119 +286,128 @@ export function TodayHabitsStrip({
                           : "border-border bg-background text-foreground"
                   )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(item, "done")}
-                    aria-label={
-                      isDone
-                        ? `Unmark ${item.habit.title} done`
-                        : `Mark ${item.habit.title} done`
-                    }
-                    aria-pressed={isDone}
-                    className="inline-flex min-h-9 items-center gap-1.5 py-1 md:min-h-7"
-                  >
-                    <span
-                      className={cn(
-                        "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(item, "done")}
+                      aria-label={
                         isDone
-                          ? "border-done bg-done text-primary-foreground"
-                          : isMissed
+                          ? `Unmark ${item.habit.title} done`
+                          : `Mark ${item.habit.title} done`
+                      }
+                      aria-pressed={isDone}
+                      className="flex min-h-8 min-w-0 flex-1 items-center gap-2 text-left md:min-h-6"
+                    >
+                      <span
+                        className={cn(
+                          "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                          isDone
+                            ? "border-done bg-done text-primary-foreground"
+                            : isMissed
+                              ? "border-overdue/60 bg-overdue/15 text-overdue"
+                              : "border-border bg-card text-transparent"
+                        )}
+                      >
+                        {isMissed ? (
+                          <X className="size-2.5 stroke-[2.5]" />
+                        ) : (
+                          <Check className="size-2.5 stroke-[2.5]" />
+                        )}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate font-medium",
+                          isDone && "line-through opacity-80",
+                          isMissed && "text-overdue",
+                          isSkipped && "line-through opacity-65"
+                        )}
+                      >
+                        {item.habit.title}
+                      </span>
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {item.currentStreak > 0 ? (
+                        <span className="mono-tabular inline-flex items-center gap-0.5 pr-0.5 text-[10px] text-muted-foreground">
+                          <Flame className="size-2.5 text-reminder" />
+                          {item.currentStreak}
+                          {item.streakUnit === "weeks" ? "w" : "d"}
+                        </span>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStatus(item, "missed")}
+                        aria-label={
+                          isMissed
+                            ? `Clear missed for ${item.habit.title}`
+                            : `Mark ${item.habit.title} missed`
+                        }
+                        title={
+                          isMissed ? "Missed (click to clear)" : "Mark missed today"
+                        }
+                        aria-pressed={isMissed}
+                        className={cn(
+                          "flex size-8 items-center justify-center rounded border transition-colors md:size-6",
+                          isMissed
                             ? "border-overdue/60 bg-overdue/15 text-overdue"
-                            : "border-border bg-card text-transparent"
-                      )}
-                    >
-                      {isMissed ? (
-                        <X className="size-2.5 stroke-[2.5]" />
-                      ) : (
-                        <Check className="size-2.5 stroke-[2.5]" />
-                      )}
-                    </span>
-                    <span
-                      className={cn(
-                        "max-w-[180px] truncate",
-                        isDone && "line-through opacity-80",
-                        isMissed && "text-overdue",
-                        isSkipped && "line-through opacity-65"
-                      )}
-                    >
-                      {item.habit.title}
-                    </span>
-                  </button>
+                            : "border-transparent text-muted-foreground hover:border-overdue/40 hover:bg-overdue/10 hover:text-overdue"
+                        )}
+                      >
+                        <X className="size-3" />
+                      </button>
 
-                  {item.currentStreak > 0 ? (
-                    <span className="mono-tabular inline-flex items-center gap-0.5 text-[10px] text-muted-foreground">
-                      <Flame className="size-2.5 text-reminder" />
-                      {item.currentStreak}
-                      {item.streakUnit === "weeks" ? "w" : "d"}
-                    </span>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(item, "missed")}
-                    aria-label={
-                      isMissed
-                        ? `Clear missed for ${item.habit.title}`
-                        : `Mark ${item.habit.title} missed`
-                    }
-                    title={
-                      isMissed ? "Missed (click to clear)" : "Mark missed today"
-                    }
-                    aria-pressed={isMissed}
-                    className={cn(
-                      "ml-0.5 flex size-9 items-center justify-center rounded border transition-colors md:size-5",
-                      isMissed
-                        ? "border-overdue/60 bg-overdue/15 text-overdue"
-                        : "border-transparent text-muted-foreground hover:border-overdue/40 hover:bg-overdue/10 hover:text-overdue"
-                    )}
-                  >
-                    <X className="size-2.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStatus(item, "skipped")}
-                    aria-label={
-                      isSkipped
-                        ? `Clear skip for ${item.habit.title}`
-                        : `Skip ${item.habit.title} today`
-                    }
-                    title={
-                      isSkipped ? "Skipped (click to clear)" : "Skip today"
-                    }
-                    aria-pressed={isSkipped}
-                    className={cn(
-                      "flex size-9 items-center justify-center rounded border transition-colors md:size-5",
-                      isSkipped
-                        ? "border-foreground/40 bg-accent text-foreground"
-                        : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
-                    )}
-                  >
-                    <Minus className="size-2.5" />
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleStatus(item, "skipped")}
+                        aria-label={
+                          isSkipped
+                            ? `Clear skip for ${item.habit.title}`
+                            : `Skip ${item.habit.title} today`
+                        }
+                        title={
+                          isSkipped ? "Skipped (click to clear)" : "Skip today"
+                        }
+                        aria-pressed={isSkipped}
+                        className={cn(
+                          "flex size-8 items-center justify-center rounded border transition-colors md:size-6",
+                          isSkipped
+                            ? "border-foreground/40 bg-accent text-foreground"
+                            : "border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
+                        )}
+                      >
+                        <Minus className="size-3" />
+                      </button>
+                    </div>
+                  </div>
 
                   {missReasonEnabled && isMissed ? (
-                    <select
-                      name={`today-miss-reason-${item.habit.id}`}
-                      aria-label={`Reason for missing ${item.habit.title}`}
-                      value={item.log?.missReason ?? ""}
-                      onChange={(event) =>
-                        handleMissReasonChange(
-                          item,
-                          (event.target.value || null) as HabitMissReason | null
-                        )
-                      }
-                      className="ml-0.5 min-h-9 rounded border border-overdue/35 bg-background px-1.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:min-h-6"
-                    >
-                      <option value="">Why?</option>
-                      {Object.entries(MISS_REASON_LABELS).map(
-                        ([value, label]) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        )
-                      )}
-                    </select>
+                    <div className="flex items-center gap-2 border-t border-overdue/20 pt-1.5">
+                      <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+                        Reason
+                      </span>
+                      <select
+                        name={`today-miss-reason-${item.habit.id}`}
+                        aria-label={`Reason for missing ${item.habit.title}`}
+                        value={item.log?.missReason ?? ""}
+                        onChange={(event) =>
+                          handleMissReasonChange(
+                            item,
+                            (event.target.value || null) as HabitMissReason | null
+                          )
+                        }
+                        className="h-8 min-w-0 flex-1 rounded border border-overdue/35 bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:h-6 md:text-[10px]"
+                      >
+                        <option value="">Why missed?</option>
+                        {Object.entries(MISS_REASON_LABELS).map(
+                          ([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
                   ) : null}
                 </div>
               );

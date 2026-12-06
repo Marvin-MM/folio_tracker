@@ -479,26 +479,53 @@ const HabitMatrixRow = memo(function HabitMatrixRow({
       {/* Sticky Left Habit Info Column */}
       <th
         scope="row"
-        className="sticky left-0 z-10 border-r border-b border-border bg-card px-3 py-1.5 font-normal group-hover:bg-accent/25"
+        className="sticky left-0 z-10 w-[118px] min-w-[118px] max-w-[118px] border-r border-b border-border bg-card px-2 py-1.5 font-normal group-hover:bg-accent/25 md:w-auto md:min-w-[204px] md:max-w-[230px] md:px-3"
       >
         {readOnly ? (
-          <div className="flex min-h-9 w-full flex-col justify-center text-left md:min-h-7">
-            <span className="flex items-center gap-1.5">
-              <span className="max-w-[140px] truncate text-xs font-medium text-foreground sm:max-w-[175px]">
+          <div className="flex min-h-9 w-full min-w-0 flex-col justify-center text-left md:min-h-7">
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
                 {habit.title}
               </span>
               {habit.isArchived ? (
-                <span className="shrink-0 rounded border border-border bg-muted px-1 py-0.5 text-[9px] font-medium text-muted-foreground">
+                <span className="hidden shrink-0 rounded border border-border bg-muted px-1 py-0.5 text-[9px] font-medium text-muted-foreground md:inline">
                   Archived
                 </span>
               ) : null}
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <span className="mono-tabular">{cadenceTag}</span>
+            <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
+              <span className="mono-tabular inline-flex items-center gap-0.5 md:hidden">
+                <Flame
+                  className={cn(
+                    "size-2.5",
+                    (summary?.currentStreak ?? 0) > 0
+                      ? "text-reminder"
+                      : "text-muted-foreground/40"
+                  )}
+                />
+                {summary?.currentStreak ?? 0}
+                {summary?.streakUnit === "weeks" ? "w" : "d"}
+              </span>
+              <span className="md:hidden">·</span>
+              <span
+                className={cn(
+                  "mono-tabular font-semibold md:hidden",
+                  summary && summary.completionRate !== null
+                    ? summary.completionRate >= 0.75
+                      ? "text-done"
+                      : summary.completionRate < 0.45
+                        ? "text-overdue"
+                        : "text-foreground"
+                    : "text-muted-foreground"
+                )}
+              >
+                {pctText}
+              </span>
+              <span className="mono-tabular hidden md:inline">{cadenceTag}</span>
               {habit.category ? (
                 <>
-                  <span>·</span>
-                  <span className="max-w-[80px] truncate">
+                  <span className="hidden md:inline">·</span>
+                  <span className="hidden max-w-[80px] truncate md:inline">
                     {habit.category}
                   </span>
                 </>
@@ -509,30 +536,57 @@ const HabitMatrixRow = memo(function HabitMatrixRow({
           <button
             type="button"
             onClick={() => onInspectHabit?.(habit)}
-            className="flex min-h-9 w-full flex-col justify-center rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7"
+            className="flex min-h-9 w-full min-w-0 flex-col justify-center rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7"
           >
-            <span className="flex items-center gap-1.5">
-              <span className="max-w-[130px] truncate text-xs font-medium text-foreground sm:max-w-[165px]">
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
                 {habit.title}
               </span>
               {habit.isArchived ? (
-                <span className="shrink-0 rounded border border-border bg-muted px-1 py-0.5 text-[9px] font-medium text-muted-foreground">
+                <span className="hidden shrink-0 rounded border border-border bg-muted px-1 py-0.5 text-[9px] font-medium text-muted-foreground md:inline">
                   Archived
                 </span>
               ) : null}
               {hasLinkedTask || habit.autoSyncDailyTask ? (
                 <Link2
                   aria-label="Linked with tasks"
-                  className="size-3 shrink-0 text-done"
+                  className="hidden size-3 shrink-0 text-done md:inline"
                 />
               ) : null}
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <span className="mono-tabular">{cadenceTag}</span>
+            <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
+              <span className="mono-tabular inline-flex items-center gap-0.5 md:hidden">
+                <Flame
+                  className={cn(
+                    "size-2.5",
+                    (summary?.currentStreak ?? 0) > 0
+                      ? "text-reminder"
+                      : "text-muted-foreground/40"
+                  )}
+                />
+                {summary?.currentStreak ?? 0}
+                {summary?.streakUnit === "weeks" ? "w" : "d"}
+              </span>
+              <span className="md:hidden">·</span>
+              <span
+                className={cn(
+                  "mono-tabular font-semibold md:hidden",
+                  summary && summary.completionRate !== null
+                    ? summary.completionRate >= 0.75
+                      ? "text-done"
+                      : summary.completionRate < 0.45
+                        ? "text-overdue"
+                        : "text-foreground"
+                    : "text-muted-foreground"
+                )}
+              >
+                {pctText}
+              </span>
+              <span className="mono-tabular hidden md:inline">{cadenceTag}</span>
               {habit.category ? (
                 <>
-                  <span>·</span>
-                  <span className="max-w-[80px] truncate">
+                  <span className="hidden md:inline">·</span>
+                  <span className="hidden max-w-[80px] truncate md:inline">
                     {habit.category}
                   </span>
                 </>
@@ -578,8 +632,8 @@ const HabitMatrixRow = memo(function HabitMatrixRow({
         );
       })}
 
-      {/* Sticky Right Streak & Monthly % Summary */}
-      <td className="sticky right-0 z-10 border-b border-l border-border bg-card px-2.5 py-1.5 text-right align-middle group-hover:bg-accent/25">
+      {/* Sticky Right Streak & Monthly % Summary (desktop md+; folded into left subtitle on mobile) */}
+      <td className="sticky right-0 z-10 hidden border-b border-l border-border bg-card px-2.5 py-1.5 text-right align-middle group-hover:bg-accent/25 md:table-cell">
         <div className="flex items-center justify-end gap-2">
           <span
             title={`Current streak (best: ${summary?.bestStreak ?? 0}${
@@ -806,7 +860,7 @@ export function HabitsMatrix({
         ) : null}
       </Popover>
 
-      <div className="overflow-x-auto rounded-md border border-border bg-card">
+      <div className="folio-scroll overflow-x-auto rounded-md border border-border bg-card">
         <table className="w-full border-separate border-spacing-0 text-left">
           <thead>
             {/* Row 1: Real Calendar Week Groups (W1..W5/W6) */}
@@ -814,9 +868,9 @@ export function HabitsMatrix({
               <th
                 rowSpan={2}
                 scope="col"
-                className="sticky left-0 z-20 min-w-[158px] max-w-[210px] border-r border-b border-border bg-card px-3 py-2 align-bottom sm:min-w-[204px]"
+                className="sticky left-0 z-20 w-[118px] min-w-[118px] max-w-[118px] border-r border-b border-border bg-card px-2 py-2 align-bottom md:w-auto md:min-w-[204px] md:max-w-[230px] md:px-3"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                     Habit
                   </span>
@@ -850,7 +904,7 @@ export function HabitsMatrix({
               <th
                 rowSpan={2}
                 scope="col"
-                className="sticky right-0 z-20 min-w-[92px] border-b border-l border-border bg-card px-2.5 py-2 text-right align-bottom"
+                className="sticky right-0 z-20 hidden min-w-[92px] border-b border-l border-border bg-card px-2.5 py-2 text-right align-bottom md:table-cell"
               >
                 <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Streak / %

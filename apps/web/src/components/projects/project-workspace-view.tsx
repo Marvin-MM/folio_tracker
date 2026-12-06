@@ -898,7 +898,7 @@ export function ProjectWorkspaceView({
                       setTaskInput(e.target.value);
                       setIgnoreTaskDate(false);
                     }}
-                    className="h-7 min-w-[200px] flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                    className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0 sm:min-w-[200px]"
                   />
                   <Select value={taskAssignee} onValueChange={setTaskAssignee}>
                     <SelectTrigger

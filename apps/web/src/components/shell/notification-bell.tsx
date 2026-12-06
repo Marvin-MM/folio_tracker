@@ -1,9 +1,9 @@
 "use client";
 
-import { useOptimistic, useState, useTransition } from "react";
+import { useOptimistic, useState, useSyncExternalStore, useTransition } from "react";
 import Link from "next/link";
 import { formatInTimeZone } from "date-fns-tz";
-import { Bell, CheckCheck, Clock, ExternalLink } from "lucide-react";
+import { Bell, CheckCheck, Clock, ExternalLink, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   markAllNotificationsReadAction,
@@ -17,11 +17,26 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
 import type { SnoozePreset } from "@/lib/reminder-presets";
 import { sanitizeCallbackUrl } from "@/lib/redirect";
 import { cn } from "@/lib/utils";
 import type { NotificationRecord } from "@repo/db/schema";
+
+const MOBILE_NOTIF_QUERY = "(max-width: 767px)";
+const subscribeMobileNotif = (listener: () => void) => {
+  const media = window.matchMedia(MOBILE_NOTIF_QUERY);
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+};
+const readMobileNotif = () => window.matchMedia(MOBILE_NOTIF_QUERY).matches;
+const readServerMobileNotif = () => false;
 
 interface NotificationBellProps {
   initialNotifications: NotificationRecord[];
@@ -89,6 +104,11 @@ export function NotificationBell({
   timezone,
 }: NotificationBellProps) {
   const [open, setOpen] = useState(false);
+  const mobile = useSyncExternalStore(
+    subscribeMobileNotif,
+    readMobileNotif,
+    readServerMobileNotif
+  );
   const invalidate = useInvalidateWorkspace();
   const [isPending, startTransition] = useTransition();
 
@@ -158,219 +178,293 @@ export function NotificationBell({
     });
   };
 
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (nextOpen) void invalidate(["notifications"]);
-      }}
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (nextOpen) void invalidate(["notifications"]);
+  };
+
+  const triggerButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      onClick={mobile ? () => handleOpenChange(!open) : undefined}
+      aria-label={
+        unreadCount > 0
+          ? `Notifications (${unreadCount} unread)`
+          : "Notifications"
+      }
+      className="mira-icon-btn relative text-muted-foreground hover:text-foreground"
     >
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={
-            unreadCount > 0
-              ? `Notifications (${unreadCount} unread)`
-              : "Notifications"
-          }
-          className="mira-icon-btn relative text-muted-foreground hover:text-foreground"
-        >
-          <Bell className="size-3.5" />
+      <Bell className="size-3.5" />
+      {unreadCount > 0 ? (
+        <span className="mono-tabular absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-reminder px-1 text-[9px] font-semibold text-primary-foreground">
+          {unreadCount > 9 ? "9+" : unreadCount}
+        </span>
+      ) : null}
+    </Button>
+  );
+
+  const panelContent = (
+    <div className={cn("flex min-h-0 flex-col", mobile && "h-full")}>
+      <div
+        className={cn(
+          "flex shrink-0 items-center justify-between gap-2 px-3 py-2.5",
+          mobile && "bg-card px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3"
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("font-semibold text-foreground", mobile ? "text-sm" : "text-xs")}>
+            Notifications
+          </span>
           {unreadCount > 0 ? (
-            <span className="mono-tabular absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-reminder px-1 text-[9px] font-semibold text-primary-foreground">
-              {unreadCount > 9 ? "9+" : unreadCount}
+            <span className="mono-tabular shrink-0 rounded bg-reminder/15 px-1.5 py-0.5 text-[10px] font-medium text-reminder">
+              {unreadCount} unread
             </span>
           ) : null}
-        </Button>
-      </PopoverTrigger>
-
-      <PopoverContent
-        align="end"
-        aria-label="Notifications"
-        className="w-[340px] border-border bg-popover p-0"
-      >
-        <div className="flex items-center justify-between px-3 py-2.5">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-foreground">
-              Notifications
-            </span>
-            {unreadCount > 0 ? (
-              <span className="mono-tabular rounded bg-reminder/15 px-1.5 py-0.5 text-[10px] font-medium text-reminder">
-                {unreadCount} unread
-              </span>
-            ) : null}
-          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             disabled={unreadCount === 0 || isPending}
             onClick={handleMarkAllRead}
-            className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            className={cn(
+              "gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground",
+              mobile ? "h-8" : "h-6"
+            )}
           >
             <CheckCheck className="size-3" />
             Mark all read
           </Button>
-        </div>
-
-        <Separator />
-
-        <div className="max-h-80 overflow-y-auto">
-          {optimisticItems.length === 0 ? (
-            <div className="px-4 py-7 text-center text-xs text-muted-foreground">
-              No notifications yet. Triggered reminders will appear here.
-            </div>
-          ) : (
-            <ol
-              aria-label="Recent notifications timeline"
-              className="relative p-2"
+          {mobile ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Close notifications"
+              onClick={() => setOpen(false)}
+              className="mira-icon-btn text-muted-foreground hover:text-foreground"
             >
-              {optimisticItems.map((item, idx) => {
-                const isLast = idx === optimisticItems.length - 1;
-                const { reminderId } = parseEntityAndReminderId(item.entityId);
-                const deepLink = getDeepLink(item);
+              <X className="size-4" />
+            </Button>
+          ) : null}
+        </div>
+      </div>
 
-                return (
-                  <li
-                    key={item.id}
-                    className={cn(
-                      "relative flex items-start gap-2.5 pl-1",
-                      !isLast && "pb-2"
-                    )}
-                  >
-                    {!isLast ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-4 bottom-0 left-[9px] w-px bg-border"
-                      />
-                    ) : null}
+      <Separator />
+
+      <div
+        className={cn(
+          "folio-scroll overflow-y-auto overscroll-contain",
+          mobile ? "min-h-0 flex-1 px-3 py-3" : "max-h-80"
+        )}
+      >
+        {optimisticItems.length === 0 ? (
+          <div className="px-4 py-10 text-center text-xs text-muted-foreground">
+            No notifications yet. Triggered reminders will appear here.
+          </div>
+        ) : (
+          <ol
+            aria-label="Recent notifications timeline"
+            className={cn("relative", mobile ? "space-y-1" : "p-2")}
+          >
+            {optimisticItems.map((item, idx) => {
+              const isLast = idx === optimisticItems.length - 1;
+              const { reminderId } = parseEntityAndReminderId(item.entityId);
+              const deepLink = getDeepLink(item);
+
+              return (
+                <li
+                  key={item.id}
+                  className={cn(
+                    "relative flex items-start gap-2.5 pl-1",
+                    !isLast && "pb-2"
+                  )}
+                >
+                  {!isLast ? (
                     <span
                       aria-hidden="true"
-                      className={cn(
-                        "relative z-10 mt-2 size-2.5 shrink-0 rounded-full border",
-                        !item.isRead
-                          ? "border-reminder bg-reminder"
-                          : "border-border bg-card"
-                      )}
+                      className="absolute top-4 bottom-0 left-[9px] w-px bg-border"
                     />
-                    <div
-                      className={cn(
-                        "min-w-0 flex-1 space-y-1.5 rounded-md border px-2.5 py-2 text-xs transition-colors",
-                        !item.isRead
-                          ? "border-reminder/30 bg-accent/50"
-                          : "border-border/70 bg-background/50"
-                      )}
-                    >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate font-medium text-foreground">
-                        {item.title}
-                      </p>
-                      <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                        {item.body}
-                      </p>
-                    </div>
-                    <span className="mono-tabular shrink-0 text-[10px] text-muted-foreground">
-                      {formatCreatedAt(item.createdAt, timezone)}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                    <div className="flex items-center gap-1">
-                      {reminderId ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={isPending}
-                            onClick={() =>
-                              handleSnooze(item.id, reminderId, "15m")
-                            }
-                            className="mono-tabular h-5 px-1.5 text-[10px]"
-                          >
-                            <Clock className="mr-0.5 size-2.5 text-reminder" />
-                            +15m
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={isPending}
-                            onClick={() =>
-                              handleSnooze(item.id, reminderId, "1h")
-                            }
-                            className="mono-tabular h-5 px-1.5 text-[10px]"
-                          >
-                            +1h
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={isPending}
-                            onClick={() =>
-                              handleSnooze(item.id, reminderId, "tomorrow_9am")
-                            }
-                            className="h-5 px-1.5 text-[10px]"
-                          >
-                            Tom 9 AM
-                          </Button>
-                        </>
-                      ) : null}
+                  ) : null}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "relative z-10 mt-2 size-2.5 shrink-0 rounded-full border",
+                      !item.isRead
+                        ? "border-reminder bg-reminder"
+                        : "border-border bg-card"
+                    )}
+                  />
+                  <div
+                    className={cn(
+                      "min-w-0 flex-1 space-y-1.5 rounded-md border px-2.5 py-2 text-xs transition-colors",
+                      !item.isRead
+                        ? "border-reminder/30 bg-accent/50"
+                        : "border-border/70 bg-background/50"
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-foreground">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                          {item.body}
+                        </p>
+                      </div>
+                      <span className="mono-tabular shrink-0 text-[10px] text-muted-foreground">
+                        {formatCreatedAt(item.createdAt, timezone)}
+                      </span>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {!item.isRead ? (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkOneRead(item.id)}
-                          className="text-[10px] text-muted-foreground hover:text-foreground"
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {reminderId ? (
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={isPending}
+                              onClick={() =>
+                                handleSnooze(item.id, reminderId, "15m")
+                              }
+                              className={cn(
+                                "mono-tabular px-1.5 text-[10px]",
+                                mobile ? "h-7" : "h-5"
+                              )}
+                            >
+                              <Clock className="mr-0.5 size-2.5 text-reminder" />
+                              +15m
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={isPending}
+                              onClick={() =>
+                                handleSnooze(item.id, reminderId, "1h")
+                              }
+                              className={cn(
+                                "mono-tabular px-1.5 text-[10px]",
+                                mobile ? "h-7" : "h-5"
+                              )}
+                            >
+                              +1h
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={isPending}
+                              onClick={() =>
+                                handleSnooze(item.id, reminderId, "tomorrow_9am")
+                              }
+                              className={cn("px-1.5 text-[10px]", mobile ? "h-7" : "h-5")}
+                            >
+                              Tom 9 AM
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {!item.isRead ? (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkOneRead(item.id)}
+                            className={cn(
+                              "text-[10px] text-muted-foreground hover:text-foreground",
+                              mobile && "py-1 text-[11px]"
+                            )}
+                          >
+                            Mark read
+                          </button>
+                        ) : null}
+                        <Link
+                          href={deepLink}
+                          onClick={() => {
+                            if (!item.isRead) handleMarkOneRead(item.id);
+                            setOpen(false);
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-0.5 font-medium text-foreground underline-offset-2 hover:underline",
+                            mobile ? "py-1 text-[11px]" : "text-[10px]"
+                          )}
                         >
-                          Mark read
-                        </button>
-                      ) : null}
-                      <Link
-                        href={deepLink}
-                        onClick={() => {
-                          if (!item.isRead) handleMarkOneRead(item.id);
-                          setOpen(false);
-                        }}
-                        className="inline-flex items-center gap-0.5 text-[10px] font-medium text-foreground underline-offset-2 hover:underline"
-                      >
-                        Open
-                        <ExternalLink className="size-2.5" />
-                      </Link>
+                          Open
+                          <ExternalLink className="size-2.5" />
+                        </Link>
+                      </div>
                     </div>
                   </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
 
-        <Separator />
-        <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-muted-foreground">
-          <Link
-            href="/app/reminders"
-            onClick={() => setOpen(false)}
-            className="hover:text-foreground"
+      <Separator />
+      <div
+        className={cn(
+          "flex shrink-0 items-center justify-between px-3 py-1.5 text-[11px] text-muted-foreground",
+          mobile && "bg-card px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-xs"
+        )}
+      >
+        <Link
+          href="/app/reminders"
+          onClick={() => setOpen(false)}
+          className="hover:text-foreground"
+        >
+          All reminders
+        </Link>
+        <Link
+          href="/app/settings/notifications"
+          onClick={() => setOpen(false)}
+          className="hover:text-foreground"
+        >
+          Push settings
+        </Link>
+      </div>
+    </div>
+  );
+
+  if (mobile) {
+    return (
+      <>
+        {triggerButton}
+        <Sheet open={open} onOpenChange={handleOpenChange}>
+          <SheetContent
+            side="right"
+            showCloseButton={false}
+            data-testid="mobile-notifications-sheet"
+            className="h-dvh w-screen max-w-none border-0 bg-background p-0"
           >
-            All reminders
-          </Link>
-          <Link
-            href="/app/settings/notifications"
-            onClick={() => setOpen(false)}
-            className="hover:text-foreground"
-          >
-            Push settings
-          </Link>
-        </div>
+            <SheetTitle className="sr-only">Notifications</SheetTitle>
+            <SheetDescription className="sr-only">
+              Recent reminders and workspace activity notifications.
+            </SheetDescription>
+            {panelContent}
+          </SheetContent>
+        </Sheet>
+      </>
+    );
+  }
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
+
+      <PopoverContent
+        align="end"
+        aria-label="Notifications"
+        className="w-[340px] max-w-[calc(100vw-1rem)] border-border bg-popover p-0"
+      >
+        {panelContent}
       </PopoverContent>
     </Popover>
   );
