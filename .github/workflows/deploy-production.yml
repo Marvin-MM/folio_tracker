@@ -1,30 +1,21 @@
-name: Deploy Folio production
+# ARCHIVED / DISABLED WORKFLOW
+# Replaced by `.github/workflows/agent-api-ci.yml` (Docker Hub `barrest0/agent-api` + single-file k3s deploy).
+# Kept intact for historical reference; all triggers and jobs are intentionally disabled.
+name: "[Disabled] Deploy Folio production (legacy)"
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/**"
-      - "packages/**"
-      - "infra/k3s/**"
-      - ".github/workflows/deploy-production.yml"
-      - ".dockerignore"
-      - "bun.lock"
-      - "package.json"
-      - "tsconfig.base.json"
-      - "turbo.json"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: folio-production
+  group: folio-production-legacy
   cancel-in-progress: false
 
 jobs:
   checks:
-    if: github.ref == 'refs/heads/main'
+    if: false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
@@ -39,6 +30,7 @@ jobs:
       - run: bun run test --concurrency=1 -- --maxWorkers=4
 
   image:
+    if: false
     needs: checks
     runs-on: ubuntu-24.04
     outputs:
@@ -75,6 +67,7 @@ jobs:
           printf 'reference=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
 
   deploy:
+    if: false
     needs: image
     environment: production
     runs-on: ubuntu-24.04

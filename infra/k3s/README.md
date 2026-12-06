@@ -2,6 +2,34 @@
 
 `apps/web` stays on Vercel at `https://folio.renult.xyz`. Only `apps/agent-api` runs on k3s at `https://agent-api.renult.xyz`. Both use the same production Turso database and shared Upstash Redis. Keep Inngest functions registered at the Vercel web app’s `/api/inngest` route. The agent sends reminder events and Vercel runs the workers.
 
+## Quick Start: Single-File k3s Deploy & CI/CD (`barrest0/agent-api`)
+
+The active deployment pipeline uses:
+- **Single-file k3s manifest**: [`infra/k3s/k8s-agent-deploy.yaml`](./k8s-agent-deploy.yaml) (`Namespace`, `ConfigMap`, `Secret`, `Deployment` for `docker.io/barrest0/agent-api`, `PDB`, `HPA`, `Service`, and `nginx` `Ingress` with TLS + unbuffered SSE streaming).
+- **CI/CD workflow**: [`.github/workflows/agent-api-ci.yml`](../../.github/workflows/agent-api-ci.yml) (Static Analysis → Tests → Security Scan → Docker + Smoke Test + Trivy → Push to `docker.io/barrest0/agent-api` → **Turso DB migration in CI (`bun run db:migrate`)** → SSH k3s rolling image update).
+- Legacy `.github/workflows/deploy-production.yml` and older helper manifests remain in place for reference, with the legacy workflow disabled.
+
+### Initial Cluster Bootstrap
+```bash
+# 1. Copy the manifest, populate real secrets (never commit secret values), and apply once:
+kubectl apply -f infra/k3s/k8s-agent-deploy.yaml
+
+# Or create/update the secret cleanly from an untracked env file:
+kubectl -n folio-agent create secret generic folio-agent-secrets \
+  --from-env-file=infra/k3s/.env.agent \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+### Required GitHub Actions Secrets & Variables (`.github/workflows/agent-api-ci.yml`)
+| Secret / Variable | Purpose |
+| --- | --- |
+| `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | Push `docker.io/barrest0/agent-api` (`sha-<sha>`, `latest`, semver tags) |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Run `bun run db:migrate` directly in CI before rolling pods |
+| `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_SSH_PORT` (optional, default `22`) | SSH into k3s VPS to run `kubectl -n folio-agent set image` & `rollout status` |
+| `AGENT_API_HEALTH_URL` (optional repo variable) | e.g. `https://agent-api.renult.xyz/readyz` post-rollout readiness check |
+
+---
+
 ## 1. Vercel project settings
 
 In the existing Vercel project, configure the following.

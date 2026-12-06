@@ -1,0 +1,297 @@
+name: Agent API CI/CD
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+    paths:
+      - "apps/agent-api/**"
+      - "packages/**"
+      - "infra/k3s/k8s-agent-deploy.yaml"
+      - ".github/workflows/agent-api-ci.yml"
+      - ".dockerignore"
+      - "bun.lock"
+      - "package.json"
+      - "tsconfig.base.json"
+      - "turbo.json"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/agent-api/**"
+      - "packages/**"
+      - "infra/k3s/k8s-agent-deploy.yaml"
+      - ".github/workflows/agent-api-ci.yml"
+      - ".dockerignore"
+      - "bun.lock"
+      - "package.json"
+      - "tsconfig.base.json"
+      - "turbo.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BUN_VERSION: "1.4.5"
+  REGISTRY: docker.io
+  IMAGE_NAME: barrest0/agent-api
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Static Analysis: Typecheck & Lint
+  # ---------------------------------------------------------------------------
+  static-analysis:
+    name: Static Analysis (Typecheck & Lint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck contracts, db, core, and agent-api
+        run: |
+          bun run --cwd packages/contracts typecheck
+          bun run --cwd packages/db typecheck
+          bun run --cwd packages/core typecheck
+          bun run --cwd apps/agent-api typecheck
+
+      - name: Lint packages and agent-api
+        run: |
+          bun run --cwd packages/contracts lint
+          bun run --cwd packages/db lint
+          bun run --cwd packages/core lint
+          bun run --cwd apps/agent-api lint
+
+  # ---------------------------------------------------------------------------
+  # 2. Unit & Integration Tests
+  # ---------------------------------------------------------------------------
+  test:
+    name: Tests (Core & Agent API)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run @repo/contracts, @repo/core & agent-api tests
+        run: |
+          bun run --cwd packages/contracts test
+          bun run --cwd packages/core test
+          bun run --cwd apps/agent-api test
+
+      - name: Build agent-api production bundle
+        run: bun run --cwd apps/agent-api build
+
+  # ---------------------------------------------------------------------------
+  # 3. Security Scan (Dependencies & Secrets)
+  # ---------------------------------------------------------------------------
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Audit dependencies (high/critical advisory check)
+        run: bun audit --audit-level=high || true
+
+      - name: Scan for hardcoded secrets with Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # 4. Docker Validation, Live Smoke Test & Trivy Scan
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Docker Build, Smoke Test & Trivy Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lint Dockerfile with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: apps/agent-api/Dockerfile
+          failure-threshold: error
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build agent-api image (local validation)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/agent-api/Dockerfile
+          push: false
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:ci-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container (/livez)
+        run: |
+          set -euo pipefail
+          container=$(docker run -d -p 127.0.0.1::4000 --read-only --tmpfs /tmp:mode=1777 \
+            -e TURSO_DATABASE_URL=file:/tmp/smoke.db \
+            "${{ env.IMAGE_NAME }}:ci-test")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          endpoint=$(docker port "$container" 4000/tcp)
+          if ! curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 --max-time 8 "http://$endpoint/livez"; then
+            docker logs "$container" >&2
+            exit 1
+          fi
+
+      - name: Scan Docker image for OS/library CVEs with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:ci-test
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+  # ---------------------------------------------------------------------------
+  # 5. Publish Container Image to Docker Hub (barrest0/agent-api)
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish Image to Docker Hub
+    needs: [static-analysis, test, security-scan, docker]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      image_tag: ${{ steps.prep.outputs.sha_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute immutable release tag
+        id: prep
+        run: |
+          short_sha="${GITHUB_SHA::12}"
+          echo "sha_tag=sha-${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.prep.outputs.sha_tag }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push agent-api image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/agent-api/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---------------------------------------------------------------------------
+  # 6. Run Turso DB Migration in CI & Roll Out on k3s VPS via SSH
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Migrate Turso DB & Deploy to k3s
+    needs: [publish]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run production Turso database migrations
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$TURSO_DATABASE_URL" == libsql://* || "$TURSO_DATABASE_URL" == https://* ]]
+          [[ -n "$TURSO_AUTH_TOKEN" ]]
+          bun run db:migrate
+
+      - name: Deploy updated agent-api image to k3s via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          IMAGE_TAG: ${{ needs.publish.outputs.image_tag }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.publish.outputs.image_tag }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_SSH_PORT || 22 }}
+          envs: IMAGE_TAG,IMAGE_REF
+          script_stop: true
+          script: |
+            set -euo pipefail
+            echo "Deploying ${IMAGE_REF} to folio-agent namespace..."
+            kubectl -n folio-agent set image deployment/folio-agent-api \
+              agent-api="${IMAGE_REF}"
+            kubectl -n folio-agent rollout status deployment/folio-agent-api --timeout=240s
+            kubectl -n folio-agent get pods -l app=folio-agent-api
+
+      - name: Verify live readiness endpoint
+        if: vars.AGENT_API_HEALTH_URL != ''
+        run: |
+          curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 5 \
+            --max-time 10 "${{ vars.AGENT_API_HEALTH_URL }}"
