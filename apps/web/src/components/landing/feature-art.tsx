@@ -11,6 +11,7 @@ import {
   NotebookPen,
   Play,
   Repeat2,
+  Sparkles,
   UsersRound,
   Workflow,
   type LucideIcon,
@@ -137,7 +138,30 @@ function ReminderArt() {
   );
 }
 
+function AgentBundleArt() {
+  return (
+    <div className={s.taskArt}>
+      <span>
+        <Check /> New project · Q4 Launch
+      </span>
+      <span>
+        <Check /> Task + kickoff note + 9 AM reminder
+      </span>
+      <span>
+        <Check /> Auto-applied · 1-click Undo
+      </span>
+    </div>
+  );
+}
+
 const features = [
+  {
+    title: "Agentic workflows",
+    description:
+      "Ask Panda to bundle projects, tasks, notes, habits, and edits in one prompt — in Auto or Review Mode.",
+    art: AgentBundleArt,
+    wide: true,
+  },
   {
     title: "Quick capture",
     description: "Turn a thought into a task while it’s still fresh.",
@@ -217,6 +241,18 @@ const workflows: {
   rows: string[];
   badge: string;
 }[] = [
+  {
+    title: "Ask Panda in plain language",
+    text: "Create a project with nested tasks, notes, reminders, and unrelated personal to-dos in one prompt — or refine anything you just made without duplicates.",
+    icon: Sparkles,
+    detail: "Panda · Auto Mode",
+    rows: [
+      "Create Q4 Launch + checklist + kickoff note",
+      "Updated title & moved reminder to 09:00",
+      "4 workspace changes applied atomically",
+    ],
+    badge: "Auto-applied · Undo ready",
+  },
   {
     title: "Catch the thought",
     text: "Write a task in everyday language. Add a time or a reminder before it slips away.",

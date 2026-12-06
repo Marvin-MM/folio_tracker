@@ -3324,3 +3324,277 @@
     gap: 6px;
   }
 }
+
+
+/* ── Agentic Hero Enhancements & Additional 3D Stages ──────────────────────── */
+.heroAgentBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 18px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line));
+  background: color-mix(in srgb, var(--surface) 88%, var(--warm-tint));
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+.heroAgentBadge svg {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.heroActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 22px;
+}
+.heroActionsRow .primary,
+.heroActionsRow .googleAction {
+  margin-top: 0;
+}
+
+.heroSecondaryCta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 550;
+  text-decoration: none;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+.heroSecondaryCta svg {
+  color: var(--accent-primary);
+}
+.heroSecondaryCta:hover {
+  border-color: var(--accent-primary);
+  background: var(--surface);
+  transform: translateY(-1px);
+}
+
+.heroPrismStage {
+  width: min(360px, 100%);
+  height: 176px;
+  margin: 18px auto -6px;
+  pointer-events: auto;
+}
+.heroPrismCanvas {
+  width: 100%;
+  height: 100%;
+}
+
+.orbit3DCanvas {
+  position: relative;
+  z-index: 1;
+  width: min(76%, 340px);
+  aspect-ratio: 1;
+}
+
+/* ── Hero Interactive Panda Tab inside WorkspacePreview ────────────────────── */
+.heroPandaTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+.heroPandaTitle svg {
+  color: var(--accent-primary);
+}
+.heroPandaModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.heroPandaModeSwitch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.heroPandaModeSwitch button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.heroPandaPrompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 8px;
+}
+.heroPandaPrompts button {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+.heroPandaPrompts button[aria-pressed="true"] {
+  border-color: var(--accent-primary);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--surface));
+}
+.heroPandaPromptText {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+}
+.heroPandaResultList {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.heroPandaResultList li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 92%, var(--bg));
+  font-size: 12px;
+  text-align: left;
+}
+.heroPandaResultList strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 560;
+  color: var(--ink);
+}
+.heroPandaResultList small {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.heroPandaKind {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-done) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent-done) 12%, transparent);
+  color: var(--accent-done);
+  font-size: 10px;
+  font-weight: 600;
+}
+.heroPandaReceiptBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.heroPandaStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--accent-done);
+}
+.heroPandaActionBtn,
+.heroPandaActionBtnPrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.heroPandaActionBtn {
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink);
+}
+.heroPandaActionBtnPrimary {
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+}
+.dashPandaJump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+.dashPandaJump:hover {
+  border-color: var(--accent-primary);
+}
+.dashPandaJump svg {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+.dashPandaJump kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 640px) {
+  .heroPrismStage {
+    height: 144px;
+    margin-top: 12px;
+  }
+  .heroPandaResultList li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .heroPandaResultList small {
+    grid-column: 1 / -1;
+  }
+}

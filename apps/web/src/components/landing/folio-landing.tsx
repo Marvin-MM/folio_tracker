@@ -16,7 +16,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 import { BlueprintPicker } from "./blueprint-picker";
 import { FeatureGrid, PrinciplesArt, WorkflowTour } from "./feature-art";
-import { FilamentCanopy, OrbitSculpture } from "./landing-art";
+import { BlueprintSpatial3DOrbit, HeroSpatial3DCanvas } from "./landing-3d-client";
+import { FilamentCanopy } from "./landing-art";
 import { LandingMotion, MobileNav, SectionLinks } from "./landing-chrome";
 import { PandaShowcase } from "./panda-showcase";
 import { WorkspacePreview } from "./workspace-preview";
@@ -102,19 +103,19 @@ const examples = [
   {
     title: "A calmer Monday",
     type: "Personal planning",
-    body: "Capture the loose ends, pick today’s tasks, and set a reminder for the one that’s easy to miss.",
+    body: "Tell Panda your morning plan in one sentence — capture tasks, adjust due dates, and attach reminders without jumping between screens.",
     icon: CalendarCheck2,
   },
   {
     title: "A shared launch",
-    type: "Team projects",
-    body: "Keep the launch checklist and meeting notes together. Invite the people who need to edit or follow along.",
+    type: "Agentic team projects",
+    body: "Spin up a project with nested launch tasks, kickoff notes, and reminders in a single prompt — or revise them inline with 1-click Undo.",
     icon: FolderKanban,
   },
   {
     title: "An evening ritual",
-    type: "Habit tracking",
-    body: "Log a walk, leave a rest day in the calendar, and share the week with an accountability partner.",
+    type: "Habits & circle",
+    body: "Check in with Panda in plain English, keep rest days in your calendar, and share progress with an accountability partner.",
     icon: Orbit,
   },
 ];
@@ -159,17 +160,31 @@ export function FolioLanding(props: LandingProps) {
             <FilamentCanopy />
           </div>
           <div className={s.heroCopy}>
+            <span className={s.heroAgentBadge}>
+              <Sparkles size={13} aria-hidden="true" />
+              Agent-native workspace · Powered by Panda
+            </span>
             <h1 id="hero-heading">
-              A clearer space for
+              A calmer agentic space for
               <br />
               <em>your everyday work.</em>
             </h1>
             <p>
-              Bring your tasks, notes, and habits into one quiet workspace —
-              <br className={s.desktopBreak} /> with Panda, your workspace
-              assistant, ready to organize, chart, and check in with you.
+              Organize tasks, notes, habits, and blueprints in one quiet
+              workspace —
+              <br className={s.desktopBreak} /> with Panda ready to plan, edit,
+              chart, and act across everything with 1-click Undo.
             </p>
-            <StartAction {...props} />
+            <div className={s.heroActionsRow}>
+              <StartAction {...props} />
+              <a className={s.heroSecondaryCta} href="#panda">
+                <Sparkles size={14} aria-hidden="true" />
+                See Panda in action
+              </a>
+            </div>
+            <div className={s.heroPrismStage} aria-hidden="true">
+              <HeroSpatial3DCanvas className={s.heroPrismCanvas} />
+            </div>
           </div>
           <div className={s.beam} aria-hidden="true">
             <i />
@@ -296,7 +311,7 @@ export function FolioLanding(props: LandingProps) {
             data-ambient=""
           >
             <i className={s.track} />
-            <OrbitSculpture />
+            <BlueprintSpatial3DOrbit className={s.orbit3DCanvas} />
             <span className={s.orbitChip}>Capture</span>
             <span className={s.orbitChip}>Organize</span>
             <span className={s.orbitChip}>Run</span>

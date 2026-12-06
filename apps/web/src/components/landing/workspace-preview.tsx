@@ -6,18 +6,50 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  CheckCircle2,
   ChevronRight,
   CircleCheck,
   CircleDashed,
+  FolderKanban,
+  RotateCcw,
+  Sparkles,
   UsersRound,
+  Zap,
 } from "lucide-react";
 import { BrandLogo } from "@/components/brand-mark";
 import s from "./landing.module.css";
 
 const views = [
   { name: "Today", icon: CalendarDays },
+  { name: "Panda", icon: Sparkles },
   { name: "Habits", icon: CircleCheck },
   { name: "Circle", icon: UsersRound },
+] as const;
+
+const heroAgentPrompts = [
+  {
+    id: "bundle",
+    label: "Compound project plan",
+    prompt:
+      "Create project Q4 Launch with a task assigned to me, a kickoff note, a 9 AM reminder, plus an unrelated personal task to pick up coffee.",
+    items: [
+      { kind: "Project", title: "Q4 Launch", meta: "New project" },
+      { kind: "Task", title: "Draft launch checklist", meta: "Q4 Launch · Assigned to me" },
+      { kind: "Note", title: "Kickoff notes", meta: "Q4 Launch · Reminder 09:00" },
+      { kind: "Task", title: "Pick up coffee beans", meta: "Personal Inbox" },
+    ],
+  },
+  {
+    id: "habits",
+    label: "Natural habit check-in",
+    prompt:
+      "I read 20 pages and took my walk today, missed meditation because I was tired.",
+    items: [
+      { kind: "Done", title: "Read a chapter", meta: "Note: 20 pages" },
+      { kind: "Done", title: "Take a walk", meta: "Streak · 6d" },
+      { kind: "Missed", title: "Evening meditation", meta: "Reason · Tired" },
+    ],
+  },
 ] as const;
 const tasks = [
   { title: "Sketch the project outline", time: "09:30" },
@@ -38,9 +70,14 @@ export function WorkspacePreview() {
   const [done, setDone] = useState([true, false, false]);
   const [checkins, setCheckins] = useState(initialCheckins);
   const [acknowledged, setAcknowledged] = useState(false);
+  const [agentMode, setAgentMode] = useState<"auto" | "review">("auto");
+  const [agentPromptIdx, setAgentPromptIdx] = useState(0);
+  const [agentApplied, setAgentApplied] = useState(true);
   const completed = done.filter(Boolean).length;
   const bars = [...weekTasks, completed];
   const nextReminder = tasks.find((_, index) => !done[index]);
+  const activeAgentDemo = heroAgentPrompts[agentPromptIdx] ?? heroAgentPrompts[0];
+
   return (
     <section className={s.dashboard} aria-label="Interactive workspace preview">
       <div className={s.windowBar}>
@@ -49,7 +86,7 @@ export function WorkspacePreview() {
           <i />
           <i />
         </span>
-        <span>Folio workspace preview</span>
+        <span>Folio agentic workspace preview</span>
         <span className={s.windowIcon} aria-hidden="true">
           <i />
           <i />
@@ -78,7 +115,8 @@ export function WorkspacePreview() {
           <div className={s.dashHeading}>
             <h2>{view}</h2>
             <span>
-              <span className={s.liveDot} /> Sample workspace
+              <span className={s.liveDot} />{" "}
+              {view === "Panda" ? "Live agent preview" : "Sample workspace"}
             </span>
           </div>
           {view === "Today" && (
@@ -137,6 +175,104 @@ export function WorkspacePreview() {
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          )}
+          {view === "Panda" && (
+            <div key={view} className={s.panel}>
+              <div className={s.panelHeading}>
+                <span className={s.heroPandaTitle}>
+                  <Sparkles size={13} aria-hidden="true" />
+                  Panda · ⌘J
+                </span>
+                <div className={s.heroPandaModeSwitch} role="group" aria-label="Panda mode">
+                  <button
+                    type="button"
+                    aria-pressed={agentMode === "auto"}
+                    onClick={() => {
+                      setAgentMode("auto");
+                      setAgentApplied(true);
+                    }}
+                  >
+                    <Zap size={11} aria-hidden="true" />
+                    Auto
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={agentMode === "review"}
+                    onClick={() => {
+                      setAgentMode("review");
+                      setAgentApplied(false);
+                    }}
+                  >
+                    Review
+                  </button>
+                </div>
+              </div>
+
+              <div className={s.heroPandaPrompts} role="group" aria-label="Sample prompts">
+                {heroAgentPrompts.map((demo, idx) => (
+                  <button
+                    key={demo.id}
+                    type="button"
+                    aria-pressed={agentPromptIdx === idx}
+                    onClick={() => {
+                      setAgentPromptIdx(idx);
+                      setAgentApplied(agentMode === "auto");
+                    }}
+                  >
+                    {demo.label}
+                  </button>
+                ))}
+              </div>
+
+              <p className={s.heroPandaPromptText}>“{activeAgentDemo.prompt}”</p>
+
+              <ul className={s.heroPandaResultList}>
+                {activeAgentDemo.items.map((item) => (
+                  <li key={`${item.kind}-${item.title}`}>
+                    <span className={s.heroPandaKind}>{item.kind}</span>
+                    <strong>{item.title}</strong>
+                    <small>{item.meta}</small>
+                  </li>
+                ))}
+              </ul>
+
+              <div className={s.heroPandaReceiptBar}>
+                <span className={s.heroPandaStatus}>
+                  {agentApplied ? (
+                    <>
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      {agentMode === "auto"
+                        ? "Auto-applied atomically"
+                        : "Applied to workspace"}
+                    </>
+                  ) : (
+                    <>
+                      <FolderKanban size={13} aria-hidden="true" />
+                      Ready for your approval
+                    </>
+                  )}
+                </span>
+                {agentApplied ? (
+                  <button
+                    type="button"
+                    className={s.heroPandaActionBtn}
+                    onClick={() => setAgentApplied(false)}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    Undo
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={s.heroPandaActionBtnPrimary}
+                    onClick={() => setAgentApplied(true)}
+                  >
+                    <Check size={12} aria-hidden="true" />
+                    Approve plan
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -223,6 +359,17 @@ export function WorkspacePreview() {
             ) : (
               "No pending reminders"
             )}
+            {view !== "Panda" ? (
+              <button
+                type="button"
+                className={s.dashPandaJump}
+                onClick={() => setView("Panda")}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                Ask Panda
+                <kbd>⌘J</kbd>
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
