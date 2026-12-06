@@ -7,9 +7,11 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { BrandLogo, BrandMark } from "@/components/brand-mark";
 import { BlueprintPicker } from "@/components/landing/blueprint-picker";
 import { WorkflowTour } from "@/components/landing/feature-art";
 import { FilamentCanopy, OrbitSculpture } from "@/components/landing/landing-art";
+import { PandaShowcase } from "@/components/landing/panda-showcase";
 import { WorkspacePreview } from "@/components/landing/workspace-preview";
 
 afterEach(cleanup);
@@ -69,5 +71,56 @@ describe("landing interactive preview and artwork", () => {
     }) as HTMLInputElement;
     fireEvent.click(routineRadio);
     expect(routineRadio.checked).toBe(true);
+  });
+
+  it("drives interactive Panda showcase across Auto Mode, Review Mode, Analytics, Blueprints, and Plan", () => {
+    render(<PandaShowcase />);
+
+    // Auto Mode default renders clean read-only HABITS LOGGED receipt with Undo
+    expect(screen.getByText("HABITS LOGGED")).toBeTruthy();
+    expect(screen.getByText("Auto-applied")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Undo$/i }));
+    expect(screen.getByText("Habit check-in undone")).toBeTruthy();
+
+    // Switch to Review Mode -> interactive Done/Missed/Skipped pickers, then approve
+    fireEvent.click(screen.getByRole("button", { name: /Review Mode/i }));
+    expect(screen.getByText("HABIT CHECK-IN · REVIEW")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Approve selected \(2\)/i }));
+    expect(screen.getByText("HABITS LOGGED")).toBeTruthy();
+
+    // Switch to Visual Analytics -> verified dashboard KPIs + Donut SVG
+    fireEvent.click(screen.getByRole("tab", { name: /Visual analytics/i }));
+    expect(screen.getByText("WORKSPACE DASHBOARD")).toBeTruthy();
+    expect(screen.getByLabelText(/15 habit check-ins/i)).toBeTruthy();
+
+    // Switch to Private Blueprint -> Private Draft lock + Secret Scanner
+    fireEvent.click(screen.getByRole("tab", { name: /Private blueprint/i }));
+    expect(screen.getByText("OPERATION DRAFT · REVIEW")).toBeTruthy();
+    expect(screen.getAllByText(/Private Draft/i).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole("button", { name: /Save as Private Draft/i }));
+    expect(screen.getAllByText(/Secret Scanner passed/i).length).toBeGreaterThanOrEqual(1);
+
+    // Switch to Workspace Plan -> selective checkboxes in Review Mode
+    fireEvent.click(screen.getByRole("tab", { name: /Workspace plan/i }));
+    expect(screen.getByText("WORKSPACE PLAN · REVIEW")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Schedule 09:00 reminder/i));
+    expect(screen.getByRole("button", { name: /Approve selected \(2\)/i })).toBeTruthy();
+  });
+
+  it("renders BrandLogo and BrandMark light/dark pairs with explicit dimensions and accessible labels", () => {
+    const { container } = render(
+      <>
+        <BrandLogo height={24} />
+        <BrandLogo height={24} decorative />
+        <BrandMark size={32} />
+      </>
+    );
+    expect(screen.getAllByText("Folio")).toHaveLength(1);
+    const imgs = Array.from(container.querySelectorAll("img"));
+    expect(imgs).toHaveLength(6);
+    for (const img of imgs) {
+      expect(Number(img.getAttribute("width"))).toBeGreaterThan(0);
+      expect(Number(img.getAttribute("height"))).toBeGreaterThan(0);
+    }
   });
 });

@@ -9,13 +9,16 @@ import {
   ListChecks,
   NotebookPen,
   Orbit,
+  Sparkles,
 } from "lucide-react";
+import { BrandLogo, BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 import { BlueprintPicker } from "./blueprint-picker";
 import { FeatureGrid, PrinciplesArt, WorkflowTour } from "./feature-art";
 import { FilamentCanopy, OrbitSculpture } from "./landing-art";
 import { LandingMotion, MobileNav, SectionLinks } from "./landing-chrome";
+import { PandaShowcase } from "./panda-showcase";
 import { WorkspacePreview } from "./workspace-preview";
 import s from "./landing.module.css";
 
@@ -39,11 +42,18 @@ function Words({ text, offset = 0 }: { text: string; offset?: number }) {
   ));
 }
 
-function Wordmark() {
+function Wordmark({
+  height = 24,
+  decorative = false,
+  priority = false,
+}: {
+  height?: number;
+  decorative?: boolean;
+  priority?: boolean;
+}) {
   return (
     <span className={s.wordmark}>
-      <span className={s.brandMark} aria-hidden="true" />
-      Folio
+      <BrandLogo height={height} decorative={decorative} priority={priority} />
     </span>
   );
 }
@@ -81,6 +91,7 @@ function StartAction({ emailPasswordEnabled, googleEnabled }: LandingProps) {
 const areas = [
   { label: "Tasks", icon: CheckSquare2 },
   { label: "Notes", icon: NotebookPen },
+  { label: "Panda AI", icon: Sparkles },
   { label: "Reminders", icon: Bell },
   { label: "Habits", icon: CalendarCheck2 },
   { label: "Projects", icon: FolderKanban },
@@ -122,7 +133,7 @@ export function FolioLanding(props: LandingProps) {
             className={s.brandLink}
             aria-label="Folio, back to top"
           >
-            <Wordmark />
+            <Wordmark height={26} decorative priority />
           </a>
           <nav className={s.desktopNav} aria-label="Landing navigation">
             <SectionLinks />
@@ -154,9 +165,9 @@ export function FolioLanding(props: LandingProps) {
               <em>your everyday work.</em>
             </h1>
             <p>
-              Bring your tasks, notes, and habits into one quiet workspace.
-              <br className={s.desktopBreak} /> Plan your day, find your rhythm,
-              and follow through.
+              Bring your tasks, notes, and habits into one quiet workspace —
+              <br className={s.desktopBreak} /> with Panda, your workspace
+              assistant, ready to organize, chart, and check in with you.
             </p>
             <StartAction {...props} />
           </div>
@@ -211,6 +222,32 @@ export function FolioLanding(props: LandingProps) {
             </p>
           </div>
           <WorkflowTour />
+        </section>
+
+        <section
+          className={s.section}
+          id="panda"
+          aria-labelledby="panda-heading"
+        >
+          <div className={s.heading} data-reveal="">
+            <span className={s.pandaSectionTag}>
+              <Sparkles size={13} aria-hidden="true" />
+              Panda · Workspace Assistant · ⌘J
+            </span>
+            <h2 id="panda-heading">
+              <Words text="Meet Panda," />
+              <br />
+              <em>
+                <Words text="your calm workspace agent." offset={2} />
+              </em>
+            </h2>
+            <p>
+              Log habits in plain English, chart real workspace trends, draft
+              private blueprints, and bundle tasks with reminders — in Review
+              Mode or Full Access Auto Mode with 1-click Undo.
+            </p>
+          </div>
+          <PandaShowcase />
         </section>
 
         <section
@@ -273,7 +310,9 @@ export function FolioLanding(props: LandingProps) {
           aria-labelledby="principles-heading"
         >
           <div className={s.heading} data-reveal="">
-            <span aria-hidden="true" className={s.brandMark} />
+            <div className={s.principlesMark}>
+              <BrandMark size={40} />
+            </div>
             <h2 id="principles-heading">
               <Words text="What makes" />
               <br />
@@ -365,7 +404,7 @@ export function FolioLanding(props: LandingProps) {
         >
           <div className={s.closingFrame} data-reveal="">
             <div className={s.closingPanel}>
-              <Wordmark />
+              <Wordmark height={26} />
               <h2 id="closing-heading">
                 Make room for
                 <br />
@@ -385,13 +424,14 @@ export function FolioLanding(props: LandingProps) {
         <div className={s.footerBody}>
           <div>
             <a href="#top" aria-label="Folio, back to top">
-              <Wordmark />
+              <Wordmark height={24} decorative />
             </a>
             <p>Your personal and shared workspace.</p>
           </div>
           <nav aria-label="Footer workspace links">
             <strong>Workspace</strong>
             <a href="#workspace">Overview</a>
+            <a href="#panda">Meet Panda</a>
             <a href="#capabilities">Features</a>
             <a href="#principles">About Folio</a>
           </nav>

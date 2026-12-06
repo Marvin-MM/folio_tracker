@@ -131,28 +131,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 650;
-  letter-spacing: -0.04em;
 }
-.wordmark {
-  font-size: 21px;
-}
-.brandMark {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  color: var(--brand-fg);
-  font-weight: 700;
-  font-size: 16px;
-  letter-spacing: -0.05em;
-  background: var(--brand-bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.brandMark::before {
-  content: "F";
+.principlesMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 18px;
 }
 
 .brandLink,
@@ -452,14 +436,7 @@
   padding: 20px 12px;
 }
 .dashBrand {
-  margin: 0 8px 18px;
-  font-size: 18px;
-}
-.dashBrand .brandMark {
-  width: 22px;
-  height: 22px;
-  font-size: 13px;
-  border-radius: 5px;
+  margin: 2px 8px 18px;
 }
 .dashNav {
   display: flex;
@@ -793,14 +770,953 @@
 }
 .heading p,
 .closingPanel p {
-  max-width: 520px;
+  max-width: 560px;
   margin: 14px auto 0;
 }
-.heading > .brandMark {
-  margin-bottom: 18px;
-  width: 36px;
-  height: 36px;
-  font-size: 20px;
+
+/* Panda Agent Showcase (#panda) — calm Warm Paper / Carbon Ink interactive studio */
+.pandaSectionTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 16px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.pandaSectionTag svg {
+  color: var(--accent-primary);
+}
+.pandaWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.pandaStudio {
+  display: grid;
+  grid-template-columns: minmax(290px, 39%) minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+.pandaLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px;
+  background: color-mix(in srgb, var(--wash) 44%, var(--surface));
+  border-right: 1px solid var(--line);
+}
+.pandaStage {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.pandaMascotWrap {
+  position: relative;
+  width: 144px;
+  height: 144px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: radial-gradient(circle at 50% 44%, var(--wash) 0%, transparent 72%);
+}
+.pandaFallbackStage {
+  width: 144px;
+  height: 144px;
+  display: grid;
+  place-items: center;
+}
+.pandaFallbackImg {
+  width: 116px;
+  height: 116px;
+  object-fit: contain;
+}
+.pandaStageMeta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pandaLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 560;
+}
+.pandaStageHint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pandaControlBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pandaEyebrow {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pandaModeSwitch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.pandaModeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 560;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+.pandaModeBtn:hover {
+  color: var(--ink);
+}
+.pandaModeBtn[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+  box-shadow: 0 2px 8px rgb(23 22 20 / 7%);
+}
+.pandaModeBtn[aria-pressed="true"] svg {
+  color: var(--accent-done);
+}
+.pandaModeCaption {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pandaScenarioList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pandaScenarioBtn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+.pandaScenarioBtn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.pandaScenarioBtn[aria-selected="true"] {
+  border-color: var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+}
+.pandaScenarioBtn svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.pandaScenarioBtn[aria-selected="true"] svg {
+  color: var(--accent-primary);
+}
+.pandaScenarioBtn span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.pandaScenarioBtn strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+}
+.pandaScenarioBtn small {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+/* Right simulated Panda Drawer */
+.pandaDrawer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--surface);
+}
+.pandaDrawerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 65%, var(--surface));
+}
+.pandaDrawerBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.pandaBadgeAuto,
+.pandaBadgeReview {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.pandaBadgeAuto {
+  background: var(--done-tint);
+  color: var(--accent-done);
+  border: 1px solid color-mix(in srgb, var(--accent-done) 35%, transparent);
+}
+.pandaBadgeReview {
+  background: var(--wash);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.pandaShortcut {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+}
+.pandaTranscript {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+}
+.pandaUserBubble {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 12px 12px 3px 12px;
+  background: var(--brand-bg);
+  color: var(--brand-fg);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pandaTrace {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+}
+.pandaTrace svg {
+  color: var(--accent-done);
+}
+.pandaCardStack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pandaReceipt,
+.pandaProposal,
+.pandaReportCard {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pandaCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pandaCardKicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.pandaCardBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pandaMonoTag {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.pandaAppliedTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--done-tint);
+  color: var(--accent-done);
+  border: 1px solid color-mix(in srgb, var(--accent-done) 35%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.pandaDraftTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warm-tint);
+  color: var(--accent-primary);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.pandaReceiptRows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pandaReceiptRows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--ink);
+}
+.pandaRowIconText {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.pandaRowIconText svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.pandaPillDone,
+.pandaPillMissed,
+.pandaPillSkipped {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.pandaPillDone {
+  background: var(--done-tint);
+  color: var(--accent-done);
+  border: 1px solid color-mix(in srgb, var(--accent-done) 35%, transparent);
+}
+.pandaPillMissed {
+  background: rgb(194 65 53 / 12%);
+  color: #c24135;
+  border: 1px solid rgb(194 65 53 / 32%);
+}
+:global(.dark) .pandaPillMissed {
+  background: rgb(232 106 94 / 15%);
+  color: #f08378;
+  border-color: rgb(240 131 120 / 32%);
+}
+.pandaPillSkipped {
+  background: var(--wash);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.pandaCardFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+.pandaGhostBtn,
+.pandaPrimaryBtn,
+.pandaLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 560;
+  transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+.pandaGhostBtn,
+.pandaLinkBtn {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+.pandaGhostBtn:hover,
+.pandaLinkBtn:hover {
+  background: var(--wash);
+}
+.pandaPrimaryBtn {
+  border: 1px solid var(--brand-bg);
+  background: var(--brand-bg);
+  color: var(--brand-fg);
+}
+.pandaPrimaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pandaUndoneCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 11px;
+  background: var(--paper);
+}
+.pandaUndoneCard strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+.pandaUndoneCard p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pandaPickerList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pandaPickerItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.pandaPickerItem strong {
+  font-size: 13px;
+  font-weight: 560;
+}
+.pandaStatusRadios {
+  display: inline-flex;
+  gap: 4px;
+}
+.pandaStatusRadios button {
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 560;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.pandaStatusRadios button[aria-pressed="true"][data-tone="done"] {
+  background: var(--done-tint);
+  color: var(--accent-done);
+  border-color: color-mix(in srgb, var(--accent-done) 40%, transparent);
+}
+.pandaStatusRadios button[aria-pressed="true"][data-tone="missed"] {
+  background: rgb(194 65 53 / 12%);
+  color: #c24135;
+  border-color: rgb(194 65 53 / 36%);
+}
+:global(.dark) .pandaStatusRadios button[aria-pressed="true"][data-tone="missed"] {
+  background: rgb(232 106 94 / 15%);
+  color: #f08378;
+  border-color: rgb(240 131 120 / 36%);
+}
+.pandaStatusRadios button[aria-pressed="true"][data-tone="skipped"] {
+  background: var(--wash);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+.pandaLiveSync {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.pandaSyncLabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.pandaSyncPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pandaSyncPills span {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11px;
+  color: var(--muted);
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.pandaSyncPills span[data-state="done"] {
+  background: var(--done-tint);
+  color: var(--accent-done);
+  border-color: color-mix(in srgb, var(--accent-done) 35%, transparent);
+}
+.pandaSyncPills span[data-state="missed"] {
+  background: rgb(194 65 53 / 12%);
+  color: #c24135;
+  border-color: rgb(194 65 53 / 32%);
+}
+:global(.dark) .pandaSyncPills span[data-state="missed"] {
+  background: rgb(232 106 94 / 15%);
+  color: #f08378;
+  border-color: rgb(240 131 120 / 32%);
+}
+.pandaSyncPills span[data-state="skipped"] {
+  background: var(--wash);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+/* Visual Analytics Scenario */
+.pandaKpiGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pandaKpiGrid > div {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.pandaKpiGrid small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pandaKpiGrid strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.kpiDone {
+  color: var(--accent-done) !important;
+}
+.kpiSlate {
+  color: var(--accent-collab) !important;
+}
+.pandaChartSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pandaSubChart {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pandaSubChartHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pandaSubChartHead strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.pandaChartReadout {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-primary);
+}
+.pandaBars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.pandaBarBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+.pandaBarBtn[aria-pressed="true"],
+.pandaBarBtn:hover {
+  background: var(--paper);
+  border-color: var(--line);
+}
+.pandaBarTrack {
+  width: 100%;
+  max-width: 26px;
+  height: 72px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 5px;
+  background: var(--wash);
+  overflow: hidden;
+}
+.pandaBarTrack i {
+  display: block;
+  width: 100%;
+  border-radius: 4px 4px 0 0;
+  transition: height 0.25s ease;
+}
+.pandaBarTrack i[data-tone="warm"] {
+  background: var(--accent-primary);
+}
+.pandaBarTrack i[data-tone="slate"] {
+  background: var(--accent-collab);
+}
+.pandaBarTrack i[data-tone="muted"] {
+  background: var(--muted);
+}
+.pandaBarBtn small {
+  font-size: 10px;
+  color: var(--muted);
+}
+.pandaDonutRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pandaDonutSvg {
+  flex-shrink: 0;
+}
+.pandaDonutCenter {
+  fill: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.pandaDonutLegend {
+  margin: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pandaDonutLegend > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.pandaDonutLegend dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.pandaDonutLegend dt i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+.pandaDonutLegend dd {
+  margin: 0;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Blueprint & Plan Scenarios */
+.pandaDraftBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pandaDraftTitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pandaDraftTitle strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.pandaDraftTitle small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.pandaStepList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pandaStepList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--ink);
+}
+.pandaStepList li span {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--wash);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  flex-shrink: 0;
+}
+.pandaStepList li time {
+  margin-left: auto;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+.pandaScannerPass {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--accent-done);
+}
+.pandaCheckList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pandaCheckRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.pandaCheckRow input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--ink);
+  flex-shrink: 0;
+}
+.pandaCheckRow span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.pandaCheckRow strong {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--ink);
+}
+.pandaCheckRow small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.pandaDrawerFoot {
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 65%, var(--surface));
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 4-Stage Visual Architecture Pipeline */
+.pandaPipeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.pandaPipeStep {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pandaPipeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pandaPipeIcon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+}
+.pandaPipeNum {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.pandaPipeStep h3 {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.pandaPipeStep p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@media (max-width: 960px) {
+  .pandaStudio {
+    grid-template-columns: 1fr;
+  }
+  .pandaLeft {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .pandaPipeline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pandaLeft,
+  .pandaTranscript {
+    padding: 14px;
+  }
+  .pandaStage {
+    flex-direction: column;
+    text-align: center;
+  }
+  .pandaStageMeta {
+    align-items: center;
+  }
+  .pandaScenarioList,
+  .pandaChartSplit,
+  .pandaPipeline {
+    grid-template-columns: 1fr;
+  }
+  .pandaKpiGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* "What is Folio?" — layered cross-fade workflow tour (no hard display:none jump) */
@@ -2391,7 +3307,8 @@
     gap: 2px;
   }
   .navbar .wordmark {
-    font-size: 19px;
+    transform: scale(0.9);
+    transform-origin: left center;
   }
   .dashNav button {
     gap: 5px;

@@ -6,6 +6,7 @@ import s from "./landing.module.css";
 
 const sections = [
   ["Workspace", "#workspace"],
+  ["Panda", "#panda"],
   ["Features", "#capabilities"],
   ["Blueprints", "#blueprints"],
   ["About", "#principles"],

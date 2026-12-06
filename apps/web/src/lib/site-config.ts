@@ -33,14 +33,16 @@ export const SITE_METADATA = {
   title: `${APP_NAME} — Calm Tasks, Quiet Notes, Durable Reminders & Honest Habits`,
   shortDescription: APP_TAGLINE,
   description:
-    "Folio is a calm, high-density productivity workspace combining personal tasks, markdown notes, natural-language quick capture, durable multi-channel reminders, shared projects with RBAC, real-calendar habit tracking, and an accountability circle.",
+    "Folio is a calm, high-density productivity workspace combining personal tasks, markdown notes, Panda AI assistant with 1-click Undo, natural-language quick capture, durable reminders, shared projects, real-calendar habit tracking, and repeatable operation blueprints.",
   keywords: [
     "Folio",
+    "Panda AI assistant",
     "productivity workspace",
     "task manager",
     "markdown notes",
     "timed reminders",
     "habit tracker",
+    "operation blueprints",
     "accountability circle",
     "shared projects",
     "PWA productivity app",
@@ -69,7 +71,9 @@ export function buildWebApplicationJsonLd(siteUrl: string = getSiteUrl()) {
       "Durable hybrid reminders across in-app, PWA Web Push, and email",
       "Shared projects with owner, editor, and viewer role-based access control",
       "Real-calendar 28-31 day habit matrix with elapsed-to-date analytics and task sync",
+      "Panda AI workspace assistant with Review Mode, Auto Mode (Full Access), Recharts visual reports, private Operation drafts, and 24-hour 1-click Undo",
       "Accountability Circle with configurable owner-timezone commenting windows",
+      "Universal Operations Blueprints with versioned steps, secret scanning, and guided runs",
     ],
   };
 }

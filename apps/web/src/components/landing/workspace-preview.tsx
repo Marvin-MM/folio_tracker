@@ -11,6 +11,7 @@ import {
   CircleDashed,
   UsersRound,
 } from "lucide-react";
+import { BrandLogo } from "@/components/brand-mark";
 import s from "./landing.module.css";
 
 const views = [
@@ -57,7 +58,7 @@ export function WorkspacePreview() {
       <div className={s.dashBody}>
         <div className={s.dashSidebar}>
           <div className={s.dashBrand}>
-            <span className={s.brandMark} aria-hidden="true" /> Folio
+            <BrandLogo height={18} />
           </div>
           <div className={s.dashNav} role="group" aria-label="Preview views">
             {views.map(({ name, icon: Icon }) => (
