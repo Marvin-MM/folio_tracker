@@ -13,6 +13,7 @@ import {
 import { ForbiddenError, UnauthorizedError } from "@repo/core/dal/errors";
 import { ensureAdminRolesSyncedForCurrentEnv } from "@repo/core/services/admin-role-sync";
 import { auth, type BetterAuthSession } from "@/server/auth";
+import { scheduleActivityHeartbeat } from "@/server/services/activity-heartbeat";
 
 export {
   assertProjectRole,
@@ -73,6 +74,8 @@ export async function requireSession(
   if (result.user.isSuspended) {
     throw new ForbiddenError("This account has been suspended.");
   }
+
+  scheduleActivityHeartbeat(result.user.id);
 
   return result;
 }

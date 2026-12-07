@@ -146,29 +146,45 @@ self.addEventListener("push", (event) => {
     payload.body = event.data.text() || payload.body;
   }
 
+  const isSystemNudge =
+    payload.entityType === "system_nudge" ||
+    (payload.data && payload.data.type === "system_nudge");
   const actions = [{ action: "open", title: "Open" }];
 
-  if (payload.reminderId) {
+  if (!isSystemNudge && payload.reminderId) {
     actions.push({ action: "snooze_15m", title: "Snooze 15m" });
   }
 
-  if (payload.entityType === "task" && payload.entityId) {
+  if (!isSystemNudge && payload.entityType === "task" && payload.entityId) {
     actions.push({ action: "mark_done", title: "Mark Done" });
   }
+
+  const resolvedDeepLink = payload.url || payload.deepLink || "/app/inbox";
+  const nudgeId =
+    payload.data && typeof payload.data.nudgeId === "string"
+      ? payload.data.nudgeId
+      : null;
 
   const options = {
     body: payload.body,
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
-    tag: payload.reminderId
-      ? `folio-reminder-${payload.reminderId}`
-      : `folio-notif-${payload.deliveryKey || Date.now()}`,
+    tag: payload.tag
+      ? String(payload.tag)
+      : payload.reminderId
+        ? `folio-reminder-${payload.reminderId}`
+        : `folio-notif-${payload.deliveryKey || Date.now()}`,
     renotify: true,
     data: {
-      deepLink: payload.deepLink || "/app/inbox",
+      deepLink: resolvedDeepLink,
       reminderId: payload.reminderId || null,
       entityType: payload.entityType || null,
       entityId: payload.entityId || null,
+      nudgeId,
+      type:
+        payload.data && typeof payload.data.type === "string"
+          ? payload.data.type
+          : null,
     },
     actions,
   };
@@ -267,18 +283,33 @@ self.addEventListener("notificationclick", (event) => {
     return;
   }
 
-  event.waitUntil(
+  const openTasks = [
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then(async (windowClients) => {
-        const existing = windowClients.find(client => client.url === targetUrl);
+        const existing = windowClients.find((client) => client.url === targetUrl);
         if (existing) return existing.focus();
-        const client = windowClients.find(client => new URL(client.url).origin === self.location.origin);
+        const client = windowClients.find(
+          (client) => new URL(client.url).origin === self.location.origin
+        );
         if (client) {
           const navigated = await client.navigate(targetUrl).catch(() => null);
           if (navigated) return navigated.focus();
         }
         return self.clients.openWindow(targetUrl);
-      })
-  );
+      }),
+  ];
+
+  if (typeof data.nudgeId === "string" && data.nudgeId.length > 0) {
+    openTasks.push(
+      fetch("/api/nudges/opened", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nudgeId: data.nudgeId }),
+      }).catch(() => undefined)
+    );
+  }
+
+  event.waitUntil(Promise.all(openTasks));
 });
