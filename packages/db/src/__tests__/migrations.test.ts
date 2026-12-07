@@ -93,7 +93,9 @@ describe("Drizzle migrations integrity", () => {
       expect(tableNames).toContain("agent_proposals");
       expect(tableNames).toContain("agent_action_logs");
       expect(tableNames).toContain("workspace_embeddings");
-      expect(tableNames).toHaveLength(51);
+      expect(tableNames).toContain("user_nudge_preferences");
+      expect(tableNames).toContain("system_nudge_logs");
+      expect(tableNames).toHaveLength(53);
 
       const embeddingsSchema = await client.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_embeddings'"

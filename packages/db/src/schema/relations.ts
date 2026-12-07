@@ -35,6 +35,7 @@ import {
   habitWeeklySnapshots,
 } from "./habits-social";
 import { notificationOutbox, notifications, pushSubscriptions, testEmailReservations } from "./notifications";
+import { systemNudgeLogs, userNudgePreferences } from "./nudges";
 import {
   operationReferenceNotes,
   operationRuns,
@@ -71,6 +72,11 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   reminders: many(reminders),
   pushSubscriptions: many(pushSubscriptions),
   notifications: many(notifications),
+  userNudgePreferences: one(userNudgePreferences, {
+    fields: [users.id],
+    references: [userNudgePreferences.userId],
+  }),
+  systemNudgeLogs: many(systemNudgeLogs),
   notificationOutbox: many(notificationOutbox),
   testEmailReservations: many(testEmailReservations),
   habitTrackerSettings: one(habitTrackerSettings, {
@@ -753,6 +759,26 @@ export const workspaceEmbeddingsRelations = relations(
   ({ one }) => ({
     user: one(users, {
       fields: [workspaceEmbeddings.userId],
+      references: [users.id],
+    }),
+  })
+);
+
+export const userNudgePreferencesRelations = relations(
+  userNudgePreferences,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [userNudgePreferences.userId],
+      references: [users.id],
+    }),
+  })
+);
+
+export const systemNudgeLogsRelations = relations(
+  systemNudgeLogs,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [systemNudgeLogs.userId],
       references: [users.id],
     }),
   })

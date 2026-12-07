@@ -4,6 +4,7 @@ export * from "./agent";
 export * from "./workspace";
 export * from "./reminders";
 export * from "./notifications";
+export * from "./nudges";
 export * from "./habits";
 export * from "./habits-social";
 export * from "./habit-extensions";
