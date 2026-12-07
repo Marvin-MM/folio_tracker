@@ -9,6 +9,11 @@ import {
   sendTestReminderAction,
   savePushSubscriptionAction,
 } from "@/actions/notifications";
+import type {
+  NudgePreviewDto,
+  UserNudgePreferencesDto,
+} from "@repo/contracts";
+import { DailySmartNudgesCard } from "@/components/workspace/daily-smart-nudges-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,6 +39,8 @@ interface NotificationsSettingsPanelProps {
   >[];
   emailRemindersEnabled: boolean;
   timezone: string;
+  initialNudgePreferences: UserNudgePreferencesDto;
+  initialNudgePreview: NudgePreviewDto;
 }
 
 const emptySubscribe = () => () => {};
@@ -115,6 +122,8 @@ export function NotificationsSettingsPanel({
   initialSubscriptions,
   emailRemindersEnabled,
   timezone,
+  initialNudgePreferences,
+  initialNudgePreview,
 }: NotificationsSettingsPanelProps) {
   const invalidate = useInvalidateWorkspace();
   const env = useSyncExternalStore(
@@ -408,6 +417,13 @@ export function NotificationsSettingsPanel({
           )}
         </CardContent>
       </Card>
+
+      <DailySmartNudgesCard
+        initialPreferences={initialNudgePreferences}
+        initialPreview={initialNudgePreview}
+        hasActivePushSubscription={subscriptions.length > 0}
+        timezone={timezone}
+      />
 
       <Card className="border-border bg-card shadow-none">
         <CardHeader className="pb-3">
