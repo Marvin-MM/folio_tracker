@@ -1,0 +1,294 @@
+# =============================================================================
+# Folio Agent API (Panda Runtime) — Single-File Production k3s Manifest
+#
+# Architecture:
+#   - Stateless Bun + Elysia runtime (`apps/agent-api`) backed by Turso & Upstash Redis
+#   - Image published by `.github/workflows/agent-api-ci.yml` to `docker.io/barrest0/agent-api`
+#   - Ingress configured for unbuffered SSE streaming (AI SDK data streams)
+#
+# Usage (initial cluster bootstrap):
+#   1. Replace every `CHANGE_ME_*` placeholder in the Secret below (or apply a sealed secret /
+#      `kubectl -n folio-agent create secret generic folio-agent-secrets --from-env-file=.env.agent`).
+#   2. Replace `agent-api.renult.xyz` and `WEB_APP_ORIGIN` if deploying under a different domain.
+#   3. Apply once:
+#        kubectl apply -f infra/k3s/k8s-agent-deploy.yaml
+#   4. Subsequent releases roll out automatically via `.github/workflows/agent-api-ci.yml`.
+# =============================================================================
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: folio-agent
+  labels:
+    app.kubernetes.io/part-of: folio
+    app.kubernetes.io/managed-by: kubectl
+
+---
+# -----------------------------------------------------------------------------
+# ConfigMap — Non-sensitive runtime configuration
+# -----------------------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: folio-agent-config
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+data:
+  NODE_ENV: "production"
+  AGENT_API_PORT: "4000"
+  EMBEDDING_CACHE_DIR: "/var/cache/folio-embeddings"
+  WEB_APP_ORIGIN: "https://folio.renult.xyz"
+
+---
+# -----------------------------------------------------------------------------
+# Secret — Sensitive runtime credentials (replace placeholders before applying!)
+#
+# Tip: Never commit real secret values to git. Either edit a local untracked copy
+# or create/update the secret imperatively on the VPS:
+#   kubectl -n folio-agent create secret generic folio-agent-secrets \
+#     --from-env-file=infra/k3s/.env.agent --dry-run=client -o yaml | kubectl apply -f -
+# -----------------------------------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: folio-agent-secrets
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+type: Opaque
+stringData:
+  TURSO_DATABASE_URL: ""
+  TURSO_AUTH_TOKEN: ""
+  UPSTASH_REDIS_REST_URL: ""
+  UPSTASH_REDIS_REST_TOKEN: ""
+  ADMIN_EMAILS: ""
+  AGENT_JWT_SECRET: ""
+  AGENT_INTERNAL_SECRET: ""
+  AI_SECRETS_ENCRYPTION_KEY: ""
+  INNGEST_EVENT_KEY: ""
+  INNGEST_SIGNING_KEY: ""
+  # Optional: private SearXNG URL for web research tool
+  SEARXNG_BASE_URL: ""
+
+---
+# -----------------------------------------------------------------------------
+# Deployment — Folio Agent API (barrest0/agent-api)
+# -----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: folio-agent-api
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+    app.kubernetes.io/name: folio-agent-api
+    app.kubernetes.io/component: runtime
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: folio-agent-api
+  template:
+    metadata:
+      labels:
+        app: folio-agent-api
+        app.kubernetes.io/name: folio-agent-api
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      # Uncomment if `barrest0/agent-api` is a private Docker Hub repository:
+      # imagePullSecrets:
+      #   - name: dockerhub-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: folio-agent-api
+      containers:
+        - name: agent-api
+          image: docker.io/barrest0/agent-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: folio-agent-config
+            - secretRef:
+                name: folio-agent-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            failureThreshold: 30
+            periodSeconds: 2
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          volumeMounts:
+            - name: embedding-cache
+              mountPath: /var/cache/folio-embeddings
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: embedding-cache
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+
+---
+# -----------------------------------------------------------------------------
+# PodDisruptionBudget — Keep at least 1 replica live during node drains
+# -----------------------------------------------------------------------------
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: folio-agent-api-pdb
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: folio-agent-api
+
+---
+# -----------------------------------------------------------------------------
+# HorizontalPodAutoscaler — CPU-based autoscaling (2 -> 4 replicas)
+# -----------------------------------------------------------------------------
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: folio-agent-api-hpa
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: folio-agent-api
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+
+---
+# -----------------------------------------------------------------------------
+# Service — Internal ClusterIP service exposing port 80 -> container 4000
+# -----------------------------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: folio-agent-api
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+spec:
+  type: ClusterIP
+  selector:
+    app: folio-agent-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+
+---
+# -----------------------------------------------------------------------------
+# Ingress — HTTPS + Unbuffered SSE Streaming for Panda AI Chat
+# -----------------------------------------------------------------------------
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: folio-agent-api-ingress
+  namespace: folio-agent
+  labels:
+    app: folio-agent-api
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "4m"
+    # Critical for unbuffered AI SDK Server-Sent Events streaming:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-cache: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "15"
+    nginx.ingress.kubernetes.io/limit-rps: "20"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - agent-api.renult.xyz
+      secretName: folio-agent-api-tls
+  rules:
+    - host: agent-api.renult.xyz
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: folio-agent-api
+                port:
+                  number: 80
