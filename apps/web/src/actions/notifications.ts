@@ -4,6 +4,7 @@ import { z } from "zod";
 import { isAllowedWebPushEndpoint } from "@/lib/web-push-endpoint";
 import { requireSession } from "@/server/dal/auth-guard";
 import { notificationRepository } from "@repo/core/dal/notification-repository";
+import { nudgeRepository } from "@repo/core/dal/nudge-repository";
 import type { PushSubscriptionRecord } from "@repo/db/schema";
 import type { NotificationDispatchResult } from "@repo/core/providers/notification-channel";
 import { notificationService } from "@repo/core/services/notification-service";
@@ -58,6 +59,9 @@ export async function savePushSubscriptionAction(
       auth: parsed.data.auth,
       userAgent: parsed.data.userAgent ?? null,
     });
+    // Lazily enroll first-time push subscribers into Daily Smart Nudges
+    // (ON CONFLICT DO NOTHING strictly preserves prior manual opt-outs).
+    await nudgeRepository.ensureUserPreferences(user.id);
     const { id, endpoint, userAgent, createdAt } = saved;
     return actionOk({ id, endpoint, userAgent, createdAt });
   } catch (error) {

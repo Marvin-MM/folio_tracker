@@ -39,7 +39,7 @@ export const metadata: Metadata = {
   applicationName: APP_NAME,
   title: {
     default: SITE_METADATA.title,
-    template: `%s — ${APP_NAME}`,
+    template: `%s | ${APP_NAME}`,
   },
   description: SITE_METADATA.description,
   keywords: [...SITE_METADATA.keywords],

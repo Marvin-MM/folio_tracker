@@ -21,6 +21,7 @@ import {
   sendOperationInviteEmailFn,
   sendOperationInviteInAppFn,
 } from "@/server/inngest/operation-staleness";
+import { systemDailyNudgeDispatcherFn } from "@/server/inngest/system-daily-nudges";
 
 export const inngestFunctions = [
   scheduleReminderFn,
@@ -40,4 +41,5 @@ export const inngestFunctions = [
   deliverOperationStalenessNudgeFn,
   sendOperationInviteInAppFn,
   sendOperationInviteEmailFn,
+  systemDailyNudgeDispatcherFn,
 ];

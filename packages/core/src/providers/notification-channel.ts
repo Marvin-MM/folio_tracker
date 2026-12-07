@@ -14,12 +14,16 @@ export interface NotificationPayload {
     | "operation"
     | "operation_invitation"
     | "project_invitation"
+    | "system_nudge"
     | "test";
   entityId: string;
   deliveryKey?: string;
   pushDelivered?: boolean;
   reminderId?: string;
   deepLink: string;
+  url?: string;
+  tag?: string;
+  data?: Record<string, unknown>;
   remindAt?: number;
   timezone?: string;
 }

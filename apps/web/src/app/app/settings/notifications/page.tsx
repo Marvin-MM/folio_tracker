@@ -3,6 +3,7 @@ import { NotificationsSettingsPanel } from "@/components/workspace/notifications
 import { SettingsPageHeader } from "@/components/workspace/settings-subnav";
 import { requireWorkspacePageSession } from "@/server/dal/page-session";
 import { notificationRepository } from "@repo/core/dal/notification-repository";
+import { systemNudgeService } from "@repo/core/services/system-nudge-service";
 import { webPushTransport } from "@repo/core/providers/channels/web-push-notification-channel";
 
 export const metadata: Metadata = {
@@ -11,14 +12,18 @@ export const metadata: Metadata = {
 
 export default async function NotificationsSettingsPage() {
   const { user } = await requireWorkspacePageSession();
-  const subscriptions =
-    await notificationRepository.listPushSubscriptionsForUser(user.id);
+  const [subscriptions, initialNudgePreferences, initialNudgePreview] =
+    await Promise.all([
+      notificationRepository.listPushSubscriptionsForUser(user.id),
+      systemNudgeService.ensurePreferences(user.id),
+      systemNudgeService.previewNudgeForUser(user.id),
+    ]);
 
   const vapidStatus = webPushTransport.configuration();
   return (
     <div className="flex flex-1 flex-col">
       <SettingsPageHeader
-        subtitle="Web Push subscriptions and reminder delivery"
+        subtitle="Web Push subscriptions, daily smart nudges, and reminder delivery"
         meta={`${subscriptions.length} ${subscriptions.length === 1 ? "device" : "devices"}`}
       />
       <div className="mx-auto w-full max-w-2xl p-4 md:p-6">
@@ -39,6 +44,8 @@ export default async function NotificationsSettingsPage() {
           )}
           emailRemindersEnabled={user.emailRemindersEnabled ?? true}
           timezone={user.timezone || "UTC"}
+          initialNudgePreferences={initialNudgePreferences}
+          initialNudgePreview={initialNudgePreview}
         />
       </div>
     </div>

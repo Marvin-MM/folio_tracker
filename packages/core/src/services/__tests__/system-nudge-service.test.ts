@@ -1,0 +1,402 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { eq } from "drizzle-orm";
+import { migrate } from "drizzle-orm/libsql/migrator";
+import { ulid } from "ulidx";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDbConnection, type DbConnection } from "@repo/db/client";
+import { MIGRATIONS_DIR } from "@repo/db/migrations";
+import {
+  habitLogs,
+  habits,
+  habitTrackerSettings,
+  notifications,
+  pushSubscriptions,
+  systemNudgeLogs,
+  tasks,
+  userNudgePreferences,
+  users,
+} from "@repo/db/schema";
+import { RateLimitError } from "@repo/core/dal/errors";
+import { DrizzleNudgeRepository } from "@repo/core/dal/nudge-repository";
+import { InMemoryActivityTracker } from "@repo/core/providers/activity-tracker";
+import type {
+  NotificationChannel,
+  NotificationDispatchResult,
+  NotificationPayload,
+} from "@repo/core/providers/notification-channel";
+import { InMemoryRateLimiter } from "@repo/core/providers/redis/rate-limiter";
+import { SystemNudgeService } from "@repo/core/services/system-nudge-service";
+
+describe("SystemNudgeService integration, concurrency & strict push-only isolation", () => {
+  let tempDir: string;
+  let conn: DbConnection;
+  let repo: DrizzleNudgeRepository;
+
+  const fixedNowMs = Date.parse("2026-12-07T18:00:00.000Z");
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(path.join(tmpdir(), "folio-nudge-test-"));
+    conn = createDbConnection({
+      url: `file:${path.join(tempDir, "test.db")}`,
+    });
+    await migrate(conn.db, { migrationsFolder: MIGRATIONS_DIR });
+    repo = new DrizzleNudgeRepository(conn.db);
+  });
+
+  afterAll(() => {
+    conn.client.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    await conn.db.delete(systemNudgeLogs);
+    await conn.db.delete(userNudgePreferences);
+    await conn.db.delete(pushSubscriptions);
+    await conn.db.delete(notifications);
+    await conn.db.delete(habitTrackerSettings);
+    await conn.db.delete(habits);
+    await conn.db.delete(tasks);
+    await conn.db.delete(users);
+  });
+
+  async function seedUser(opts: {
+    email: string;
+    timezone?: string;
+    withPush?: boolean;
+    withHabit?: boolean;
+    eveningCheckinTime?: string | null;
+  }) {
+    const id = ulid();
+    await conn.db.insert(users).values({
+      id,
+      name: "Test User",
+      email: opts.email,
+      emailVerified: true,
+      timezone: opts.timezone ?? "UTC",
+      role: "user",
+    });
+
+    if (opts.withPush) {
+      await conn.db.insert(pushSubscriptions).values({
+        userId: id,
+        endpoint: `https://push.example.com/${id}`,
+        p256dh: "p256dh-key",
+        auth: "auth-key",
+      });
+    }
+
+    if (opts.withHabit) {
+      await conn.db.insert(habits).values({
+        userId: id,
+        title: "Read 20 Minutes",
+        cadenceType: "daily",
+        startDate: "2026-12-01",
+      });
+    }
+
+    if (opts.eveningCheckinTime) {
+      await conn.db.insert(habitTrackerSettings).values({
+        userId: id,
+        eveningCheckinTime: opts.eveningCheckinTime,
+      });
+    }
+
+    return id;
+  }
+
+  function makePushSpy(delivered = true) {
+    const payloads: NotificationPayload[] = [];
+    const send = vi.fn(
+      async (payload: NotificationPayload): Promise<NotificationDispatchResult> => {
+        payloads.push(payload);
+        // Simulate realistic async network latency to expose concurrency races
+        await new Promise((r) => setTimeout(r, 10));
+        return {
+          channel: "web_push",
+          delivered,
+          detail: delivered ? "Accepted" : "410 Gone",
+        };
+      }
+    );
+    const channel: NotificationChannel = { name: "web_push", send };
+    return { channel, send, payloads };
+  }
+
+  it("skips users with 0 push subscriptions and never writes to in-app notifications table", async () => {
+    const userId = await seedUser({
+      email: "nopush@example.com",
+      withPush: false,
+      withHabit: true,
+    });
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      rateLimiter: new InMemoryRateLimiter({ now: () => fixedNowMs }),
+      now: () => fixedNowMs,
+    });
+
+    const result = await service.dispatchForUser(userId, { nowMs: fixedNowMs });
+    expect(result).toMatchObject({
+      status: "skipped",
+      reason: "no_push_subscription",
+    });
+    expect(push.send).not.toHaveBeenCalled();
+
+    const bellRows = await conn.db.select().from(notifications);
+    expect(bellRows).toHaveLength(0);
+  });
+
+  it("suppresses system nudge when explicit eveningCheckinTime overlaps scheduled habits today", async () => {
+    const userId = await seedUser({
+      email: "overlap@example.com",
+      withPush: true,
+      withHabit: true,
+      eveningCheckinTime: "21:00",
+    });
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const result = await service.dispatchForUser(userId, { nowMs: fixedNowMs });
+    expect(result).toMatchObject({
+      status: "skipped",
+      reason: "explicit_evening_checkin_overlap",
+    });
+    expect(push.send).not.toHaveBeenCalled();
+  });
+
+  it("guarantees strictly ONE push and ONE system_nudge_logs row under concurrent dispatchForUser races", async () => {
+    const userId = await seedUser({
+      email: "race@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const [r1, r2] = await Promise.all([
+      service.dispatchForUser(userId, { nowMs: fixedNowMs }),
+      service.dispatchForUser(userId, { nowMs: fixedNowMs }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual(["already_claimed", "delivered"]);
+    expect(push.send).toHaveBeenCalledTimes(1);
+    expect(push.payloads[0]?.tag).toBe("daily-nudge");
+    expect(push.payloads[0]?.url).toContain("nudgeId=");
+
+    const logs = await conn.db
+      .select()
+      .from(systemNudgeLogs)
+      .where(eq(systemNudgeLogs.userId, userId));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.deliveryStatus).toBe("delivered");
+
+    // In-app notifications bell must remain strictly untouched
+    const bellRows = await conn.db.select().from(notifications);
+    expect(bellRows).toHaveLength(0);
+
+    // Backoff state incremented to streak 1 (+20h)
+    const prefs = await repo.getUserPreferences(userId);
+    expect(prefs?.ignoredStreak).toBe(1);
+    expect(prefs?.nextEligibleAt).toBe(fixedNowMs + 20 * 60 * 60 * 1000);
+    expect(prefs?.autoPausedAt).toBeNull();
+  });
+
+  it("marks failed_expired and does NOT increment ignoredStreak when all push endpoints expire", async () => {
+    const userId = await seedUser({
+      email: "expired@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    await repo.ensureUserPreferences(userId);
+    const push = makePushSpy(false);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const result = await service.dispatchForUser(userId, { nowMs: fixedNowMs });
+    expect(result.status).toBe("failed_expired");
+
+    const logs = await conn.db
+      .select()
+      .from(systemNudgeLogs)
+      .where(eq(systemNudgeLogs.userId, userId));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.deliveryStatus).toBe("failed_expired");
+
+    const prefs = await repo.getUserPreferences(userId);
+    expect(prefs?.ignoredStreak).toBe(0);
+    expect(prefs?.nextEligibleAt).toBeNull();
+  });
+
+  it("recordUserReturn resets ignoredStreak and autoPausedAt WITHOUT flipping manual enabled = false", async () => {
+    const userId = await seedUser({
+      email: "optout@example.com",
+      withPush: true,
+    });
+    await conn.db.insert(userNudgePreferences).values({
+      userId,
+      enabled: false,
+      ignoredStreak: 9,
+      nextEligibleAt: null,
+      autoPausedAt: fixedNowMs - 10_000,
+      updatedAt: fixedNowMs - 10_000,
+    });
+
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: makePushSpy(true).channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const updated = await service.recordUserReturn(userId);
+    expect(updated).toBe(true);
+
+    const prefs = await repo.getUserPreferences(userId);
+    expect(prefs?.ignoredStreak).toBe(0);
+    expect(prefs?.nextEligibleAt).toBeNull();
+    expect(prefs?.autoPausedAt).toBeNull();
+    // Crucial invariant: manual opt-out MUST stay false
+    expect(prefs?.enabled).toBe(false);
+  });
+
+  it("ensureUserPreferences defaults enabled = true on first enroll and preserves enabled = false on re-enroll", async () => {
+    const userId = await seedUser({
+      email: "reenroll@example.com",
+      withPush: true,
+    });
+
+    const first = await repo.ensureUserPreferences(userId);
+    expect(first.enabled).toBe(true);
+
+    await repo.updateUserPreferences(userId, { enabled: false }, fixedNowMs);
+
+    const afterReEnroll = await repo.ensureUserPreferences(userId);
+    expect(afterReEnroll.enabled).toBe(false);
+  });
+
+  it("rate-limits sendTestSystemNudge (5 / 5 min) and never writes to system_nudge_logs", async () => {
+    const userId = await seedUser({
+      email: "testpush@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      rateLimiter: new InMemoryRateLimiter({ now: () => fixedNowMs }),
+      now: () => fixedNowMs,
+    });
+
+    for (let i = 0; i < 5; i++) {
+      const out = await service.sendTestSystemNudge(userId);
+      expect(out.result.delivered).toBe(true);
+    }
+
+    await expect(service.sendTestSystemNudge(userId)).rejects.toBeInstanceOf(
+      RateLimitError
+    );
+
+    const logs = await conn.db.select().from(systemNudgeLogs);
+    expect(logs).toHaveLength(0);
+  });
+
+  it("returns anonymized dry-run aggregates with zero PII or workspace titles", async () => {
+    const userId = await seedUser({
+      email: "pii@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    await conn.db.insert(tasks).values({
+      userId,
+      title: "TOP_SECRET_ACQUISITION_PLAN",
+      status: "todo",
+      dueAt: fixedNowMs,
+    });
+
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: makePushSpy(true).channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs - 5 * 60 * 1000, // 17:55 UTC -> next tick 18:00 UTC
+    });
+
+    const dryRun = await service.runAdminDryRun();
+    expect(dryRun.totalPushUsers).toBe(1);
+    expect(dryRun.eligibleNextTick).toBe(1);
+
+    const serialized = JSON.stringify(dryRun);
+    expect(serialized).not.toContain("pii@example.com");
+    expect(serialized).not.toContain("TOP_SECRET_ACQUISITION_PLAN");
+    expect(serialized).not.toContain("Read 20 Minutes");
+    expect(serialized).not.toContain(userId);
+  });
+
+  it("pre-filters off-hour users in dispatchBatchPage without calling loadUserNudgeContext", async () => {
+    // At 18:00 UTC, an America/New_York (EST UTC-5 -> 13:00) user with smart default (9/18) is off-hour
+    await seedUser({
+      email: "offhour@example.com",
+      timezone: "America/New_York",
+      withPush: true,
+      withHabit: true,
+    });
+    const loadSpy = vi.spyOn(repo, "loadUserNudgeContext");
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const batch = await service.dispatchBatchPage({ nowMs: fixedNowMs });
+    expect(batch.candidatesChecked).toBe(1);
+    expect(batch.skipped).toBe(1);
+    expect(batch.delivered).toBe(0);
+    expect(loadSpy).not.toHaveBeenCalled();
+    loadSpy.mockRestore();
+  });
+
+  it("does not nag about a habit already explicitly logged as missed today", async () => {
+    const userId = await seedUser({
+      email: "missed@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    const [habit] = await conn.db
+      .select({ id: habits.id })
+      .from(habits)
+      .where(eq(habits.userId, userId));
+    await conn.db.insert(habitLogs).values({
+      habitId: habit!.id,
+      userId,
+      dateKey: "2026-12-07",
+      status: "missed",
+    });
+
+    const context = await repo.loadUserNudgeContext(userId, fixedNowMs);
+    expect(context?.snapshot.habits.scheduledTodayCount).toBe(1);
+    expect(context?.snapshot.habits.remainingTodayCount).toBe(0);
+    expect(context?.snapshot.habits.doneTodayCount).toBe(0);
+  });
+});
