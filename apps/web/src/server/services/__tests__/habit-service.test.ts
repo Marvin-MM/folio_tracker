@@ -321,6 +321,8 @@ describe("HabitService ACID sync, tenant isolation, bulk import, and habit nudge
       upsertAliasesBatch: habitRepo.upsertAliasesBatch.bind(habitRepo),
       listMonthRosterHabitIds:
         habitRepo.listMonthRosterHabitIds.bind(habitRepo),
+      listAllMonthRostersForUser:
+        habitRepo.listAllMonthRostersForUser.bind(habitRepo),
       hasAnyMonthRosterForUser:
         habitRepo.hasAnyMonthRosterForUser.bind(habitRepo),
       findLatestMonthRosterBefore:
@@ -346,6 +348,7 @@ describe("HabitService ACID sync, tenant isolation, bulk import, and habit nudge
       rebalanceHabitPositions:
         habitRepo.rebalanceHabitPositions.bind(habitRepo),
       listLogsForRange: habitRepo.listLogsForRange.bind(habitRepo),
+      listAllLogsForUser: habitRepo.listAllLogsForUser.bind(habitRepo),
       listLogsForUsersInRange: habitRepo.listLogsForUsersInRange.bind(habitRepo),
       listLogNotesForRange: habitRepo.listLogNotesForRange.bind(habitRepo),
       getLogForHabitDay: habitRepo.getLogForHabitDay.bind(habitRepo),

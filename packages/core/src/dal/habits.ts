@@ -222,6 +222,10 @@ export interface HabitRepository {
     yearMonth: string,
     executor?: DbExecutor
   ): Promise<string[]>;
+  listAllMonthRostersForUser(
+    userId: string,
+    executor?: DbExecutor
+  ): Promise<Array<{ yearMonth: string; habitId: string }>>;
   hasAnyMonthRosterForUser(
     userId: string,
     executor?: DbExecutor
@@ -260,6 +264,11 @@ export interface HabitRepository {
     userId: string,
     startDateKey: string,
     endDateKey: string,
+    executor?: DbExecutor
+  ): Promise<HabitLogRecord[]>;
+  listAllLogsForUser(
+    userId: string,
+    options?: { startDateKey?: string; endDateKey?: string },
     executor?: DbExecutor
   ): Promise<HabitLogRecord[]>;
   listLogsForUsersInRange(
@@ -741,6 +750,20 @@ export class DrizzleHabitRepository implements HabitRepository {
     return rows.map((row) => row.habitId);
   }
 
+  async listAllMonthRostersForUser(
+    userId: string,
+    executor: DbExecutor = this.database
+  ): Promise<Array<{ yearMonth: string; habitId: string }>> {
+    return executor
+      .select({
+        yearMonth: habitMonthRosters.yearMonth,
+        habitId: habitMonthRosters.habitId,
+      })
+      .from(habitMonthRosters)
+      .where(eq(habitMonthRosters.userId, userId))
+      .orderBy(asc(habitMonthRosters.yearMonth), asc(habitMonthRosters.habitId));
+  }
+
   async hasAnyMonthRosterForUser(
     userId: string,
     executor: DbExecutor = this.database
@@ -947,6 +970,25 @@ export class DrizzleHabitRepository implements HabitRepository {
           lte(habitLogs.dateKey, endDateKey)
         )
       )
+      .orderBy(asc(habitLogs.dateKey), asc(habitLogs.id));
+  }
+
+  async listAllLogsForUser(
+    userId: string,
+    options?: { startDateKey?: string; endDateKey?: string },
+    executor: DbExecutor = this.database
+  ): Promise<HabitLogRecord[]> {
+    const conditions = [eq(habitLogs.userId, userId)];
+    if (options?.startDateKey) {
+      conditions.push(gte(habitLogs.dateKey, options.startDateKey));
+    }
+    if (options?.endDateKey) {
+      conditions.push(lte(habitLogs.dateKey, options.endDateKey));
+    }
+    return executor
+      .select()
+      .from(habitLogs)
+      .where(and(...conditions))
       .orderBy(asc(habitLogs.dateKey), asc(habitLogs.id));
   }
 

@@ -1,6 +1,12 @@
 import { fromZonedTime } from "date-fns-tz";
 import { ulid } from "ulidx";
+import { isValidIanaTimezone } from "./user-preferences-service";
 import { isFeatureEnabled } from "../config/features";
+import {
+  buildHabitExport,
+  type HabitExportOptions,
+  type HabitExportResult,
+} from "@repo/core/domain/habit-export";
 import { getJournalPromptForDate } from "@repo/core/domain/journal-prompts";
 import {
   computeHabitRate,
@@ -3500,6 +3506,69 @@ export class HabitService {
       evolution,
       warnings,
     };
+  }
+
+  /**
+   * Exports the authenticated user's habit history and catalog in either
+   * multi-sheet `.xlsx` (1 worksheet per month matching Folio's History
+   * Importer + optional Overview analytics & native Excel charts) or `.csv`.
+   */
+  async exportHabits(
+    userId: string,
+    timezone: string,
+    options: HabitExportOptions
+  ): Promise<HabitExportResult> {
+    const tz = isValidIanaTimezone(timezone) ? timezone : "UTC";
+    const todayDateKey = getLocalDateKey(this.now(), tz);
+
+    let startDateKey: string | undefined;
+    let endDateKey: string | undefined;
+    if (options.scope === "month") {
+      const targetMonth =
+        options.month && isValidYearMonth(options.month)
+          ? options.month
+          : todayDateKey.slice(0, 7);
+      const [yStr, mStr] = targetMonth.split("-");
+      const days = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+      startDateKey = `${targetMonth}-01`;
+      endDateKey = `${targetMonth}-${String(days).padStart(2, "0")}`;
+    } else if (options.scope === "year") {
+      const targetYear =
+        options.year && /^\d{4}$/.test(options.year)
+          ? options.year
+          : todayDateKey.slice(0, 4);
+      startDateKey = `${targetYear}-01-01`;
+      endDateKey = `${targetYear}-12-31`;
+    }
+
+    const [settings, allHabits, allLogs, rosterRows] = await Promise.all([
+      this.habits.getOrCreateSettings(userId),
+      this.habits.listHabitsForUser(userId, { includeArchived: true }),
+      this.habits.listAllLogsForUser(userId, { startDateKey, endDateKey }),
+      this.habits.listAllMonthRostersForUser(userId),
+    ]);
+
+    const monthRosters = new Map<string, Set<string>>();
+    for (const row of rosterRows) {
+      let set = monthRosters.get(row.yearMonth);
+      if (!set) {
+        set = new Set<string>();
+        monthRosters.set(row.yearMonth, set);
+      }
+      set.add(row.habitId);
+    }
+
+    return buildHabitExport(
+      {
+        habits: allHabits,
+        logs: allLogs,
+        monthRosters,
+        timezone: tz,
+        todayDateKey,
+        weekStartsOn: (settings.weekStartsOn === 0 ? 0 : 1) as 0 | 1,
+      },
+      options
+    );
   }
 }
 

@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   FileSpreadsheet,
   ListChecks,
   Lock,
@@ -95,6 +96,13 @@ const BulkImportHistoryDialog = dynamic(
   () =>
     import("@/components/habits/bulk-import-history-dialog").then(
       (mod) => mod.BulkImportHistoryDialog
+    ),
+  { ssr: false }
+);
+const ExportHabitsDialog = dynamic(
+  () =>
+    import("@/components/habits/export-habits-dialog").then(
+      (mod) => mod.ExportHabitsDialog
     ),
   { ssr: false }
 );
@@ -219,6 +227,7 @@ export function HabitsWorkspaceView({
   const [createOpen, setCreateOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [rosterSession, setRosterSession] = useState(0);
   const [rosterInitialIds, setRosterInitialIds] = useState<string[]>([]);
@@ -660,6 +669,15 @@ export function HabitsWorkspaceView({
           todayDateKey={workspace.todayDateKey}
         />
       ) : null}
+      {exportOpen ? (
+        <ExportHabitsDialog
+          open={exportOpen}
+          onOpenChange={setExportOpen}
+          currentYearMonth={workspace.yearMonth}
+          currentMonthLabel={analytics.calendar.monthLabel}
+          habitCount={workspace.allHabits.length}
+        />
+      ) : null}
       {rosterOpen ? (
         <ManageMonthRosterDialog
           key={`${workspace.yearMonth}-${rosterSession}`}
@@ -865,6 +883,17 @@ export function HabitsWorkspaceView({
           >
             <FileSpreadsheet className="size-3.5" />
             Import History
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setExportOpen(true)}
+            data-testid="open-export-habits-btn"
+            className="mira-row gap-1.5 border-border bg-card px-2.5 text-xs"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            Export
           </Button>
           <Button
             type="button"
