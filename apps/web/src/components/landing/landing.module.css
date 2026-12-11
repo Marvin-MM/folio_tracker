@@ -826,8 +826,8 @@
 }
 .pandaMascotWrap {
   position: relative;
-  width: 144px;
-  height: 144px;
+  width: 112px;
+  height: 112px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -835,14 +835,14 @@
   background: radial-gradient(circle at 50% 44%, var(--wash) 0%, transparent 72%);
 }
 .pandaFallbackStage {
-  width: 144px;
-  height: 144px;
+  width: 112px;
+  height: 112px;
   display: grid;
   place-items: center;
 }
 .pandaFallbackImg {
-  width: 116px;
-  height: 116px;
+  width: 84px;
+  height: 84px;
   object-fit: contain;
 }
 .pandaStageMeta {

@@ -40,8 +40,6 @@ import { HabitRolloverDiffCard } from "./cards/habit-rollover-diff-card";
 import { OperationDraftCard } from "./cards/operation-draft-card";
 import { WorkspaceChangeCard } from "./cards/workspace-change-card";
 import { WorkspaceBundleCard } from "./cards/workspace-bundle-card";
-import { WorkspaceAnalyticsCard } from "./cards/workspace-analytics-card";
-import { VisualReportCard } from "./cards/visual-report-card";
 import { TaskAndNoteProposalCard } from "./cards/task-and-note-proposal-card";
 import { ProposalCardFooter } from "./cards/proposal-card-footer";
 import { PandaIcon } from "./panda-icon";
@@ -54,13 +52,27 @@ import {
   type ClientProposalRuntimeState,
 } from "./use-agent-chat";
 
+const WorkspaceAnalyticsCard = dynamic(
+  () =>
+    import("./cards/workspace-analytics-card").then(
+      (mod) => mod.WorkspaceAnalyticsCard
+    ),
+  { ssr: false }
+);
+
+const VisualReportCard = dynamic(
+  () =>
+    import("./cards/visual-report-card").then((mod) => mod.VisualReportCard),
+  { ssr: false }
+);
+
 const Panda3DMascot = dynamic(
   () => import("./panda-3d-mascot").then((mod) => mod.Panda3DMascot),
   {
     ssr: false,
     loading: () => (
-      <div className="inline-flex size-[152px] items-center justify-center">
-        <PandaIcon size={108} />
+      <div className="inline-flex size-[104px] items-center justify-center">
+        <PandaIcon size={76} />
       </div>
     ),
   }
@@ -193,7 +205,7 @@ export function AssistantDrawer({
   const approval = useQuery({
     queryKey: approvalKey,
     enabled: open,
-    staleTime: 0,
+    staleTime: 30_000,
     queryFn: ({ signal }) => assistantPreference(undefined, signal),
   });
   const saveApproval = useMutation({
@@ -754,9 +766,9 @@ export function AssistantDrawer({
         {messages.length === 0 ? (
           <div className="flex flex-col space-y-4 py-2">
             {/* Centered 3D Panda Mascot + Welcoming Copy */}
-            <div className="flex flex-col items-center text-center pt-1">
-              <Panda3DMascot size={152} />
-              <div className="mt-1 space-y-1">
+            <div className="flex flex-col items-center pt-0.5 text-center">
+              <Panda3DMascot size={104} />
+              <div className="mt-0.5 space-y-1">
                 <p className="text-sm font-semibold tracking-tight text-foreground">
                   Meet Panda
                 </p>

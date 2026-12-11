@@ -173,6 +173,26 @@ export function WorkspaceShell({
     if (state.assistantDrawerOpen) setAssistantMounted(true);
   }), []);
 
+  // Warm Panda drawer + 3D mascot chunks during browser idle time so opening
+  // Panda via click or ⌘J renders instantaneously with zero cold-chunk stall.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const warm = () => {
+      void import("@/components/agent/assistant-drawer");
+      void import("@/components/agent/panda-3d-mascot");
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const id = w.requestIdleCallback(warm, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 900);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // Align client Zustand rail state with SSR cookie without triggering 220px -> 52px CLS
   useEffect(() => {
     const syncHydrated = () => {

@@ -34,8 +34,8 @@ const Panda3DMascot = dynamic(
         <img
           src="/panda.png"
           alt=""
-          width={116}
-          height={116}
+          width={84}
+          height={84}
           className={s.pandaFallbackImg}
         />
       </div>
@@ -234,7 +234,7 @@ export function PandaShowcase() {
         <div className={s.pandaLeft}>
           <div className={s.pandaStage}>
             <div className={s.pandaMascotWrap}>
-              <Panda3DMascot size={144} />
+              <Panda3DMascot size={112} />
             </div>
             <div className={s.pandaStageMeta}>
               <span className={s.pandaLivePill}>
