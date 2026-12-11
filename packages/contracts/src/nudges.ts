@@ -139,3 +139,70 @@ export interface AdminNudgeDryRunDto {
   suppressedByReason: Partial<Record<NudgeSuppressionReason, number>>;
   predictedByCategory: Partial<Record<SystemNudgeCategory, number>>;
 }
+
+export interface UserNudgeStatusDto {
+  eligibleNow: boolean;
+  reason: NudgeSuppressionReason | null;
+  localDateKey: string;
+  localHour: number;
+  targetLocalHour: number;
+  timezone: string;
+  lastActiveAt: number | null;
+  lastDeliveredAt: number | null;
+  deliveredTodayAt: number | null;
+  explicitEveningCheckinTime: string | null;
+}
+
+export type CronJobId =
+  | "system-daily-nudge-dispatcher"
+  | "habit-nudge-dispatcher"
+  | "reconcile-undispatched-reminders"
+  | "habit-review-digest-cron"
+  | "far-future-reminder-sweeper"
+  | "operation-staleness-audit-cron";
+
+export interface AdminCronHeartbeatDto {
+  jobId: CronJobId;
+  schedule: string;
+  lastRunAt: number | null;
+  status: "ok" | "error" | "never";
+  summary: string | null;
+}
+
+export interface AdminPipelineDiagnosticsDto {
+  generatedAtMs: number;
+  inngest: {
+    mode: "cloud" | "dev";
+    hasEventKey: boolean;
+    hasSigningKey: boolean;
+    inngestDevEnvSet: boolean;
+    vercelEnv: string | null;
+    concurrencyLimit: number;
+    cronConcurrencyLimit: number;
+  };
+  vapidStatus: "ready" | "missing" | "invalid";
+  redisBackend: "upstash" | "local_redis" | "memory";
+  reminders: {
+    scheduledUpcomingCount: number;
+    overdueScheduledCount: number;
+    undispatchedCount: number;
+    activePushSubscriptionsCount: number;
+  };
+  cronHeartbeats: AdminCronHeartbeatDto[];
+}
+
+export interface AdminManualTickResultDto {
+  executedAtMs: number;
+  candidatesChecked: number;
+  delivered: number;
+  failedExpired: number;
+  skipped: number;
+  alreadyClaimed: number;
+  transientErrors: number;
+}
+
+export interface AdminReconcileRemindersResultDto {
+  executedAtMs: number;
+  reconciledReminders: number;
+  reconciledNotifications: number;
+}

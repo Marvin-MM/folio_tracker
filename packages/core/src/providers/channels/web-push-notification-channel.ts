@@ -13,6 +13,11 @@ import type {
 
 export type VapidStatus = "ready" | "missing" | "invalid";
 
+export interface PushSendOptions {
+  ttlSeconds?: number;
+  urgency?: "very-low" | "low" | "normal" | "high";
+}
+
 export interface PushTransport {
   configuration(): VapidStatus;
   send(
@@ -20,7 +25,8 @@ export interface PushTransport {
       endpoint: string;
       keys: { p256dh: string; auth: string };
     },
-    serializedPayload: string
+    serializedPayload: string,
+    options?: PushSendOptions
   ): Promise<void>;
 }
 
@@ -71,12 +77,17 @@ export class WebPushTransport implements PushTransport {
       endpoint: string;
       keys: { p256dh: string; auth: string };
     },
-    serializedPayload: string
+    serializedPayload: string,
+    options?: PushSendOptions
   ): Promise<void> {
     if (this.configuration() !== "ready") {
       throw new Error("VAPID credentials are not configured.");
     }
-    await sendNotification(subscription, serializedPayload, { timeout: 10_000 });
+    await sendNotification(subscription, serializedPayload, {
+      timeout: 10_000,
+      TTL: options?.ttlSeconds ?? 43_200,
+      urgency: options?.urgency ?? "high",
+    });
   }
 }
 
@@ -128,6 +139,15 @@ export class WebPushNotificationChannel implements NotificationChannel {
       deliveryKey: payload.deliveryKey,
     });
 
+    const isSystemNudge =
+      payload.type === "system_nudge" || payload.type === "system_nudge_test";
+    const sendOptions: PushSendOptions = {
+      // 12h TTL ensures mobile devices waking from Doze/standby still receive deliveries.
+      // Explicit reminders use high urgency; daily nudges use normal urgency.
+      ttlSeconds: isSystemNudge ? 21_600 : 43_200,
+      urgency: isSystemNudge ? "normal" : "high",
+    };
+
     const settled = await Promise.allSettled(
       subscriptions.map((sub) =>
         this.transport.send(
@@ -135,7 +155,8 @@ export class WebPushNotificationChannel implements NotificationChannel {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
-          serialized
+          serialized,
+          sendOptions
         )
       )
     );

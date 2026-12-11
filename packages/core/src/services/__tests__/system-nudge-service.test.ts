@@ -399,4 +399,73 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     expect(context?.snapshot.habits.remainingTodayCount).toBe(0);
     expect(context?.snapshot.habits.doneTodayCount).toBe(0);
   });
+
+  it("releases transient claimed slot on push network error so a later hourly tick retries cleanly", async () => {
+    const userId = await seedUser({
+      email: "transient@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    let shouldThrow = true;
+    const send = vi.fn(async (): Promise<NotificationDispatchResult> => {
+      if (shouldThrow) throw new Error("Transient 503 push failure");
+      return { channel: "web_push", delivered: true, detail: "Accepted" };
+    });
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: { name: "web_push", send },
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const first = await service.dispatchForUser(userId, { nowMs: fixedNowMs });
+    expect(first.status).toBe("transient_error");
+
+    // Claimed row was released so 19:00 catch-up tick delivers cleanly
+    shouldThrow = false;
+    const retryMs = fixedNowMs + 60 * 60 * 1000;
+    const second = await service.dispatchForUser(userId, { nowMs: retryMs });
+    expect(second.status).toBe("delivered");
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("pre-filters already-nudged users in dispatchBatchPage and exposes accurate delivery status & pipeline diagnostics", async () => {
+    const userId = await seedUser({
+      email: "status@example.com",
+      withPush: true,
+      withHabit: true,
+    });
+    const push = makePushSpy(true);
+    const service = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      now: () => fixedNowMs,
+    });
+
+    const beforeStatus = await service.getUserDeliveryStatus(userId);
+    expect(beforeStatus.eligibleNow).toBe(true);
+    expect(beforeStatus.targetLocalHour).toBe(18);
+
+    const batch1 = await service.dispatchBatchPage({ nowMs: fixedNowMs });
+    expect(batch1.delivered).toBe(1);
+
+    const loadSpy = vi.spyOn(repo, "loadUserNudgeContext");
+    const batch2 = await service.dispatchBatchPage({
+      nowMs: fixedNowMs + 60 * 60 * 1000,
+    });
+    expect(batch2.delivered).toBe(0);
+    expect(batch2.skipped).toBe(1);
+    expect(loadSpy).not.toHaveBeenCalled();
+    loadSpy.mockRestore();
+
+    const afterStatus = await service.getUserDeliveryStatus(userId);
+    expect(afterStatus.eligibleNow).toBe(false);
+    expect(afterStatus.reason).toBe("already_sent_today");
+    expect(afterStatus.deliveredTodayAt).toBe(fixedNowMs);
+
+    const diagnostics = await service.getAdminPipelineDiagnostics();
+    expect(diagnostics.reminders.activePushSubscriptionsCount).toBe(1);
+    expect(diagnostics.cronHeartbeats.length).toBeGreaterThanOrEqual(4);
+  });
 });

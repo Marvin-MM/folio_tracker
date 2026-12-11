@@ -2,6 +2,7 @@ import {
   INNGEST_CRON_CONCURRENCY,
   inngest,
 } from "@repo/core/inngest-client";
+import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import {
   DEFAULT_SWEEPER_BATCH_SIZE,
   reminderService,
@@ -21,15 +22,29 @@ export const farFutureReminderSweeperFn = inngest.createFunction(
     retries: 4,
     triggers: [{ cron: "0 0 * * *" }],
   },
-  async ({ step }) => {
+  async ({ event, step }) => {
+    const tickNowMs = event.ts ?? Date.now();
     let totalPromoted = 0;
     let batchNumber = 0;
 
     while (batchNumber < MAX_BATCHES_PER_INVOCATION) {
       batchNumber += 1;
-      const promotedInBatch = await step.run(`batch-${batchNumber}`, async () =>
-        reminderService.sweepFarFutureReminders(DEFAULT_SWEEPER_BATCH_SIZE)
-      );
+      const promotedInBatch = await step.run(`batch-${batchNumber}`, async () => {
+        const promoted = await reminderService.sweepFarFutureReminders(
+          DEFAULT_SWEEPER_BATCH_SIZE
+        );
+        if (promoted < DEFAULT_SWEEPER_BATCH_SIZE) {
+          await defaultCronHeartbeatTracker.record(
+            "far-future-reminder-sweeper",
+            {
+              status: "ok",
+              nowMs: tickNowMs,
+              summary: `promoted=${totalPromoted + promoted}`,
+            }
+          );
+        }
+        return promoted;
+      });
 
       totalPromoted += promotedInBatch;
       if (promotedInBatch < DEFAULT_SWEEPER_BATCH_SIZE) {

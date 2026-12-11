@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useState, useTransition } from "react";
+import { formatInTimeZone } from "date-fns-tz";
 import {
   BellRing,
+  Clock,
   EyeOff,
   Loader2,
   PauseCircle,
@@ -16,6 +18,7 @@ import type {
   NudgeTone,
   SystemNudgeCategory,
   UserNudgePreferencesDto,
+  UserNudgeStatusDto,
 } from "@repo/contracts";
 import {
   resumeDailyNudgesAction,
@@ -59,19 +62,62 @@ function formatHourOption(hour: number): string {
 export interface DailySmartNudgesCardProps {
   initialPreferences: UserNudgePreferencesDto;
   initialPreview: NudgePreviewDto;
+  initialStatus?: UserNudgeStatusDto;
   hasActivePushSubscription: boolean;
   timezone: string;
+}
+
+function describeDeliveryStatus(
+  status: UserNudgeStatusDto,
+  timezone: string
+): string {
+  const windowRange = `${formatHourOption(status.targetLocalHour)}–21:59`;
+  if (status.eligibleNow) {
+    return `Ready to deliver in today's ${windowRange} window (${timezone}).`;
+  }
+  switch (status.reason) {
+    case "no_push_subscription":
+      return "Enable Web Push above on at least one device so automated nudges can arrive.";
+    case "manually_disabled":
+      return "Daily smart nudges are turned off.";
+    case "fatigue_auto_paused":
+      return "Auto-paused due to unopened nudges. Click Resume above or open Folio to restart.";
+    case "already_sent_today":
+      return status.deliveredTodayAt
+        ? `Today's daily nudge was already sent at ${formatInTimeZone(status.deliveredTodayAt, timezone, "HH:mm")}.`
+        : "Today's daily nudge slot has already been used.";
+    case "quiet_hours":
+      return `Quiet hours active (22:00–07:00). Next delivery window opens at ${formatHourOption(status.targetLocalHour)}.`;
+    case "hour_mismatch":
+      return `Scheduled window starts at ${formatHourOption(status.targetLocalHour)} (${windowRange} ${timezone}).`;
+    case "recently_active":
+      return `Waiting until you've been inactive for 3h (will still deliver anytime through 21:59 ${timezone}).`;
+    case "fatigue_backoff_active":
+      return "Spacing out alerts while prior nudges were unopened. Active use resets this automatically.";
+    case "explicit_evening_checkin_overlap":
+      return status.explicitEveningCheckinTime
+        ? `Suppressed today because your Evening Habit Check-In (${status.explicitEveningCheckinTime}) already covers today's scheduled habits.`
+        : "Suppressed today while your Evening Habit Check-In covers scheduled habits.";
+    case "no_candidate":
+      return "Everything for today is already complete — Folio stays quiet on finished days.";
+    default:
+      return `Daily delivery window: ${windowRange} (${timezone}).`;
+  }
 }
 
 export function DailySmartNudgesCard({
   initialPreferences,
   initialPreview,
+  initialStatus,
   hasActivePushSubscription,
   timezone,
 }: DailySmartNudgesCardProps) {
   const [prefs, setPrefs] =
     useState<UserNudgePreferencesDto>(initialPreferences);
   const [preview, setPreview] = useState<NudgePreviewDto>(initialPreview);
+  const [status, setStatus] = useState<UserNudgeStatusDto | undefined>(
+    initialStatus
+  );
   const latestPrefsRef = useRef<UserNudgePreferencesDto>(initialPreferences);
   const saveSeqRef = useRef(0);
   const [isSaving, startSaveTransition] = useTransition();
@@ -134,6 +180,7 @@ export function DailySmartNudgesCard({
       latestPrefsRef.current = res.data.preferences;
       setPrefs(res.data.preferences);
       setPreview(res.data.preview);
+      if (res.data.status) setStatus(res.data.status);
     });
   };
 
@@ -146,6 +193,7 @@ export function DailySmartNudgesCard({
       }
       latestPrefsRef.current = res.data.preferences;
       setPrefs(res.data.preferences);
+      if (res.data.status) setStatus(res.data.status);
       toast.success("Daily smart nudges resumed.");
     });
   };
@@ -306,7 +354,7 @@ export function DailySmartNudgesCard({
             <p className="text-[11px] text-muted-foreground">
               {preview.hasEveningCheckinOverlap
                 ? "Suppressed on days your Evening Habit Check-In covers scheduled habits."
-                : "Quiet hours (22:00–07:00) and active sessions are always respected."}
+                : "Delivers from this hour through 21:59 once you're away for 3h (1/day max)."}
             </p>
           </div>
 
@@ -350,6 +398,31 @@ export function DailySmartNudgesCard({
           onCheckedChange={(checked) => commitUpdate({ privacyMode: checked })}
           className="bg-background"
         />
+
+        {status ? (
+          <div
+            data-testid="nudge-delivery-status"
+            className="flex items-start gap-2 rounded-md border border-border bg-background px-3 py-2 text-[11px] text-muted-foreground"
+          >
+            <Clock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="font-medium text-foreground">
+                Current Engine Status
+              </p>
+              <p>{describeDeliveryStatus(status, timezone)}</p>
+              {status.lastDeliveredAt ? (
+                <p className="mono-tabular text-[10px] text-muted-foreground">
+                  Last automated nudge:{" "}
+                  {formatInTimeZone(
+                    status.lastDeliveredAt,
+                    timezone,
+                    "MMM d, yyyy · HH:mm"
+                  )}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
 
         <div
           aria-live="polite"

@@ -207,7 +207,10 @@ export const scheduleReminderFn = inngest.createFunction(
     ],
   },
   async ({ event, step }) => {
-    await step.sleepUntil("wait-until-due", new Date(event.data.remindAt));
+    const dueAtMs = event.data.remindAt;
+    if (Number.isFinite(dueAtMs) && dueAtMs > (event.ts ?? Date.now()) + 2_000) {
+      await step.sleepUntil("wait-until-due", new Date(dueAtMs));
+    }
 
     return executeScheduledReminderDelivery(event.data, {
       runStep: async <T>(stepId: string, fn: () => Promise<T>): Promise<T> =>

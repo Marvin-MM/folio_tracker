@@ -75,7 +75,15 @@ export interface PushCandidateUserRow {
   userId: string;
   email: string;
   timezone: string;
+  hasActiveHabits: boolean;
   prefs: NudgePreferenceSnapshot;
+}
+
+export interface ReminderPipelineCounts {
+  scheduledUpcomingCount: number;
+  overdueScheduledCount: number;
+  undispatchedCount: number;
+  activePushSubscriptionsCount: number;
 }
 
 export interface UserNudgeContextData {
@@ -138,6 +146,12 @@ export interface NudgeRepository {
     nowMs: number
   ): Promise<void>;
   markNudgeFailedExpired(userId: string, logId: string): Promise<void>;
+  releaseTransientClaim(userId: string, logId: string): Promise<void>;
+  listRecentClaimedDateKeysByUsers(
+    userIds: readonly string[],
+    sinceMs: number
+  ): Promise<Map<string, Set<string>>>;
+  getReminderPipelineCounts(nowMs?: number): Promise<ReminderPipelineCounts>;
   markNudgeOpened(
     userId: string,
     nudgeId: string,
@@ -356,6 +370,7 @@ export class DrizzleNudgeRepository implements NudgeRepository {
         userId: users.id,
         email: users.email,
         timezone: users.timezone,
+        hasActiveHabits: sql<number>`EXISTS (SELECT 1 FROM ${habits} WHERE ${habits.userId} = ${users.id} AND ${habits.isArchived} = 0)`,
         enabled: userNudgePreferences.enabled,
         preferredLocalHour: userNudgePreferences.preferredLocalHour,
         tone: userNudgePreferences.tone,
@@ -374,6 +389,7 @@ export class DrizzleNudgeRepository implements NudgeRepository {
       userId: row.userId,
       email: row.email,
       timezone: normalizeTimezone(row.timezone),
+      hasActiveHabits: Boolean(row.hasActiveHabits),
       prefs: {
         enabled: row.enabled ?? true,
         preferredLocalHour: row.preferredLocalHour ?? null,
@@ -404,6 +420,7 @@ export class DrizzleNudgeRepository implements NudgeRepository {
         userId: users.id,
         email: users.email,
         timezone: users.timezone,
+        hasActiveHabits: sql<number>`EXISTS (SELECT 1 FROM ${habits} WHERE ${habits.userId} = ${users.id} AND ${habits.isArchived} = 0)`,
         enabled: userNudgePreferences.enabled,
         preferredLocalHour: userNudgePreferences.preferredLocalHour,
         tone: userNudgePreferences.tone,
@@ -422,6 +439,7 @@ export class DrizzleNudgeRepository implements NudgeRepository {
       userId: row.userId,
       email: row.email,
       timezone: normalizeTimezone(row.timezone),
+      hasActiveHabits: Boolean(row.hasActiveHabits),
       prefs: {
         enabled: row.enabled ?? true,
         preferredLocalHour: row.preferredLocalHour ?? null,
@@ -1159,6 +1177,94 @@ export class DrizzleNudgeRepository implements NudgeRepository {
           )
         )
     );
+  }
+
+  async releaseTransientClaim(userId: string, logId: string): Promise<void> {
+    await withDbRetry(() =>
+      this.database
+        .delete(systemNudgeLogs)
+        .where(
+          and(
+            eq(systemNudgeLogs.id, logId),
+            eq(systemNudgeLogs.userId, userId),
+            eq(systemNudgeLogs.deliveryStatus, "claimed")
+          )
+        )
+    );
+  }
+
+  async listRecentClaimedDateKeysByUsers(
+    userIds: readonly string[],
+    sinceMs: number
+  ): Promise<Map<string, Set<string>>> {
+    const out = new Map<string, Set<string>>();
+    if (userIds.length === 0) return out;
+    const uniqueIds = Array.from(new Set(userIds));
+    const rows = await this.database
+      .select({
+        userId: systemNudgeLogs.userId,
+        localDateKey: systemNudgeLogs.localDateKey,
+      })
+      .from(systemNudgeLogs)
+      .where(
+        and(
+          inArray(systemNudgeLogs.userId, uniqueIds),
+          gte(systemNudgeLogs.sentAt, sinceMs)
+        )
+      );
+    for (const row of rows) {
+      let set = out.get(row.userId);
+      if (!set) {
+        set = new Set<string>();
+        out.set(row.userId, set);
+      }
+      set.add(row.localDateKey);
+    }
+    return out;
+  }
+
+  async getReminderPipelineCounts(
+    nowMs = Date.now()
+  ): Promise<ReminderPipelineCounts> {
+    const overdueCutoffMs = nowMs - 2 * 60 * 1000;
+    const [upcomingRows, overdueRows, undispatchedRows, pushRows] =
+      await Promise.all([
+        this.database
+          .select({ total: count() })
+          .from(reminders)
+          .where(
+            and(
+              inArray(reminders.status, ["scheduled", "pending_far", "snoozed"]),
+              gt(reminders.remindAt, overdueCutoffMs)
+            )
+          ),
+        this.database
+          .select({ total: count() })
+          .from(reminders)
+          .where(
+            and(
+              eq(reminders.status, "scheduled"),
+              lte(reminders.remindAt, overdueCutoffMs)
+            )
+          ),
+        this.database
+          .select({ total: count() })
+          .from(reminders)
+          .where(
+            and(
+              eq(reminders.status, "scheduled"),
+              isNull(reminders.dispatchedAt)
+            )
+          ),
+        this.database.select({ total: count() }).from(pushSubscriptions),
+      ]);
+
+    return {
+      scheduledUpcomingCount: Number(upcomingRows[0]?.total ?? 0),
+      overdueScheduledCount: Number(overdueRows[0]?.total ?? 0),
+      undispatchedCount: Number(undispatchedRows[0]?.total ?? 0),
+      activePushSubscriptionsCount: Number(pushRows[0]?.total ?? 0),
+    };
   }
 
   async markNudgeOpened(

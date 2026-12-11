@@ -272,7 +272,7 @@ export function evaluateNudgeEligibility(
   if (localHour < NUDGE_QUIET_END_HOUR || localHour >= NUDGE_QUIET_START_HOUR) {
     return reject("quiet_hours");
   }
-  if (localHour !== targetLocalHour) {
+  if (localHour < targetLocalHour) {
     return reject("hour_mismatch");
   }
   if (input.hasNudgeForToday) {

@@ -12,6 +12,7 @@ import {
 import type {
   NudgePreviewDto,
   UserNudgePreferencesDto,
+  UserNudgeStatusDto,
 } from "@repo/contracts";
 import { DailySmartNudgesCard } from "@/components/workspace/daily-smart-nudges-card";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +42,7 @@ interface NotificationsSettingsPanelProps {
   timezone: string;
   initialNudgePreferences: UserNudgePreferencesDto;
   initialNudgePreview: NudgePreviewDto;
+  initialNudgeStatus?: UserNudgeStatusDto;
 }
 
 const emptySubscribe = () => () => {};
@@ -124,6 +126,7 @@ export function NotificationsSettingsPanel({
   timezone,
   initialNudgePreferences,
   initialNudgePreview,
+  initialNudgeStatus,
 }: NotificationsSettingsPanelProps) {
   const invalidate = useInvalidateWorkspace();
   const env = useSyncExternalStore(
@@ -421,6 +424,7 @@ export function NotificationsSettingsPanel({
       <DailySmartNudgesCard
         initialPreferences={initialNudgePreferences}
         initialPreview={initialNudgePreview}
+        initialStatus={initialNudgeStatus}
         hasActivePushSubscription={subscriptions.length > 0}
         timezone={timezone}
       />

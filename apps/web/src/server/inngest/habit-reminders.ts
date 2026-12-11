@@ -18,7 +18,9 @@ import {
   INNGEST_CONCURRENCY_LIMIT,
   INNGEST_CRON_CONCURRENCY,
   inngest,
+  normalizeCronTickMs,
 } from "@repo/core/inngest-client";
+import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import { habitNudgeEvent } from "@/server/inngest/events";
 import { EmailNotificationChannel } from "@repo/core/providers/channels/email-notification-channel";
 import { InAppNotificationChannel } from "@repo/core/providers/channels/in-app-notification-channel";
@@ -389,8 +391,8 @@ export const habitNudgeDispatcherFn = inngest.createFunction(
     retries: 4,
     triggers: [{ cron: "*/15 * * * *" }],
   },
-  async ({ step }) => {
-    const nowMs = await step.run("capture-clock", () => Date.now());
+  async ({ event, step }) => {
+    const nowMs = normalizeCronTickMs(event.ts ?? Date.now(), 15);
     let totalCandidates = 0;
     let totalEmitted = 0;
     let batchNumber = 0;
@@ -404,13 +406,21 @@ export const habitNudgeDispatcherFn = inngest.createFunction(
         candidatesChecked: number;
         eventsEmitted: number;
         lastUserId: string | null;
-      } = await step.run(`batch-${batchNumber}`, async () =>
-        dispatchHabitNudgeBatch({
+      } = await step.run(`batch-${batchNumber}`, async () => {
+        const result = await dispatchHabitNudgeBatch({
           limit: NUDGE_BATCH_SIZE,
           afterUserId: batchCursor,
           nowMs,
-        })
-      );
+        });
+        if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
+          await defaultCronHeartbeatTracker.record("habit-nudge-dispatcher", {
+            status: "ok",
+            nowMs,
+            summary: `checked=${totalCandidates + result.candidatesChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
+          });
+        }
+        return result;
+      });
 
       totalCandidates += batchResult.candidatesChecked;
       totalEmitted += batchResult.eventsEmitted;

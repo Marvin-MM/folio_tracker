@@ -17,7 +17,9 @@ import {
   INNGEST_CONCURRENCY_LIMIT,
   INNGEST_CRON_CONCURRENCY,
   inngest,
+  normalizeCronTickMs,
 } from "@repo/core/inngest-client";
+import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import {
   operationInvitedEmailEvent,
   operationInvitedInAppEvent,
@@ -264,8 +266,8 @@ export const operationStalenessAuditCronFn = inngest.createFunction(
     concurrency: { limit: INNGEST_CRON_CONCURRENCY },
     triggers: [{ cron: "0 7 * * *" }],
   },
-  async ({ step }) => {
-    const nowMs = await step.run("capture-clock", () => Date.now());
+  async ({ event, step }) => {
+    const nowMs = normalizeCronTickMs(event.ts ?? Date.now(), 60);
     let totalChecked = 0;
     let totalEmitted = 0;
     let cursor: string | null = null;
@@ -276,13 +278,24 @@ export const operationStalenessAuditCronFn = inngest.createFunction(
         candidatesChecked: number;
         eventsEmitted: number;
         lastId: string | null;
-      } = await step.run(`scan-stale-page-${batch}`, () =>
-        dispatchStaleOperationsBatch({
+      } = await step.run(`scan-stale-page-${batch}`, async () => {
+        const res = await dispatchStaleOperationsBatch({
           limit: STALE_AUDIT_BATCH_SIZE,
           afterId: batchCursor,
           nowMs,
-        })
-      );
+        });
+        if (res.candidatesChecked < STALE_AUDIT_BATCH_SIZE || !res.lastId) {
+          await defaultCronHeartbeatTracker.record(
+            "operation-staleness-audit-cron",
+            {
+              status: "ok",
+              nowMs,
+              summary: `checked=${totalChecked + res.candidatesChecked}, emitted=${totalEmitted + res.eventsEmitted}`,
+            }
+          );
+        }
+        return res;
+      });
       totalChecked += result.candidatesChecked;
       totalEmitted += result.eventsEmitted;
       cursor = result.lastId;

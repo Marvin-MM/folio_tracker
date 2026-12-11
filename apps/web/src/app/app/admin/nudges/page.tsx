@@ -25,11 +25,15 @@ export default async function AdminNudgesPage() {
     throw error;
   }
 
-  const initialData = await systemNudgeService.getAdminAnalytics(7);
+  const [initialData, initialDiagnostics] = await Promise.all([
+    systemNudgeService.getAdminAnalytics(7),
+    systemNudgeService.getAdminPipelineDiagnostics(),
+  ]);
 
   return (
     <AdminNudgesView
       initialData={initialData}
+      initialDiagnostics={initialDiagnostics}
       timezone={user.timezone || "UTC"}
     />
   );

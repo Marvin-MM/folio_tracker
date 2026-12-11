@@ -1,7 +1,9 @@
 import {
   INNGEST_CRON_CONCURRENCY,
   inngest,
+  normalizeCronTickMs,
 } from "@repo/core/inngest-client";
+import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import {
   systemNudgeService,
   type DispatchBatchPageResult,
@@ -29,8 +31,8 @@ export async function runSystemDailyNudgeBatch(
 /**
  * Hourly paginated Inngest cron dispatching push-only daily system nudges.
  * Uses singleton cron concurrency (`INNGEST_CRON_CONCURRENCY = 1`, Inngest Free
- * Plan compatible) and bounded `LIMIT 200` `step.run` chunks so each Vercel
- * serverless invocation finishes well under 10s.
+ * Plan compatible), deterministic `event.ts` clock snapping (zero extra
+ * `capture-clock` step execution), and bounded `LIMIT 200` chunks.
  */
 export const systemDailyNudgeDispatcherFn = inngest.createFunction(
   {
@@ -39,8 +41,8 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
     retries: 2,
     triggers: [{ cron: "0 * * * *" }],
   },
-  async ({ step }) => {
-    const nowMs = await step.run("capture-clock", () => Date.now());
+  async ({ event, step }) => {
+    const nowMs = normalizeCronTickMs(event.ts ?? Date.now(), 60);
 
     let totalChecked = 0;
     let totalDelivered = 0;
@@ -57,12 +59,24 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
 
       const batchResult: DispatchBatchPageResult = await step.run(
         `nudge-batch-${batchNumber}`,
-        async () =>
-          runSystemDailyNudgeBatch({
+        async () => {
+          const result = await runSystemDailyNudgeBatch({
             limit: NUDGE_BATCH_SIZE,
             afterUserId: batchCursor,
             nowMs,
-          })
+          });
+          if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
+            await defaultCronHeartbeatTracker.record(
+              "system-daily-nudge-dispatcher",
+              {
+                status: "ok",
+                nowMs,
+                summary: `checked=${totalChecked + result.candidatesChecked}, delivered=${totalDelivered + result.delivered}, skipped=${totalSkipped + result.skipped}`,
+              }
+            );
+          }
+          return result;
+        }
       );
 
       totalChecked += batchResult.candidatesChecked;

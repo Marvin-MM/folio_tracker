@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SYSTEM_NUDGE_CATEGORIES } from "@repo/contracts";
+import { normalizeCronTickMs } from "../../inngest-client";
 import {
   computeNextBackoffState,
   evaluateNudgeEligibility,
@@ -311,6 +312,57 @@ describe("nudge-engine Stage 1: Eligibility & Non-Overlap", () => {
       lastActiveAt: null,
     });
     expect(noHabitsToday).toMatchObject({ eligible: true });
+  });
+
+  it("allows post-target-hour catch-up delivery through 21:59 after active-user suppression while still blocking before target hour", () => {
+    // User with active habits (targetLocalHour = 18) was active at 16:30 -> suppressed at 18:00 & 19:00,
+    // then becomes eligible at 20:00 instead of being permanently starved for the day.
+    const activeAt1630 = Date.parse("2026-12-07T16:30:00.000Z");
+    const utc17 = Date.parse("2026-12-07T17:00:00.000Z");
+    const utc20 = Date.parse("2026-12-07T20:00:00.000Z");
+
+    expect(
+      evaluateNudgeEligibility({
+        nowMs: utc17,
+        timezone: "UTC",
+        hasActivePushSubscription: true,
+        prefs: makePrefs(),
+        hasActiveHabits: true,
+        scheduledHabitsTodayCount: 1,
+        explicitEveningCheckinTime: null,
+        hasNudgeForToday: false,
+        lastActiveAt: null,
+      })
+    ).toMatchObject({ eligible: false, reason: "hour_mismatch" });
+
+    expect(
+      evaluateNudgeEligibility({
+        nowMs: utc20,
+        timezone: "UTC",
+        hasActivePushSubscription: true,
+        prefs: makePrefs(),
+        hasActiveHabits: true,
+        scheduledHabitsTodayCount: 1,
+        explicitEveningCheckinTime: null,
+        hasNudgeForToday: false,
+        lastActiveAt: activeAt1630,
+      })
+    ).toMatchObject({ eligible: true, localHour: 20, targetLocalHour: 18 });
+  });
+
+  it("snaps early cloud cron jitter to the exact interval boundary without shifting normal ticks", () => {
+    const earlyHour = Date.parse("2026-12-07T17:59:59.500Z");
+    expect(normalizeCronTickMs(earlyHour, 60)).toBe(
+      Date.parse("2026-12-07T18:00:00.000Z")
+    );
+
+    const early15m = Date.parse("2026-12-07T18:14:57.000Z");
+    expect(normalizeCronTickMs(early15m, 15)).toBe(
+      Date.parse("2026-12-07T18:15:00.000Z")
+    );
+
+    const normalTick = Date.parse("2026-12-07T18:02:10.000Z");
+    expect(normalizeCronTickMs(normalTick, 60)).toBe(normalTick);
   });
 
   it("suppresses when fatigue backoff window is still active", () => {

@@ -1,12 +1,14 @@
 import type {
   AdminNudgeAnalyticsDto,
   AdminNudgeDryRunDto,
+  AdminPipelineDiagnosticsDto,
   NudgePreviewDto,
   NudgeSuppressionReason,
   NudgeTone,
   SystemNudgeCategory,
   UpdateNudgePreferencesInput,
   UserNudgePreferencesDto,
+  UserNudgeStatusDto,
 } from "@repo/contracts";
 import { NotFoundError, RateLimitError } from "@repo/core/dal/errors";
 import {
@@ -23,17 +25,27 @@ import {
   NUDGE_QUIET_END_HOUR,
   NUDGE_QUIET_START_HOUR,
   resolveSmartDefaultHour,
+  resolveTargetLocalHour,
   selectAndRenderBestNudge,
 } from "@repo/core/domain/nudge-engine";
+import { getInngestRuntimeDiagnostics } from "@repo/core/inngest-client";
 import {
   defaultActivityTracker,
   type ActivityTrackerPort,
 } from "@repo/core/providers/activity-tracker";
-import { WebPushNotificationChannel } from "@repo/core/providers/channels/web-push-notification-channel";
+import {
+  defaultCronHeartbeatTracker,
+  type CronHeartbeatTrackerPort,
+} from "@repo/core/providers/cron-heartbeat";
+import {
+  WebPushNotificationChannel,
+  webPushTransport,
+} from "@repo/core/providers/channels/web-push-notification-channel";
 import type {
   NotificationChannel,
   NotificationDispatchResult,
 } from "@repo/core/providers/notification-channel";
+import { getRedisBackend } from "@repo/core/providers/redis/client";
 import {
   defaultRateLimiter,
   type RateLimiter,
@@ -71,6 +83,7 @@ export interface SystemNudgeServiceDeps {
   /** Strictly push-only delivery channel (never email, never in-app bell). */
   webPushChannel?: NotificationChannel;
   activityTracker?: ActivityTrackerPort;
+  cronHeartbeats?: CronHeartbeatTrackerPort;
   rateLimiter?: RateLimiter;
   now?: () => number;
 }
@@ -113,6 +126,7 @@ export class SystemNudgeService {
   private readonly repo: NudgeRepository;
   private readonly webPushChannel: NotificationChannel;
   private readonly activityTracker: ActivityTrackerPort;
+  private readonly cronHeartbeats: CronHeartbeatTrackerPort;
   private readonly rateLimiter: RateLimiter;
   private readonly now: () => number;
 
@@ -121,6 +135,7 @@ export class SystemNudgeService {
     this.webPushChannel =
       deps.webPushChannel ?? new WebPushNotificationChannel();
     this.activityTracker = deps.activityTracker ?? defaultActivityTracker;
+    this.cronHeartbeats = deps.cronHeartbeats ?? defaultCronHeartbeatTracker;
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -246,7 +261,12 @@ export class SystemNudgeService {
         timezone: context.timezone,
       });
     } catch {
-      // Preserve claimed row (at-most-once) and isolate failure from sibling users
+      // WebPushNotificationChannel only throws when 0 endpoints succeeded on a
+      // transient 5xx/429/network error. Release the uncommitted `claimed` slot so
+      // a later hourly tick can still deliver today's nudge cleanly.
+      await this.repo
+        .releaseTransientClaim(userId, claimedLog.id)
+        .catch(() => undefined);
       return {
         userId,
         status: "transient_error",
@@ -310,9 +330,14 @@ export class SystemNudgeService {
       };
     }
 
-    const activeMap = await this.activityTracker.getLastActiveBatch(
-      candidates.map((c) => c.userId)
-    );
+    const candidateIds = candidates.map((c) => c.userId);
+    const [activeMap, recentClaimedDatesMap] = await Promise.all([
+      this.activityTracker.getLastActiveBatch(candidateIds),
+      this.repo.listRecentClaimedDateKeysByUsers(
+        candidateIds,
+        nowMs - 36 * 60 * 60 * 1000
+      ),
+    ]);
 
     const outcomes = await runWithConcurrency(
       candidates,
@@ -321,9 +346,9 @@ export class SystemNudgeService {
         try {
           const lastActiveAt = activeMap.get(candidate.userId) ?? null;
 
-          // Cheap Stage-1 pre-filter using already-loaded candidate metadata &
-          // batched Redis activity so ~90% of off-hour/active/backoff users avoid
-          // loading their full multi-module workspace snapshot.
+          // Cheap Stage-1 pre-filter using already-loaded candidate metadata,
+          // batched Redis activity, and recent claim keys so off-hour/already-sent/
+          // active/backoff users avoid loading their full 16-query workspace snapshot.
           const localHour = getLocalHour(nowMs, candidate.timezone);
           if (
             localHour < NUDGE_QUIET_END_HOUR ||
@@ -335,19 +360,23 @@ export class SystemNudgeService {
               reason: "quiet_hours" as const,
             };
           }
-          if (candidate.prefs.preferredLocalHour !== null) {
-            if (localHour !== candidate.prefs.preferredLocalHour) {
-              return {
-                userId: candidate.userId,
-                status: "skipped" as const,
-                reason: "hour_mismatch" as const,
-              };
-            }
-          } else if (localHour !== 9 && localHour !== 18) {
+          const targetLocalHour = resolveTargetLocalHour(
+            candidate.prefs.preferredLocalHour,
+            candidate.hasActiveHabits
+          );
+          if (localHour < targetLocalHour) {
             return {
               userId: candidate.userId,
               status: "skipped" as const,
               reason: "hour_mismatch" as const,
+            };
+          }
+          const localDateKey = getLocalDateKey(nowMs, candidate.timezone);
+          if (recentClaimedDatesMap.get(candidate.userId)?.has(localDateKey)) {
+            return {
+              userId: candidate.userId,
+              status: "skipped" as const,
+              reason: "already_sent_today" as const,
             };
           }
           if (
@@ -568,6 +597,87 @@ export class SystemNudgeService {
 
   async getAdminAnalytics(days: 7 | 30): Promise<AdminNudgeAnalyticsDto> {
     return this.repo.getAdminNudgeAnalytics(days, this.now());
+  }
+
+  async getUserDeliveryStatus(userId: string): Promise<UserNudgeStatusDto> {
+    const nowMs = this.now();
+    const [context, lastActiveAt] = await Promise.all([
+      this.repo.loadUserNudgeContext(userId, nowMs),
+      this.activityTracker.getLastActiveAt(userId),
+    ]);
+    if (!context) {
+      throw new NotFoundError("Workspace account not found.");
+    }
+
+    const eligibility = evaluateNudgeEligibility({
+      nowMs,
+      timezone: context.timezone,
+      hasActivePushSubscription: context.hasActivePushSubscription,
+      prefs: context.prefs,
+      hasActiveHabits: context.snapshot.habits.totalActiveCount > 0,
+      scheduledHabitsTodayCount: context.snapshot.habits.scheduledTodayCount,
+      explicitEveningCheckinTime: context.snapshot.explicitEveningCheckinTime,
+      hasNudgeForToday: context.hasNudgeForToday,
+      lastActiveAt,
+    });
+
+    const deliveredLogs = context.history.filter(
+      (entry) => entry.deliveryStatus === "delivered"
+    );
+    const lastDeliveredAt = deliveredLogs[0]?.sentAt ?? null;
+    const deliveredTodayAt =
+      deliveredLogs.find(
+        (entry) => entry.localDateKey === eligibility.localDateKey
+      )?.sentAt ?? null;
+
+    let reason: NudgeSuppressionReason | null = eligibility.eligible
+      ? null
+      : eligibility.reason;
+    let eligibleNow = eligibility.eligible;
+
+    if (eligibleNow) {
+      const selected = selectAndRenderBestNudge({
+        snapshot: context.snapshot,
+        history: context.history,
+        localDateKey: eligibility.localDateKey,
+        tone: context.prefs.tone,
+        privacyMode: context.prefs.privacyMode,
+      });
+      if (!selected) {
+        eligibleNow = false;
+        reason = "no_candidate";
+      }
+    }
+
+    return {
+      eligibleNow,
+      reason,
+      localDateKey: eligibility.localDateKey,
+      localHour: eligibility.localHour,
+      targetLocalHour: eligibility.targetLocalHour,
+      timezone: context.timezone,
+      lastActiveAt,
+      lastDeliveredAt,
+      deliveredTodayAt,
+      explicitEveningCheckinTime: context.snapshot.explicitEveningCheckinTime,
+    };
+  }
+
+  async getAdminPipelineDiagnostics(): Promise<AdminPipelineDiagnosticsDto> {
+    const nowMs = this.now();
+    const [remindersCounts, cronHeartbeats] = await Promise.all([
+      this.repo.getReminderPipelineCounts(nowMs),
+      this.cronHeartbeats.listAll(),
+    ]);
+
+    return {
+      generatedAtMs: nowMs,
+      inngest: getInngestRuntimeDiagnostics(),
+      vapidStatus: webPushTransport.configuration(),
+      redisBackend: getRedisBackend().kind,
+      reminders: remindersCounts,
+      cronHeartbeats,
+    };
   }
 
   /**

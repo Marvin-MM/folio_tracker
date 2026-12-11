@@ -28,7 +28,9 @@ import {
   INNGEST_CONCURRENCY_LIMIT,
   INNGEST_CRON_CONCURRENCY,
   inngest,
+  normalizeCronTickMs,
 } from "@repo/core/inngest-client";
+import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import {
   habitCommentPostedEvent,
   habitMonitorInvitedEvent,
@@ -485,8 +487,8 @@ export const habitReviewDigestCronFn = inngest.createFunction(
     retries: 4,
     triggers: [{ cron: "0 * * * *" }],
   },
-  async ({ step }) => {
-    const nowMs = await step.run("capture-clock", () => Date.now());
+  async ({ event, step }) => {
+    const nowMs = normalizeCronTickMs(event.ts ?? Date.now(), 60);
     let totalChecked = 0;
     let totalEmitted = 0;
     let batchNumber = 0;
@@ -500,13 +502,21 @@ export const habitReviewDigestCronFn = inngest.createFunction(
         pairsChecked: number;
         eventsEmitted: number;
         lastId: string | null;
-      } = await step.run(`batch-${batchNumber}`, () =>
-        dispatchHabitReviewDigestBatch({
+      } = await step.run(`batch-${batchNumber}`, async () => {
+        const result = await dispatchHabitReviewDigestBatch({
           limit: DIGEST_BATCH_SIZE,
           afterId: batchCursor,
           nowMs,
-        })
-      );
+        });
+        if (result.pairsChecked < DIGEST_BATCH_SIZE || !result.lastId) {
+          await defaultCronHeartbeatTracker.record("habit-review-digest-cron", {
+            status: "ok",
+            nowMs,
+            summary: `pairs=${totalChecked + result.pairsChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
+          });
+        }
+        return result;
+      });
 
       totalChecked += batchResult.pairsChecked;
       totalEmitted += batchResult.eventsEmitted;

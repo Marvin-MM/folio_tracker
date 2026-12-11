@@ -5,8 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   AdminNudgeAnalyticsDto,
+  AdminPipelineDiagnosticsDto,
   NudgePreviewDto,
   UserNudgePreferencesDto,
+  UserNudgeStatusDto,
 } from "@repo/contracts";
 import { createUiAgentBridge } from "@/lib/ui-agent/bridge";
 
@@ -21,7 +23,10 @@ vi.mock("@/actions/nudges", () => ({
   resumeDailyNudgesAction: resumeMock,
   sendTestSystemNudgeAction: sendTestMock,
   getAdminNudgeAnalyticsAction: vi.fn(),
+  getAdminPipelineDiagnosticsAction: vi.fn(),
   runAdminNudgeDryRunAction: vi.fn(),
+  runAdminNudgeTickNowAction: vi.fn(),
+  reconcilePendingRemindersNowAction: vi.fn(),
 }));
 
 vi.mock("next-themes", () => ({
@@ -113,13 +118,31 @@ describe("DailySmartNudgesCard (@ui-sdk/react & live preview) and AdminNudgesVie
       },
     });
 
+    const baseStatus: UserNudgeStatusDto = {
+      eligibleNow: false,
+      reason: "recently_active",
+      localDateKey: "2026-12-07",
+      localHour: 18,
+      targetLocalHour: 18,
+      timezone: "Africa/Nairobi",
+      lastActiveAt: 1_796_600_000_000,
+      lastDeliveredAt: null,
+      deliveredTodayAt: null,
+      explicitEveningCheckinTime: null,
+    };
+
     render(
       <DailySmartNudgesCard
         initialPreferences={basePrefs}
         initialPreview={basePreview}
+        initialStatus={baseStatus}
         hasActivePushSubscription={true}
         timezone="Africa/Nairobi"
       />
+    );
+
+    expect(screen.getByTestId("nudge-delivery-status").textContent).toContain(
+      "inactive for 3h"
     );
 
     expect(screen.getByTestId("nudge-preview-title").textContent).toBe(
@@ -183,9 +206,45 @@ describe("DailySmartNudgesCard (@ui-sdk/react & live preview) and AdminNudgesVie
       ],
     };
 
+    const diagnostics: AdminPipelineDiagnosticsDto = {
+      generatedAtMs: 1_796_600_000_000,
+      inngest: {
+        mode: "cloud",
+        hasEventKey: true,
+        hasSigningKey: true,
+        inngestDevEnvSet: false,
+        vercelEnv: "production",
+        concurrencyLimit: 5,
+        cronConcurrencyLimit: 1,
+      },
+      vapidStatus: "ready",
+      redisBackend: "upstash",
+      reminders: {
+        scheduledUpcomingCount: 4,
+        overdueScheduledCount: 0,
+        undispatchedCount: 0,
+        activePushSubscriptionsCount: 12,
+      },
+      cronHeartbeats: [
+        {
+          jobId: "system-daily-nudge-dispatcher",
+          schedule: "0 * * * *",
+          lastRunAt: 1_796_600_000_000,
+          status: "ok",
+          summary: "checked=12, delivered=5, skipped=7",
+        },
+      ],
+    };
+
     const { container } = render(
-      <AdminNudgesView initialData={analytics} timezone="UTC" />
+      <AdminNudgesView
+        initialData={analytics}
+        initialDiagnostics={diagnostics}
+        timezone="UTC"
+      />
     );
+
+    expect(screen.getByTestId("admin-pipeline-diagnostics")).toBeTruthy();
 
     const hiddenRoot = container.querySelector("[data-agent-hidden]");
     expect(hiddenRoot).not.toBeNull();

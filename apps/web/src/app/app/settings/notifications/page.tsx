@@ -12,12 +12,17 @@ export const metadata: Metadata = {
 
 export default async function NotificationsSettingsPage() {
   const { user } = await requireWorkspacePageSession();
-  const [subscriptions, initialNudgePreferences, initialNudgePreview] =
-    await Promise.all([
-      notificationRepository.listPushSubscriptionsForUser(user.id),
-      systemNudgeService.ensurePreferences(user.id),
-      systemNudgeService.previewNudgeForUser(user.id),
-    ]);
+  const [
+    subscriptions,
+    initialNudgePreferences,
+    initialNudgePreview,
+    initialNudgeStatus,
+  ] = await Promise.all([
+    notificationRepository.listPushSubscriptionsForUser(user.id),
+    systemNudgeService.ensurePreferences(user.id),
+    systemNudgeService.previewNudgeForUser(user.id),
+    systemNudgeService.getUserDeliveryStatus(user.id),
+  ]);
 
   const vapidStatus = webPushTransport.configuration();
   return (
@@ -46,6 +51,7 @@ export default async function NotificationsSettingsPage() {
           timezone={user.timezone || "UTC"}
           initialNudgePreferences={initialNudgePreferences}
           initialNudgePreview={initialNudgePreview}
+          initialNudgeStatus={initialNudgeStatus}
         />
       </div>
     </div>

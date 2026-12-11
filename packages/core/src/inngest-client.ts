@@ -35,7 +35,66 @@ export const INNGEST_CONCURRENCY_LIMIT = resolveInngestConcurrency();
 
 const devSetting = process.env.INNGEST_DEV?.trim();
 const devUrl = /^https?:\/\//i.test(devSetting ?? "") ? devSetting : undefined;
-const isDev = devSetting ? /^(1|true)$/i.test(devSetting) || Boolean(devUrl) : process.env.NODE_ENV === "development";
+const vercelEnv = process.env.VERCEL_ENV?.trim() || null;
+const isVercelProduction = vercelEnv === "production";
+const rawDevFlag = Boolean(
+  devSetting && (/^(1|true)$/i.test(devSetting) || Boolean(devUrl))
+);
+if (isVercelProduction && rawDevFlag) {
+  console.warn(
+    JSON.stringify({
+      event: "inngest.config.ignored_dev_flag_in_prod",
+      message:
+        "Ignoring INNGEST_DEV in Vercel production so Inngest Cloud webhooks and event delivery stay active. Remove INNGEST_DEV from Vercel Production environment variables.",
+    })
+  );
+}
+const isDev = isVercelProduction
+  ? false
+  : devSetting
+    ? rawDevFlag
+    : process.env.NODE_ENV === "development";
+
+export interface InngestRuntimeDiagnostics {
+  mode: "cloud" | "dev";
+  hasEventKey: boolean;
+  hasSigningKey: boolean;
+  inngestDevEnvSet: boolean;
+  vercelEnv: string | null;
+  concurrencyLimit: number;
+  cronConcurrencyLimit: number;
+}
+
+export function getInngestRuntimeDiagnostics(): InngestRuntimeDiagnostics {
+  return {
+    mode: isDev ? "dev" : "cloud",
+    hasEventKey: Boolean(process.env.INNGEST_EVENT_KEY?.trim()),
+    hasSigningKey: Boolean(process.env.INNGEST_SIGNING_KEY?.trim()),
+    inngestDevEnvSet: rawDevFlag,
+    vercelEnv,
+    concurrencyLimit: INNGEST_CONCURRENCY_LIMIT,
+    cronConcurrencyLimit: INNGEST_CRON_CONCURRENCY,
+  };
+}
+
+/**
+ * Normalizes a cloud cron tick timestamp against early sub-minute firing skew
+ * (e.g. an hourly cron triggered at `17:59:59.500` snaps cleanly to `18:00:00.000`,
+ * and a 15-minute cron triggered at `18:14:58.200` snaps to `18:15:00.000`).
+ */
+export function normalizeCronTickMs(
+  rawMs: number,
+  intervalMinutes: number
+): number {
+  if (!Number.isFinite(rawMs) || rawMs <= 0) return Date.now();
+  const intervalMs = Math.max(1, Math.floor(intervalMinutes)) * 60 * 1000;
+  const remainder = rawMs % intervalMs;
+  const snapThresholdMs = Math.min(45_000, Math.floor(intervalMs / 4));
+  if (remainder > 0 && intervalMs - remainder <= snapThresholdMs) {
+    return rawMs + (intervalMs - remainder);
+  }
+  return rawMs;
+}
 
 const LOCAL_RETRY_PAUSE_MS = 5_000;
 const CONNECTIVITY_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"]);
