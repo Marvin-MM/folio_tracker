@@ -151,11 +151,12 @@ describe("Inngest Free-Plan Concurrency & Function Registry", () => {
       );
     }) as unknown as typeof fetch;
 
+    const mockSigningKey = `signkey-test-${"0".repeat(32)}`;
     const testClient = new Inngest({
       id: "folio",
       isDev: false,
       eventKey: "test-event-key",
-      signingKey: "signkey-prod-0123456789abcdef0123456789abcdef",
+      signingKey: mockSigningKey,
       fetch: mockFetch,
     });
 
@@ -171,7 +172,7 @@ describe("Inngest Free-Plan Concurrency & Function Registry", () => {
         NODE_ENV: "production",
         VERCEL_ENV: "production",
         NEXT_PUBLIC_SITE_URL: "https://folio.renult.xyz",
-        INNGEST_SIGNING_KEY: "signkey-prod-0123456789abcdef0123456789abcdef",
+        INNGEST_SIGNING_KEY: mockSigningKey,
       },
     });
 

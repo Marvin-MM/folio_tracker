@@ -1,0 +1,4 @@
+# Confirmed false positives: synthetic unit-test fixture (`0123456789abcdef...`)
+# replaced with a low-entropy programmatic fixture in the follow-up commit.
+5beec36167f3cfaabcbacf550896b63fd398221d:apps/web/src/server/inngest/__tests__/inngest-config.test.ts:generic-api-key:158
+5beec36167f3cfaabcbacf550896b63fd398221d:apps/web/src/server/inngest/__tests__/inngest-config.test.ts:generic-api-key:174
