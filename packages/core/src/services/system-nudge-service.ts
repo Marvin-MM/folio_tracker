@@ -28,12 +28,16 @@ import {
   resolveTargetLocalHour,
   selectAndRenderBestNudge,
 } from "@repo/core/domain/nudge-engine";
-import { getInngestRuntimeDiagnostics } from "@repo/core/inngest-client";
+import {
+  getInngestRuntimeDiagnostics,
+  resolveInngestServeUrl,
+} from "@repo/core/inngest-client";
 import {
   defaultActivityTracker,
   type ActivityTrackerPort,
 } from "@repo/core/providers/activity-tracker";
 import {
+  analyzeInngestSyncHealth,
   defaultCronHeartbeatTracker,
   type CronHeartbeatTrackerPort,
 } from "@repo/core/providers/cron-heartbeat";
@@ -45,7 +49,10 @@ import type {
   NotificationChannel,
   NotificationDispatchResult,
 } from "@repo/core/providers/notification-channel";
-import { getRedisBackend } from "@repo/core/providers/redis/client";
+import {
+  getRedisBackend,
+  type RedisBackend,
+} from "@repo/core/providers/redis/client";
 import {
   defaultRateLimiter,
   type RateLimiter,
@@ -73,6 +80,7 @@ export interface DispatchBatchPageResult {
   delivered: number;
   failedExpired: number;
   skipped: number;
+  skippedByReason: Partial<Record<NudgeSuppressionReason, number>>;
   alreadyClaimed: number;
   transientErrors: number;
   lastUserId: string | null;
@@ -84,8 +92,25 @@ export interface SystemNudgeServiceDeps {
   webPushChannel?: NotificationChannel;
   activityTracker?: ActivityTrackerPort;
   cronHeartbeats?: CronHeartbeatTrackerPort;
+  redisBackendResolver?: () => RedisBackend;
   rateLimiter?: RateLimiter;
   now?: () => number;
+}
+
+const REDIS_PROBE_TIMEOUT_MS = 1_500;
+
+async function withProbeTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Redis probe timed out")), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function appendNudgeIdToDeepLink(deepLink: string, nudgeId: string): string {
@@ -127,6 +152,7 @@ export class SystemNudgeService {
   private readonly webPushChannel: NotificationChannel;
   private readonly activityTracker: ActivityTrackerPort;
   private readonly cronHeartbeats: CronHeartbeatTrackerPort;
+  private readonly redisBackendResolver: () => RedisBackend;
   private readonly rateLimiter: RateLimiter;
   private readonly now: () => number;
 
@@ -136,6 +162,7 @@ export class SystemNudgeService {
       deps.webPushChannel ?? new WebPushNotificationChannel();
     this.activityTracker = deps.activityTracker ?? defaultActivityTracker;
     this.cronHeartbeats = deps.cronHeartbeats ?? defaultCronHeartbeatTracker;
+    this.redisBackendResolver = deps.redisBackendResolver ?? getRedisBackend;
     this.rateLimiter = deps.rateLimiter ?? defaultRateLimiter;
     this.now = deps.now ?? (() => Date.now());
   }
@@ -324,6 +351,7 @@ export class SystemNudgeService {
         delivered: 0,
         failedExpired: 0,
         skipped: 0,
+        skippedByReason: {},
         alreadyClaimed: 0,
         transientErrors: 0,
         lastUserId: null,
@@ -416,6 +444,7 @@ export class SystemNudgeService {
     let delivered = 0;
     let failedExpired = 0;
     let skipped = 0;
+    const skippedByReason: Partial<Record<NudgeSuppressionReason, number>> = {};
     let alreadyClaimed = 0;
     let transientErrors = 0;
 
@@ -427,9 +456,12 @@ export class SystemNudgeService {
         case "failed_expired":
           failedExpired += 1;
           break;
-        case "skipped":
+        case "skipped": {
           skipped += 1;
+          const reason = outcome.reason ?? "no_candidate";
+          skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1;
           break;
+        }
         case "already_claimed":
           alreadyClaimed += 1;
           break;
@@ -444,6 +476,7 @@ export class SystemNudgeService {
       delivered,
       failedExpired,
       skipped,
+      skippedByReason,
       alreadyClaimed,
       transientErrors,
       lastUserId: candidates[candidates.length - 1]?.userId ?? null,
@@ -663,18 +696,78 @@ export class SystemNudgeService {
     };
   }
 
+  private async probeRedis(): Promise<{
+    redisBackend: "upstash" | "local_redis" | "memory";
+    redisStatus: "healthy" | "fallback" | "degraded";
+    redisLatencyMs: number | null;
+  }> {
+    const backend = this.redisBackendResolver();
+    if (backend.kind === "upstash") {
+      try {
+        const t0 = performance.now();
+        await withProbeTimeout(backend.client.ping(), REDIS_PROBE_TIMEOUT_MS);
+        return {
+          redisBackend: "upstash",
+          redisStatus: "healthy",
+          redisLatencyMs: Math.max(0, Math.round(performance.now() - t0)),
+        };
+      } catch {
+        return {
+          redisBackend: "upstash",
+          redisStatus: "degraded",
+          redisLatencyMs: null,
+        };
+      }
+    }
+
+    if (backend.kind === "local_redis") {
+      try {
+        const t0 = performance.now();
+        await withProbeTimeout(backend.client.ping(), REDIS_PROBE_TIMEOUT_MS);
+        return {
+          redisBackend: "local_redis",
+          redisStatus: "healthy",
+          redisLatencyMs: Math.max(0, Math.round(performance.now() - t0)),
+        };
+      } catch {
+        return {
+          redisBackend: "local_redis",
+          redisStatus: "fallback",
+          redisLatencyMs: null,
+        };
+      }
+    }
+
+    return {
+      redisBackend: "memory",
+      redisStatus: "fallback",
+      redisLatencyMs: null,
+    };
+  }
+
   async getAdminPipelineDiagnostics(): Promise<AdminPipelineDiagnosticsDto> {
     const nowMs = this.now();
-    const [remindersCounts, cronHeartbeats] = await Promise.all([
-      this.repo.getReminderPipelineCounts(nowMs),
-      this.cronHeartbeats.listAll(),
-    ]);
+    const [remindersCounts, cronHeartbeats, lastSync, redisProbe] =
+      await Promise.all([
+        this.repo.getReminderPipelineCounts(nowMs),
+        this.cronHeartbeats.listAll(),
+        this.cronHeartbeats.getLastSyncAttempt
+          ? this.cronHeartbeats.getLastSyncAttempt()
+          : Promise.resolve(null),
+        this.probeRedis(),
+      ]);
+
+    const syncHealth = analyzeInngestSyncHealth(cronHeartbeats, lastSync, nowMs);
 
     return {
       generatedAtMs: nowMs,
       inngest: getInngestRuntimeDiagnostics(),
+      serveUrl: resolveInngestServeUrl(),
+      syncHealth,
       vapidStatus: webPushTransport.configuration(),
-      redisBackend: getRedisBackend().kind,
+      redisBackend: redisProbe.redisBackend,
+      redisStatus: redisProbe.redisStatus,
+      redisLatencyMs: redisProbe.redisLatencyMs,
       reminders: remindersCounts,
       cronHeartbeats,
     };

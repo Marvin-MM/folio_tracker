@@ -372,6 +372,7 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     const batch = await service.dispatchBatchPage({ nowMs: fixedNowMs });
     expect(batch.candidatesChecked).toBe(1);
     expect(batch.skipped).toBe(1);
+    expect(batch.skippedByReason).toEqual({ hour_mismatch: 1 });
     expect(batch.delivered).toBe(0);
     expect(loadSpy).not.toHaveBeenCalled();
     loadSpy.mockRestore();
@@ -456,6 +457,7 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     });
     expect(batch2.delivered).toBe(0);
     expect(batch2.skipped).toBe(1);
+    expect(batch2.skippedByReason).toEqual({ already_sent_today: 1 });
     expect(loadSpy).not.toHaveBeenCalled();
     loadSpy.mockRestore();
 
@@ -467,5 +469,42 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     const diagnostics = await service.getAdminPipelineDiagnostics();
     expect(diagnostics.reminders.activePushSubscriptionsCount).toBe(1);
     expect(diagnostics.cronHeartbeats.length).toBeGreaterThanOrEqual(4);
+    expect(diagnostics.syncHealth.state).toBe("never_synced");
+
+    // Live Upstash Redis probe marks Redis healthy with measured latency
+    const healthyService = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      redisBackendResolver: () => ({
+        kind: "upstash",
+        client: { ping: async () => "PONG" } as never,
+      }),
+      now: () => fixedNowMs,
+    });
+    const healthyDiag = await healthyService.getAdminPipelineDiagnostics();
+    expect(healthyDiag.redisBackend).toBe("upstash");
+    expect(healthyDiag.redisStatus).toBe("healthy");
+    expect(typeof healthyDiag.redisLatencyMs).toBe("number");
+
+    // Failing Upstash ping surfaces degraded cleanly
+    const degradedService = new SystemNudgeService({
+      repo,
+      webPushChannel: push.channel,
+      activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      redisBackendResolver: () => ({
+        kind: "upstash",
+        client: {
+          ping: async () => {
+            throw new Error("Connection refused");
+          },
+        } as never,
+      }),
+      now: () => fixedNowMs,
+    });
+    const degradedDiag = await degradedService.getAdminPipelineDiagnostics();
+    expect(degradedDiag.redisBackend).toBe("upstash");
+    expect(degradedDiag.redisStatus).toBe("degraded");
+    expect(degradedDiag.redisLatencyMs).toBeNull();
   });
 });

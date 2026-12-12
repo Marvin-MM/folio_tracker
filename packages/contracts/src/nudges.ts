@@ -169,6 +169,39 @@ export interface AdminCronHeartbeatDto {
   summary: string | null;
 }
 
+export type InngestSyncHealthState =
+  | "synced"
+  | "pending_verification"
+  | "stale"
+  | "error"
+  | "never_synced";
+
+export interface InngestLastSyncAttemptDto {
+  syncedAt: number;
+  ok: boolean;
+  status: number;
+  modified: boolean;
+  functionCount: number;
+  serveUrl: string | null;
+  message: string | null;
+}
+
+export interface InngestSyncHealthDto {
+  state: InngestSyncHealthState;
+  reasons: string[];
+  lastSync: InngestLastSyncAttemptDto | null;
+}
+
+export interface AdminInngestSyncResultDto {
+  syncedAt: number;
+  ok: boolean;
+  status: number;
+  modified: boolean;
+  functionCount: number;
+  serveUrl: string | null;
+  message: string;
+}
+
 export interface AdminPipelineDiagnosticsDto {
   generatedAtMs: number;
   inngest: {
@@ -180,8 +213,12 @@ export interface AdminPipelineDiagnosticsDto {
     concurrencyLimit: number;
     cronConcurrencyLimit: number;
   };
+  serveUrl: string | null;
+  syncHealth: InngestSyncHealthDto;
   vapidStatus: "ready" | "missing" | "invalid";
   redisBackend: "upstash" | "local_redis" | "memory";
+  redisStatus: "healthy" | "fallback" | "degraded";
+  redisLatencyMs: number | null;
   reminders: {
     scheduledUpcomingCount: number;
     overdueScheduledCount: number;
@@ -197,6 +234,7 @@ export interface AdminManualTickResultDto {
   delivered: number;
   failedExpired: number;
   skipped: number;
+  skippedByReason: Partial<Record<NudgeSuppressionReason, number>>;
   alreadyClaimed: number;
   transientErrors: number;
 }

@@ -249,6 +249,19 @@ function describeAuditEvent(
         tone: "collab",
       };
     }
+    case "admin.inngest_synced": {
+      const ok = Boolean(meta.ok);
+      const fnCount = Number(meta.functionCount ?? 0);
+      const status = Number(meta.status ?? 0);
+      const modified = Boolean(meta.modified);
+      return {
+        title: `${actor} synced Inngest functions`,
+        detail: ok
+          ? `${fnCount} functions synced (HTTP ${status}${modified ? " · manifest updated" : " · unchanged"})`
+          : `Sync failed (HTTP ${status})${typeof meta.message === "string" && meta.message ? ` · ${meta.message}` : ""}`,
+        tone: ok ? "done" : "overdue",
+      };
+    }
     case "admin.outbox_reconciled":
       return {
         title: `${actor} reconciled notification outbox`,

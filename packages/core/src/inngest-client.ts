@@ -77,6 +77,84 @@ export function getInngestRuntimeDiagnostics(): InngestRuntimeDiagnostics {
   };
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+
+export function normalizeInngestServeOrigin(
+  raw: string | undefined | null,
+  options: { rejectLoopback?: boolean } = {}
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    if (
+      options.rejectLoopback &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the canonical public origin for `/api/inngest` registration.
+ *
+ * - Honors explicit `INNGEST_SERVE_ORIGIN` first.
+ * - Leaves preview deployments (`VERCEL_ENV === "preview"`) dynamic (`null`) so
+ *   preview syncs bind to their own preview hostname instead of production.
+ * - In production, falls back cleanly through `NEXT_PUBLIC_SITE_URL`,
+ *   `BETTER_AUTH_URL`, and `VERCEL_PROJECT_PRODUCTION_URL`, rejecting loopback
+ *   origins on Vercel Production.
+ */
+export function resolveInngestServeOrigin(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const isProdVercel = env.VERCEL_ENV?.trim() === "production";
+  const explicit = normalizeInngestServeOrigin(env.INNGEST_SERVE_ORIGIN, {
+    rejectLoopback: isProdVercel,
+  });
+  if (explicit) return explicit;
+
+  if (env.VERCEL_ENV?.trim() === "preview") {
+    return null;
+  }
+
+  const isProductionRuntime =
+    isProdVercel || env.NODE_ENV?.trim() === "production";
+  if (!isProductionRuntime) {
+    return null;
+  }
+
+  for (const candidate of [
+    env.NEXT_PUBLIC_SITE_URL,
+    env.BETTER_AUTH_URL,
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]) {
+    const origin = normalizeInngestServeOrigin(candidate, {
+      rejectLoopback: isProdVercel,
+    });
+    if (origin) return origin;
+  }
+
+  return null;
+}
+
+export function resolveInngestServeUrl(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const origin = resolveInngestServeOrigin(env);
+  return origin ? `${origin}/api/inngest` : null;
+}
+
 /**
  * Normalizes a cloud cron tick timestamp against early sub-minute firing skew
  * (e.g. an hourly cron triggered at `17:59:59.500` snaps cleanly to `18:00:00.000`,
