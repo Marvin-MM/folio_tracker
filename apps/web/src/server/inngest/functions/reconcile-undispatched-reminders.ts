@@ -1,6 +1,7 @@
 import {
   INNGEST_CRON_CONCURRENCY,
   inngest,
+  normalizeCronTickMs,
 } from "@repo/core/inngest-client";
 import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import {
@@ -27,31 +28,46 @@ export const reconcileUndispatchedRemindersFn = inngest.createFunction(
     triggers: [{ cron: "*/15 * * * *" }],
   },
   async ({ event, step }) => {
-    const tickNowMs = event.ts ?? Date.now();
+    const tickNowMs = normalizeCronTickMs(event.ts ?? Date.now(), 15);
     const cutoff = tickNowMs - DEFAULT_OUTBOX_MIN_AGE_MS;
 
     const initial = await step.run("reconcile-initial", async () => {
-      const [reconciledReminders, notifPage] = await Promise.all([
-        reminderService.reconcileUndispatchedBatch(
-          DEFAULT_SWEEPER_BATCH_SIZE,
-          DEFAULT_OUTBOX_MIN_AGE_MS
-        ),
-        reconcileNotifications(undefined, undefined, { cutoff }),
-      ]);
-      if (
-        reconciledReminders < DEFAULT_SWEEPER_BATCH_SIZE &&
-        !notifPage.next
-      ) {
+      try {
+        const [reconciledReminders, notifPage] = await Promise.all([
+          reminderService.reconcileUndispatchedBatch(
+            DEFAULT_SWEEPER_BATCH_SIZE,
+            DEFAULT_OUTBOX_MIN_AGE_MS
+          ),
+          reconcileNotifications(undefined, undefined, { cutoff }),
+        ]);
+        if (
+          reconciledReminders < DEFAULT_SWEEPER_BATCH_SIZE &&
+          !notifPage.next
+        ) {
+          await defaultCronHeartbeatTracker.record(
+            "reconcile-undispatched-reminders",
+            {
+              status: "ok",
+              nowMs: tickNowMs,
+              summary: `reminders=${reconciledReminders}, notifications=${notifPage.delivered}`,
+            }
+          );
+        }
+        return { reconciledReminders, notifPage };
+      } catch (error) {
         await defaultCronHeartbeatTracker.record(
           "reconcile-undispatched-reminders",
           {
-            status: "ok",
+            status: "error",
             nowMs: tickNowMs,
-            summary: `reminders=${reconciledReminders}, notifications=${notifPage.delivered}`,
+            summary:
+              error instanceof Error
+                ? error.message.slice(0, 140)
+                : "Reconcile execution failed",
           }
         );
+        throw error;
       }
-      return { reconciledReminders, notifPage };
     });
 
     let totalReconciled = initial.reconciledReminders;

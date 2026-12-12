@@ -407,19 +407,31 @@ export const habitNudgeDispatcherFn = inngest.createFunction(
         eventsEmitted: number;
         lastUserId: string | null;
       } = await step.run(`batch-${batchNumber}`, async () => {
-        const result = await dispatchHabitNudgeBatch({
-          limit: NUDGE_BATCH_SIZE,
-          afterUserId: batchCursor,
-          nowMs,
-        });
-        if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
-          await defaultCronHeartbeatTracker.record("habit-nudge-dispatcher", {
-            status: "ok",
+        try {
+          const result = await dispatchHabitNudgeBatch({
+            limit: NUDGE_BATCH_SIZE,
+            afterUserId: batchCursor,
             nowMs,
-            summary: `checked=${totalCandidates + result.candidatesChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
           });
+          if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
+            await defaultCronHeartbeatTracker.record("habit-nudge-dispatcher", {
+              status: "ok",
+              nowMs,
+              summary: `checked=${totalCandidates + result.candidatesChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
+            });
+          }
+          return result;
+        } catch (error) {
+          await defaultCronHeartbeatTracker.record("habit-nudge-dispatcher", {
+            status: "error",
+            nowMs,
+            summary:
+              error instanceof Error
+                ? error.message.slice(0, 140)
+                : "Habit nudge batch failed",
+          });
+          throw error;
         }
-        return result;
       });
 
       totalCandidates += batchResult.candidatesChecked;

@@ -26,7 +26,16 @@ import {
   INNGEST_CRON_CONCURRENCY,
 } from "@repo/core/inngest-client";
 import { inngestFunctions } from "@/server/inngest/registry";
+import {
+  analyzeInngestSyncHealth,
+  defaultCronHeartbeatTracker,
+  type CronHeartbeatTrackerPort,
+} from "@repo/core/providers/cron-heartbeat";
 import { getRedisBackend } from "@repo/core/providers/redis/client";
+import type {
+  AdminInngestSyncResultDto,
+  InngestSyncHealthDto,
+} from "@repo/contracts";
 import {
   syncAdminRolesFromEnv,
   type AdminRoleSyncResult,
@@ -105,6 +114,7 @@ interface LiveSubsystemProbes {
   redisLatencyMs: number | null;
   redisLabel: string;
   redisTier: string;
+  inngestSyncHealth: InngestSyncHealthDto;
 }
 
 export class AdminService {
@@ -116,7 +126,8 @@ export class AdminService {
     private readonly database: AppDatabase = db,
     reminders?: Pick<ReminderService, "reconcileUndispatchedBatch">,
     private readonly bus: EventBus = defaultEventBus,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly cronHeartbeats: CronHeartbeatTrackerPort = defaultCronHeartbeatTracker
   ) {
     this.repo = repo ?? new DrizzleAdminRepository(database);
     this.reminders = reminders ?? new ReminderService({ database, eventBus: bus, now });
@@ -124,8 +135,9 @@ export class AdminService {
 
   private async probeLiveSubsystems(): Promise<LiveSubsystemProbes> {
     const redisBackend = getRedisBackend();
+    const nowMs = this.now();
 
-    const [dbProbe, redisProbe] = await Promise.all([
+    const [dbProbe, redisProbe, cronHeartbeats, lastSync] = await Promise.all([
       (async (): Promise<{
         status: HealthProbeStatus;
         latencyMs: number | null;
@@ -186,6 +198,10 @@ export class AdminService {
           label: "In-Memory Fallback",
         };
       })(),
+      this.cronHeartbeats.listAll().catch(() => []),
+      this.cronHeartbeats.getLastSyncAttempt
+        ? this.cronHeartbeats.getLastSyncAttempt().catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     return {
@@ -195,6 +211,7 @@ export class AdminService {
       redisLatencyMs: redisProbe.latencyMs,
       redisLabel: redisProbe.label,
       redisTier: redisBackend.kind,
+      inngestSyncHealth: analyzeInngestSyncHealth(cronHeartbeats, lastSync, nowMs),
     };
   }
 
@@ -212,7 +229,8 @@ export class AdminService {
         ? "Turso Remote"
         : "Local SQLite (WAL)";
 
-    const inngestDev = process.env.INNGEST_DEV === "1";
+    const isVercelProd = process.env.VERCEL_ENV?.trim() === "production";
+    const inngestDev = !isVercelProd && process.env.INNGEST_DEV === "1";
     const inngestCloudConfigured = Boolean(
       process.env.INNGEST_EVENT_KEY?.trim() &&
         process.env.INNGEST_SIGNING_KEY?.trim()
@@ -222,12 +240,31 @@ export class AdminService {
       : inngestCloudConfigured
         ? "Inngest Cloud"
         : "Unconfigured (Outbox queued)";
+    const syncState = probes.inngestSyncHealth.state;
+    const isCloudSyncStale =
+      inngestCloudConfigured &&
+      !inngestDev &&
+      (syncState === "stale" || (isVercelProd && syncState === "never_synced"));
+    const isCloudCronError =
+      inngestCloudConfigured && !inngestDev && syncState === "error";
+    const syncStatusLabel =
+      syncState === "synced"
+        ? "Synced"
+        : syncState === "pending_verification"
+          ? "Synced · awaiting next tick"
+          : syncState === "stale"
+            ? "Outdated — re-sync required"
+            : syncState === "error"
+              ? "Cron execution error"
+              : "Never verified";
     const inngestStatus: HealthProbeStatus =
-      outboxBacklogCount > 25
+      outboxBacklogCount > 25 || isCloudCronError
         ? "degraded"
-        : inngestDev || inngestCloudConfigured
-          ? "healthy"
-          : "fallback";
+        : isCloudSyncStale
+          ? "fallback"
+          : inngestDev || inngestCloudConfigured
+            ? "healthy"
+            : "fallback";
 
     const googleConfigured = isGoogleOAuthConfigured();
     const emailPasswordEnabled = isEmailPasswordAuthEnabled();
@@ -275,9 +312,17 @@ export class AdminService {
         key: "inngest",
         label: "Inngest v4 Engine",
         status: inngestStatus,
-        summary: `${inngestFunctions.length} functions · ${inngestMode}`,
+        summary: isCloudSyncStale
+          ? `${inngestFunctions.length} functions · ${inngestMode} · Sync outdated`
+          : isCloudCronError
+            ? `${inngestFunctions.length} functions · ${inngestMode} · Cron error`
+            : `${inngestFunctions.length} functions · ${inngestMode}`,
         latencyMs: null,
         details: [
+          {
+            label: "Cron Sync",
+            value: syncStatusLabel,
+          },
           {
             label: "Concurrency",
             value: `Workers ${DEFAULT_INNGEST_CONCURRENCY} · Crons ${INNGEST_CRON_CONCURRENCY}`,
@@ -522,6 +567,27 @@ export class AdminService {
       );
     }
     return result;
+  }
+
+  async recordInngestSyncAudit(
+    actorUserId: string,
+    result: AdminInngestSyncResultDto
+  ): Promise<void> {
+    await withDbRetry(() =>
+      this.repo.recordAuditLog({
+        actorUserId,
+        action: "admin.inngest_synced",
+        targetType: "system",
+        metadata: {
+          ok: result.ok,
+          status: result.status,
+          modified: result.modified,
+          functionCount: result.functionCount,
+          serveUrl: result.serveUrl,
+          message: result.message,
+        },
+      })
+    );
   }
 
   async revokeUserSessions(

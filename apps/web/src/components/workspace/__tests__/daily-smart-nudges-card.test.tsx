@@ -12,11 +12,13 @@ import type {
 } from "@repo/contracts";
 import { createUiAgentBridge } from "@/lib/ui-agent/bridge";
 
-const { updatePrefsMock, resumeMock, sendTestMock } = vi.hoisted(() => ({
-  updatePrefsMock: vi.fn(),
-  resumeMock: vi.fn(),
-  sendTestMock: vi.fn(),
-}));
+const { updatePrefsMock, resumeMock, sendTestMock, syncInngestMock } =
+  vi.hoisted(() => ({
+    updatePrefsMock: vi.fn(),
+    resumeMock: vi.fn(),
+    sendTestMock: vi.fn(),
+    syncInngestMock: vi.fn(),
+  }));
 
 vi.mock("@/actions/nudges", () => ({
   updateNudgePreferencesAction: updatePrefsMock,
@@ -27,6 +29,7 @@ vi.mock("@/actions/nudges", () => ({
   runAdminNudgeDryRunAction: vi.fn(),
   runAdminNudgeTickNowAction: vi.fn(),
   reconcilePendingRemindersNowAction: vi.fn(),
+  syncInngestFunctionsNowAction: syncInngestMock,
 }));
 
 vi.mock("next-themes", () => ({
@@ -57,6 +60,7 @@ afterEach(() => {
   updatePrefsMock.mockReset();
   resumeMock.mockReset();
   sendTestMock.mockReset();
+  syncInngestMock.mockReset();
 });
 
 const basePrefs: UserNudgePreferencesDto = {
@@ -218,7 +222,18 @@ describe("DailySmartNudgesCard (@ui-sdk/react & live preview) and AdminNudgesVie
         cronConcurrencyLimit: 1,
       },
       vapidStatus: "ready",
+      serveUrl: "https://folio.renult.xyz/api/inngest",
+      syncHealth: {
+        state: "stale",
+        reasons: [
+          "reconcile-undispatched-reminders ran at :20 (outdated */5 schedule instead of */15) — Inngest Cloud is serving an older manifest.",
+          "system-daily-nudge-dispatcher has never executed while sibling crons are active — re-sync /api/inngest with Inngest Cloud.",
+        ],
+        lastSync: null,
+      },
       redisBackend: "upstash",
+      redisStatus: "healthy",
+      redisLatencyMs: 18,
       reminders: {
         scheduledUpcomingCount: 4,
         overdueScheduledCount: 0,
@@ -229,12 +244,53 @@ describe("DailySmartNudgesCard (@ui-sdk/react & live preview) and AdminNudgesVie
         {
           jobId: "system-daily-nudge-dispatcher",
           schedule: "0 * * * *",
-          lastRunAt: 1_796_600_000_000,
+          lastRunAt: null,
+          status: "never",
+          summary: null,
+        },
+        {
+          jobId: "reconcile-undispatched-reminders",
+          schedule: "*/15 * * * *",
+          lastRunAt: Date.parse("2026-12-12T19:20:00.000Z"),
           status: "ok",
-          summary: "checked=12, delivered=5, skipped=7",
+          summary: "reminders=0, notifications=0",
         },
       ],
     };
+
+    const user = userEvent.setup();
+    syncInngestMock.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        sync: {
+          syncedAt: 1_796_600_005_000,
+          ok: true,
+          status: 200,
+          modified: true,
+          functionCount: 18,
+          serveUrl: "https://folio.renult.xyz/api/inngest",
+          message: "Inngest Cloud manifest updated.",
+        },
+        diagnostics: {
+          ...diagnostics,
+          syncHealth: {
+            state: "pending_verification",
+            reasons: [
+              "Synced 18 functions with Inngest Cloud — awaiting the next top-of-hour system-daily-nudge-dispatcher tick.",
+            ],
+            lastSync: {
+              syncedAt: 1_796_600_005_000,
+              ok: true,
+              status: 200,
+              modified: true,
+              functionCount: 18,
+              serveUrl: "https://folio.renult.xyz/api/inngest",
+              message: "Inngest Cloud manifest updated.",
+            },
+          },
+        },
+      },
+    });
 
     const { container } = render(
       <AdminNudgesView
@@ -245,13 +301,28 @@ describe("DailySmartNudgesCard (@ui-sdk/react & live preview) and AdminNudgesVie
     );
 
     expect(screen.getByTestId("admin-pipeline-diagnostics")).toBeTruthy();
+    expect(screen.getByTestId("redis-status-badge").textContent).toContain(
+      "Redis: upstash · connected (18ms)"
+    );
+    expect(screen.getByTestId("inngest-sync-alert").textContent).toContain(
+      "outdated function manifest"
+    );
+
+    await user.click(screen.getByTestId("sync-inngest-button"));
+    await waitFor(() => {
+      expect(syncInngestMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("inngest-sync-result").textContent).toContain(
+        "HTTP 200 · 18 functions · manifest updated"
+      );
+      expect(screen.getByTestId("inngest-sync-pending")).toBeTruthy();
+    });
 
     const hiddenRoot = container.querySelector("[data-agent-hidden]");
     expect(hiddenRoot).not.toBeNull();
 
     const bridge = createUiAgentBridge();
     const exposedAdminButtons = await bridge.agent.query({
-      text: "Run Dry-Run Inspection",
+      text: "Sync Inngest Functions",
     });
     expect(Array.isArray(exposedAdminButtons)).toBe(true);
     expect(exposedAdminButtons).toHaveLength(0);

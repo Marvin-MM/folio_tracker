@@ -1,3 +1,4 @@
+import type { NudgeSuppressionReason } from "@repo/contracts";
 import {
   INNGEST_CRON_CONCURRENCY,
   inngest,
@@ -12,6 +13,32 @@ import {
 
 const NUDGE_BATCH_SIZE = 200;
 const MAX_BATCHES_PER_INVOCATION = 50;
+
+function formatSkippedReasons(
+  reasons: Partial<Record<NudgeSuppressionReason, number>>
+): string {
+  const entries = (
+    Object.entries(reasons) as Array<[NudgeSuppressionReason, number]>
+  )
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+  if (entries.length === 0) return "";
+  return ` (${entries.map(([k, v]) => `${k}:${v}`).join(", ")})`;
+}
+
+function mergeSkippedReasons(
+  target: Partial<Record<NudgeSuppressionReason, number>>,
+  incoming: Partial<Record<NudgeSuppressionReason, number>>
+): Partial<Record<NudgeSuppressionReason, number>> {
+  const merged = { ...target };
+  for (const [reason, count] of Object.entries(incoming) as Array<
+    [NudgeSuppressionReason, number]
+  >) {
+    merged[reason] = (merged[reason] ?? 0) + count;
+  }
+  return merged;
+}
 
 export async function runSystemDailyNudgeBatch(
   params: {
@@ -48,6 +75,8 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
     let totalDelivered = 0;
     let totalFailedExpired = 0;
     let totalSkipped = 0;
+    let totalSkippedByReason: Partial<Record<NudgeSuppressionReason, number>> =
+      {};
     let totalAlreadyClaimed = 0;
     let totalTransientErrors = 0;
     let batchNumber = 0;
@@ -60,22 +89,41 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
       const batchResult: DispatchBatchPageResult = await step.run(
         `nudge-batch-${batchNumber}`,
         async () => {
-          const result = await runSystemDailyNudgeBatch({
-            limit: NUDGE_BATCH_SIZE,
-            afterUserId: batchCursor,
-            nowMs,
-          });
-          if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
+          try {
+            const result = await runSystemDailyNudgeBatch({
+              limit: NUDGE_BATCH_SIZE,
+              afterUserId: batchCursor,
+              nowMs,
+            });
+            if (result.candidatesChecked < NUDGE_BATCH_SIZE || !result.lastUserId) {
+              const combinedReasons = mergeSkippedReasons(
+                totalSkippedByReason,
+                result.skippedByReason
+              );
+              await defaultCronHeartbeatTracker.record(
+                "system-daily-nudge-dispatcher",
+                {
+                  status: "ok",
+                  nowMs,
+                  summary: `checked=${totalChecked + result.candidatesChecked}, delivered=${totalDelivered + result.delivered}, skipped=${totalSkipped + result.skipped}${formatSkippedReasons(combinedReasons)}`,
+                }
+              );
+            }
+            return result;
+          } catch (error) {
             await defaultCronHeartbeatTracker.record(
               "system-daily-nudge-dispatcher",
               {
-                status: "ok",
+                status: "error",
                 nowMs,
-                summary: `checked=${totalChecked + result.candidatesChecked}, delivered=${totalDelivered + result.delivered}, skipped=${totalSkipped + result.skipped}`,
+                summary:
+                  error instanceof Error
+                    ? error.message.slice(0, 140)
+                    : "Nudge batch execution failed",
               }
             );
+            throw error;
           }
-          return result;
         }
       );
 
@@ -83,6 +131,10 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
       totalDelivered += batchResult.delivered;
       totalFailedExpired += batchResult.failedExpired;
       totalSkipped += batchResult.skipped;
+      totalSkippedByReason = mergeSkippedReasons(
+        totalSkippedByReason,
+        batchResult.skippedByReason
+      );
       totalAlreadyClaimed += batchResult.alreadyClaimed;
       totalTransientErrors += batchResult.transientErrors;
       cursor = batchResult.lastUserId;
@@ -98,6 +150,7 @@ export const systemDailyNudgeDispatcherFn = inngest.createFunction(
       delivered: totalDelivered,
       failedExpired: totalFailedExpired,
       skipped: totalSkipped,
+      skippedByReason: totalSkippedByReason,
       alreadyClaimed: totalAlreadyClaimed,
       transientErrors: totalTransientErrors,
     };

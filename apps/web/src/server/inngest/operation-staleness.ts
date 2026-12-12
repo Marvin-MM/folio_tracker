@@ -279,22 +279,37 @@ export const operationStalenessAuditCronFn = inngest.createFunction(
         eventsEmitted: number;
         lastId: string | null;
       } = await step.run(`scan-stale-page-${batch}`, async () => {
-        const res = await dispatchStaleOperationsBatch({
-          limit: STALE_AUDIT_BATCH_SIZE,
-          afterId: batchCursor,
-          nowMs,
-        });
-        if (res.candidatesChecked < STALE_AUDIT_BATCH_SIZE || !res.lastId) {
+        try {
+          const res = await dispatchStaleOperationsBatch({
+            limit: STALE_AUDIT_BATCH_SIZE,
+            afterId: batchCursor,
+            nowMs,
+          });
+          if (res.candidatesChecked < STALE_AUDIT_BATCH_SIZE || !res.lastId) {
+            await defaultCronHeartbeatTracker.record(
+              "operation-staleness-audit-cron",
+              {
+                status: "ok",
+                nowMs,
+                summary: `checked=${totalChecked + res.candidatesChecked}, emitted=${totalEmitted + res.eventsEmitted}`,
+              }
+            );
+          }
+          return res;
+        } catch (error) {
           await defaultCronHeartbeatTracker.record(
             "operation-staleness-audit-cron",
             {
-              status: "ok",
+              status: "error",
               nowMs,
-              summary: `checked=${totalChecked + res.candidatesChecked}, emitted=${totalEmitted + res.eventsEmitted}`,
+              summary:
+                error instanceof Error
+                  ? error.message.slice(0, 140)
+                  : "Operation staleness audit failed",
             }
           );
+          throw error;
         }
-        return res;
       });
       totalChecked += result.candidatesChecked;
       totalEmitted += result.eventsEmitted;

@@ -503,19 +503,31 @@ export const habitReviewDigestCronFn = inngest.createFunction(
         eventsEmitted: number;
         lastId: string | null;
       } = await step.run(`batch-${batchNumber}`, async () => {
-        const result = await dispatchHabitReviewDigestBatch({
-          limit: DIGEST_BATCH_SIZE,
-          afterId: batchCursor,
-          nowMs,
-        });
-        if (result.pairsChecked < DIGEST_BATCH_SIZE || !result.lastId) {
-          await defaultCronHeartbeatTracker.record("habit-review-digest-cron", {
-            status: "ok",
+        try {
+          const result = await dispatchHabitReviewDigestBatch({
+            limit: DIGEST_BATCH_SIZE,
+            afterId: batchCursor,
             nowMs,
-            summary: `pairs=${totalChecked + result.pairsChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
           });
+          if (result.pairsChecked < DIGEST_BATCH_SIZE || !result.lastId) {
+            await defaultCronHeartbeatTracker.record("habit-review-digest-cron", {
+              status: "ok",
+              nowMs,
+              summary: `pairs=${totalChecked + result.pairsChecked}, emitted=${totalEmitted + result.eventsEmitted}`,
+            });
+          }
+          return result;
+        } catch (error) {
+          await defaultCronHeartbeatTracker.record("habit-review-digest-cron", {
+            status: "error",
+            nowMs,
+            summary:
+              error instanceof Error
+                ? error.message.slice(0, 140)
+                : "Habit review digest batch failed",
+          });
+          throw error;
         }
-        return result;
       });
 
       totalChecked += batchResult.pairsChecked;

@@ -26,6 +26,10 @@ import {
 } from "@repo/db/schema";
 import { webPushTransport } from "@repo/core/providers/channels/web-push-notification-channel";
 import { InMemoryEventBus } from "@repo/core/providers/event-bus";
+import {
+  TRACKED_CRON_JOBS,
+  type CronHeartbeatTrackerPort,
+} from "@repo/core/providers/cron-heartbeat";
 import { enqueueNotification } from "@repo/core/services/notification-outbox";
 import { AdminService } from "@/server/services/admin-service";
 
@@ -419,5 +423,75 @@ describe("AdminService KPIs, diagnostics, user controls & audited actions", () =
     expect(timeline.some((e) => e.action === "admin.user_unsuspended")).toBe(
       true
     );
+  });
+
+  it("downgrades Inngest health to fallback when production cron heartbeats show stale manifest drift and audits sync actions", async () => {
+    const staleNow = Date.parse("2026-12-12T19:29:00.000Z");
+    const staleTracker: CronHeartbeatTrackerPort = {
+      record: async () => undefined,
+      listAll: async () =>
+        TRACKED_CRON_JOBS.map((job) => ({
+          jobId: job.jobId,
+          schedule: job.schedule,
+          lastRunAt:
+            job.jobId === "reconcile-undispatched-reminders"
+              ? Date.parse("2026-12-12T19:20:00.000Z")
+              : job.jobId === "habit-nudge-dispatcher"
+                ? Date.parse("2026-12-12T19:15:00.000Z")
+                : null,
+          status:
+            job.jobId === "reconcile-undispatched-reminders" ||
+            job.jobId === "habit-nudge-dispatcher"
+              ? "ok"
+              : "never",
+          summary: null,
+        })),
+      getLastSyncAttempt: async () => null,
+    };
+
+    vi.stubEnv("INNGEST_DEV", "");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("INNGEST_EVENT_KEY", "test-event-key");
+    vi.stubEnv("INNGEST_SIGNING_KEY", "test-signing-key");
+    try {
+      const prodAdmin = new AdminService(
+        repo,
+        conn.db,
+        { reconcileUndispatchedBatch: async () => 0 },
+        new InMemoryEventBus(),
+        () => staleNow,
+        staleTracker
+      );
+      const report = await prodAdmin.runHealthDiagnostics(0, 4);
+      const inngestSub = report.subsystems.find((s) => s.key === "inngest");
+      expect(inngestSub?.status).toBe("fallback");
+      expect(inngestSub?.summary).toContain("Sync outdated");
+      expect(
+        inngestSub?.details.some(
+          (d) => d.label === "Cron Sync" && d.value.includes("re-sync required")
+        )
+      ).toBe(true);
+
+      await prodAdmin.recordInngestSyncAudit("u-admin", {
+        syncedAt: staleNow,
+        ok: true,
+        status: 200,
+        modified: true,
+        functionCount: 18,
+        serveUrl: "https://folio.renult.xyz/api/inngest",
+        message: "Manifest updated",
+      });
+
+      const auditTimeline = await repo.listPlatformTimeline("audit", 10);
+      expect(
+        auditTimeline.some(
+          (ev) =>
+            ev.action === "admin.inngest_synced" &&
+            ev.detail?.includes("18 functions synced")
+        )
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

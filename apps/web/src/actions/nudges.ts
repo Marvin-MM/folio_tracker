@@ -1,10 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import {
   adminNudgePeriodSchema,
   previewNudgeOptionsSchema,
   updateNudgePreferencesSchema,
+  type AdminInngestSyncResultDto,
   type AdminManualTickResultDto,
   type AdminNudgeAnalyticsDto,
   type AdminNudgeDryRunDto,
@@ -12,13 +14,13 @@ import {
   type AdminPipelineDiagnosticsDto,
   type AdminReconcileRemindersResultDto,
   type NudgePreviewDto,
+  type NudgeSuppressionReason,
   type PreviewNudgeOptionsInput,
   type UpdateNudgePreferencesInput,
   type UserNudgePreferencesDto,
   type UserNudgeStatusDto,
 } from "@repo/contracts";
 import type { NotificationDispatchResult } from "@repo/core/providers/notification-channel";
-import { defaultCronHeartbeatTracker } from "@repo/core/providers/cron-heartbeat";
 import { reconcileNotifications } from "@repo/core/services/notification-outbox";
 import {
   DEFAULT_OUTBOX_MIN_AGE_MS,
@@ -27,12 +29,26 @@ import {
 } from "@repo/core/services/reminder-service";
 import { systemNudgeService } from "@repo/core/services/system-nudge-service";
 import { requireAdmin, requireSession } from "@/server/dal/auth-guard";
+import { syncInngestAppNow } from "@/server/inngest/sync";
+import { adminService } from "@/server/services/admin-service";
 import {
   actionErr,
   actionOk,
   mapErrorToActionResult,
   type ActionResult,
 } from "./types";
+
+async function resolveOriginFromRequestHeaders(): Promise<string | null> {
+  try {
+    const hdrs = await headers();
+    const host = hdrs.get("x-forwarded-host") || hdrs.get("host");
+    if (!host) return null;
+    const proto = hdrs.get("x-forwarded-proto") || "https";
+    return `${proto}://${host}`;
+  } catch {
+    return null;
+  }
+}
 
 export async function updateNudgePreferencesAction(
   input: UpdateNudgePreferencesInput
@@ -164,6 +180,26 @@ export async function getAdminPipelineDiagnosticsAction(): Promise<
   }
 }
 
+export async function syncInngestFunctionsNowAction(): Promise<
+  ActionResult<{
+    sync: AdminInngestSyncResultDto;
+    diagnostics: AdminPipelineDiagnosticsDto;
+  }>
+> {
+  try {
+    const { user } = await requireAdmin();
+    const requestOrigin = await resolveOriginFromRequestHeaders();
+    const sync = await syncInngestAppNow({ requestOrigin });
+    await adminService.recordInngestSyncAudit(user.id, sync).catch(() => null);
+    const diagnostics = await systemNudgeService.getAdminPipelineDiagnostics();
+    revalidatePath("/app/admin/nudges");
+    revalidatePath("/app/admin");
+    return actionOk({ sync, diagnostics });
+  } catch (error) {
+    return mapErrorToActionResult(error);
+  }
+}
+
 export async function runAdminNudgeTickNowAction(): Promise<
   ActionResult<{
     tick: AdminManualTickResultDto;
@@ -177,6 +213,7 @@ export async function runAdminNudgeTickNowAction(): Promise<
     let delivered = 0;
     let failedExpired = 0;
     let skipped = 0;
+    const skippedByReason: Partial<Record<NudgeSuppressionReason, number>> = {};
     let alreadyClaimed = 0;
     let transientErrors = 0;
     let cursor: string | null = null;
@@ -191,17 +228,16 @@ export async function runAdminNudgeTickNowAction(): Promise<
       delivered += batch.delivered;
       failedExpired += batch.failedExpired;
       skipped += batch.skipped;
+      for (const [reason, count] of Object.entries(
+        batch.skippedByReason
+      ) as Array<[NudgeSuppressionReason, number]>) {
+        skippedByReason[reason] = (skippedByReason[reason] ?? 0) + count;
+      }
       alreadyClaimed += batch.alreadyClaimed;
       transientErrors += batch.transientErrors;
       cursor = batch.lastUserId;
       if (batch.candidatesChecked < 200 || !cursor) break;
     }
-
-    await defaultCronHeartbeatTracker.record("system-daily-nudge-dispatcher", {
-      status: "ok",
-      nowMs: executedAtMs,
-      summary: `manual: checked=${candidatesChecked}, delivered=${delivered}, skipped=${skipped}`,
-    });
 
     const diagnostics = await systemNudgeService.getAdminPipelineDiagnostics();
     revalidatePath("/app/admin/nudges");
@@ -212,6 +248,7 @@ export async function runAdminNudgeTickNowAction(): Promise<
         delivered,
         failedExpired,
         skipped,
+        skippedByReason,
         alreadyClaimed,
         transientErrors,
       },
@@ -240,15 +277,6 @@ export async function reconcilePendingRemindersNowAction(): Promise<
         cutoff: executedAtMs - DEFAULT_OUTBOX_MIN_AGE_MS,
       }),
     ]);
-
-    await defaultCronHeartbeatTracker.record(
-      "reconcile-undispatched-reminders",
-      {
-        status: "ok",
-        nowMs: executedAtMs,
-        summary: `manual: reminders=${reconciledReminders}, notifications=${notifResult.delivered}`,
-      }
-    );
 
     const diagnostics = await systemNudgeService.getAdminPipelineDiagnostics();
     revalidatePath("/app/admin/nudges");

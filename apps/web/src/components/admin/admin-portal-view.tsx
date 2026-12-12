@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  CloudUpload,
   Database,
   FolderKanban,
   HeartPulse,
@@ -33,6 +34,7 @@ import {
   adminPurgeNotificationQuarantineAction,
   adminRevokeUserSessionsAction,
   adminSweepExpiredAction,
+  adminSyncInngestFunctionsAction,
   adminSyncRolesAction,
   adminToggleUserSuspensionAction,
 } from "@/actions/admin";
@@ -278,6 +280,24 @@ export function AdminPortalView({
       toast.success(
         `ADMIN_EMAILS synced (${res.data.promotedEmails.length} promoted, ${res.data.demotedEmails.length} demoted, ${res.data.activeAdminCount} active).`
       );
+    });
+  };
+
+  const handleSyncInngest = () => {
+    startTransition(async () => {
+      const res = await adminSyncInngestFunctionsAction();
+      if (!res.ok) {
+        toast.error(res.error.message);
+        return;
+      }
+      await invalidate(["admin"]);
+      if (res.data.ok) {
+        toast.success(
+          `Synced ${res.data.functionCount} Inngest functions (HTTP ${res.data.status}).`
+        );
+      } else {
+        toast.error(res.data.message);
+      }
     });
   };
 
@@ -913,6 +933,35 @@ export function AdminPortalView({
                       <ShieldCheck className="size-3 text-collab" />
                     )}
                     Sync admin roles
+                  </Button>
+                </div>
+
+                <div className="flex flex-col justify-between gap-3 rounded-md border border-border bg-background p-3.5">
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-foreground">
+                      Sync Inngest Functions
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Push all registered cron and worker functions from{" "}
+                      <code className="mono-tabular text-foreground">/api/inngest</code>{" "}
+                      to Inngest Cloud so schedule updates and new daily nudge jobs take
+                      effect immediately.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isPending}
+                    onClick={handleSyncInngest}
+                    className="mira-row w-full gap-1.5 text-xs"
+                  >
+                    {isPending ? (
+                      <Loader2 className="size-3 animate-spin" />
+                    ) : (
+                      <CloudUpload className="size-3 text-done" />
+                    )}
+                    Sync Inngest functions
                   </Button>
                 </div>
               </div>

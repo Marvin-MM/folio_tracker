@@ -1,6 +1,8 @@
 "use server";
 
+import { headers } from "next/headers";
 import { z } from "zod";
+import type { AdminInngestSyncResultDto } from "@repo/contracts";
 import {
   actionErr,
   actionOk,
@@ -13,6 +15,7 @@ import { operationsSocialRepository } from "@repo/core/dal/operations-social";
 import { invalidatePublicOperationTags } from "@/server/dal/public-operations-cache";
 import { userRepository } from "@repo/core/dal/user-repository";
 import type { AdminRoleSyncResult } from "@repo/core/services/admin-role-sync";
+import { syncInngestAppNow } from "@/server/inngest/sync";
 import { adminService } from "@/server/services/admin-service";
 
 const targetUserSchema = z.object({
@@ -83,6 +86,30 @@ export async function adminSyncRolesAction(): Promise<
   try {
     const { user } = await requireAdmin();
     const result = await adminService.syncAdminRolesNow(user.id);
+    return actionOk(result);
+  } catch (error) {
+    return mapErrorToActionResult(error);
+  }
+}
+
+export async function adminSyncInngestFunctionsAction(): Promise<
+  ActionResult<AdminInngestSyncResultDto>
+> {
+  try {
+    const { user } = await requireAdmin();
+    let requestOrigin: string | null = null;
+    try {
+      const hdrs = await headers();
+      const host = hdrs.get("x-forwarded-host") || hdrs.get("host");
+      if (host) {
+        const proto = hdrs.get("x-forwarded-proto") || "https";
+        requestOrigin = `${proto}://${host}`;
+      }
+    } catch {
+      requestOrigin = null;
+    }
+    const result = await syncInngestAppNow({ requestOrigin });
+    await adminService.recordInngestSyncAudit(user.id, result).catch(() => null);
     return actionOk(result);
   } catch (error) {
     return mapErrorToActionResult(error);
