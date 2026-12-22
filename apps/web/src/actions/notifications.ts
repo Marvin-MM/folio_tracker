@@ -30,6 +30,11 @@ const savePushSubscriptionSchema = z.object({
   userAgent: z.string().max(512).nullable().optional(),
 });
 
+const syncPushSubscriptionSchema = savePushSubscriptionSchema.extend({
+  /** The endpoint this browser last enrolled for this user, if any. */
+  previousEndpoint: z.string().url().max(2048).nullable(),
+});
+
 const removePushSubscriptionSchema = z.object({
   endpoint: z.string().url().max(2048),
 });
@@ -64,6 +69,33 @@ export async function savePushSubscriptionAction(
     await nudgeRepository.ensureUserPreferences(user.id);
     const { id, endpoint, userAgent, createdAt } = saved;
     return actionOk({ id, endpoint, userAgent, createdAt });
+  } catch (error) {
+    return mapErrorToActionResult(error);
+  }
+}
+
+/**
+ * Keeps an enrolled browser enrolled after its subscription was replaced. A
+ * browser that never enrolled (or was signed out or turned off) is left alone.
+ */
+export async function syncPushSubscriptionAction(
+  input: z.input<typeof syncPushSubscriptionSchema>
+): Promise<ActionResult<{ status: "current" | "refreshed" | "not_enrolled" }>> {
+  const parsed = syncPushSubscriptionSchema.safeParse(input);
+  if (!parsed.success) {
+    return actionErr("VALIDATION_ERROR", "Invalid push subscription payload.");
+  }
+
+  try {
+    const { user } = await requireSession();
+    const { previousEndpoint, endpoint, p256dh, auth, userAgent } = parsed.data;
+    const known = await notificationRepository.listPushSubscriptionsForUser(user.id);
+    if (known.some((row) => row.endpoint === endpoint)) return actionOk({ status: "current" });
+    if (!previousEndpoint) return actionOk({ status: "not_enrolled" });
+    // The old row is often already gone: push services answer 410 as soon as they rotate an endpoint.
+    await notificationRepository.upsertPushSubscription({ userId: user.id, endpoint, p256dh, auth, userAgent: userAgent ?? null });
+    await notificationRepository.deletePushSubscriptionForUser(user.id, previousEndpoint);
+    return actionOk({ status: "refreshed" });
   } catch (error) {
     return mapErrorToActionResult(error);
   }

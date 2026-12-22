@@ -10,10 +10,13 @@ const source = readFileSync("public/sw.js", "utf8");
 async function worker(fetch = vi.fn()) {
   const listeners = new Map<string, (event: unknown) => void>();
   const openWindow = vi.fn();
+  const showNotification = vi.fn(async () => undefined);
+  const subscribe = vi.fn();
   const imported = await offlineWorker().text();
   const self = {
     location: new URL(origin),
     clients: { matchAll: async () => [], openWindow },
+    registration: { showNotification, pushManager: { subscribe } },
     addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
   };
   const context = {
@@ -30,7 +33,7 @@ async function worker(fetch = vi.fn()) {
     const result = new Promise<Response>((resolve) => send("fetch", { request, respondWith: resolve }));
     return { request, result };
   }
-  return { openWindow, send, navigate };
+  return { openWindow, showNotification, subscribe, send, navigate };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -88,4 +91,53 @@ it("serves the full offline document after eight seconds with cache storage abse
   expect(fetch.mock.lastCall?.[1].signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(20_500);
   expect((await retry.result).status).toBe(503);
+});
+
+const quickAction = (action: string) => ({
+  action,
+  notification: { close() {}, tag: "reminder-r1", data: { reminderId: "r1", entityType: "task", entityId: "t1", deepLink: "/app/today?task=t1" } },
+});
+
+it.each([
+  ["snooze_15m", { action: "snooze_15m", reminderId: "r1" }],
+  ["mark_done", { action: "mark_done", taskId: "t1" }],
+])("completes %s quietly from the notification", async (action, body) => {
+  const fetch = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+  const { send, showNotification, openWindow } = await worker(fetch);
+  await new Promise((resolve) => send("notificationclick", { ...quickAction(action), waitUntil: (work: Promise<unknown>) => work.then(resolve) }));
+  expect(fetch.mock.calls[0]![0]).toBe("/api/reminders/quick-action");
+  expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual(body);
+  expect(showNotification).not.toHaveBeenCalled();
+  expect(openWindow).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["signed out", () => Promise.resolve(new Response("{}", { status: 401 })), /signed out/],
+  ["item gone", () => Promise.resolve(new Response("{}", { status: 404 })), /no longer available/],
+  ["server error", () => Promise.resolve(new Response("{}", { status: 500 })), /went wrong/],
+  ["offline", () => Promise.reject(new TypeError("Failed to fetch")), /offline/],
+])("tells the user when a quick action fails: %s", async (_name, respond, message) => {
+  const { send, showNotification } = await worker(vi.fn(respond));
+  await new Promise((resolve) => send("notificationclick", { ...quickAction("mark_done"), waitUntil: (work: Promise<unknown>) => work.then(resolve) }));
+  expect(showNotification).toHaveBeenCalledWith("Task not marked done", expect.objectContaining({
+    body: expect.stringMatching(message), tag: "reminder-r1",
+    data: expect.objectContaining({ deepLink: origin + "/app/today?task=t1" }),
+  }));
+});
+
+it("moves the device to its new push subscription when the browser replaces it", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response("{}"));
+  const { send, subscribe } = await worker(fetch);
+  const next = { endpoint: "https://push.example/new", toJSON: () => ({ keys: { p256dh: "key", auth: "secret" } }) };
+  const old = { endpoint: "https://push.example/old", options: { applicationServerKey: "vapid" } };
+  subscribe.mockResolvedValue(next);
+  for (const newSubscription of [next, null]) {
+    await new Promise((resolve) => send("pushsubscriptionchange", { oldSubscription: old, newSubscription, waitUntil: (work: Promise<unknown>) => work.then(resolve) }));
+    expect(fetch.mock.lastCall![0]).toBe("/api/push/refresh");
+    expect(JSON.parse(fetch.mock.lastCall![1].body)).toEqual({ oldEndpoint: old.endpoint, endpoint: next.endpoint, p256dh: "key", auth: "secret" });
+  }
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  // With no old subscription there is nothing to swap; the app repairs it on the next visit.
+  await new Promise((resolve) => send("pushsubscriptionchange", { oldSubscription: null, newSubscription: next, waitUntil: (work: Promise<unknown>) => work.then(resolve) }));
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

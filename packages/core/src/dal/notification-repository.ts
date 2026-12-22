@@ -52,6 +52,12 @@ export interface NotificationRepository {
   upsertPushSubscription(
     input: UpsertPushSubscriptionInput
   ): Promise<PushSubscriptionRecord>;
+  /** Swaps a replaced endpoint in place. Returns false when the user has no such endpoint. */
+  replacePushSubscription(
+    userId: string,
+    oldEndpoint: string,
+    next: Pick<UpsertPushSubscriptionInput, "endpoint" | "p256dh" | "auth">
+  ): Promise<boolean>;
   listPushSubscriptionsForUser(
     userId: string
   ): Promise<PushSubscriptionRecord[]>;
@@ -248,6 +254,28 @@ export class DrizzleNotificationRepository implements NotificationRepository {
       }
       return upserted;
     });
+  }
+
+  async replacePushSubscription(
+    userId: string,
+    oldEndpoint: string,
+    next: Pick<UpsertPushSubscriptionInput, "endpoint" | "p256dh" | "auth">
+  ): Promise<boolean> {
+    return withDbRetry(() =>
+      this.database.transaction(async (tx) => {
+        const [previous] = await tx
+          .delete(pushSubscriptions)
+          .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, oldEndpoint)))
+          .returning({ userAgent: pushSubscriptions.userAgent });
+        if (!previous) return false;
+        const row = { userId, ...next, userAgent: previous.userAgent };
+        await tx
+          .insert(pushSubscriptions)
+          .values({ ...row, createdAt: Date.now() })
+          .onConflictDoUpdate({ target: pushSubscriptions.endpoint, set: row });
+        return true;
+      })
+    );
   }
 
   async listPushSubscriptionsForUser(

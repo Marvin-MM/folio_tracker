@@ -4,6 +4,7 @@ import { removePushSubscriptionAction } from "@/actions/notifications";
 import { authClient } from "@/lib/auth-client";
 import { clearAllEphemeralRunSecrets } from "@/lib/ephemeral-run-secrets";
 import { clearAllOfflineRunCaches } from "@/lib/offline-run-store";
+import { forgetPushEnrolment } from "@/lib/push-subscription";
 import {
   cancelAndClearBrowserQueryClient,
   clearBrowserQueryClient,
@@ -64,6 +65,7 @@ async function cleanupBrowserPushSubscription(
 export async function performSecureSignOut(
   options: { revokePushOnServer?: boolean } = {}
 ): Promise<void> {
+  forgetPushEnrolment();
   try {
     await cleanupBrowserPushSubscription(options.revokePushOnServer ?? true);
     await cancelAndClearBrowserQueryClient();

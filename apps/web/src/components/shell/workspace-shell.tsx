@@ -28,6 +28,7 @@ import { DetailSheetProvider } from "@/components/shell/detail-sheet-context";
 import { LeftRail, type ShellUser } from "@/components/shell/left-rail";
 import { NotificationBell } from "@/components/shell/notification-bell";
 import { NudgeAttributionEffect } from "@/components/shell/nudge-attribution-effect";
+import { PushSubscriptionKeeper } from "@/components/shell/push-subscription-keeper";
 import { TimezoneSync } from "@/components/shell/timezone-sync";
 import { WorkspaceChromeProvider } from "@/components/shell/workspace-chrome-context";
 import { AgentConfirmHost } from "@/components/ui-agent/agent-confirm-host";
@@ -342,6 +343,7 @@ export function WorkspaceShell({
       <PageContextProvider timezone={liveTimezone}>
         <DetailSheetProvider>
           <TimezoneSync currentTimezone={liveTimezone} />
+          <PushSubscriptionKeeper userId={user.id} />
           <Suspense fallback={null}>
             <NudgeAttributionEffect />
           </Suspense>

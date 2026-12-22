@@ -223,6 +223,63 @@ function notificationTarget(raw) {
   return inbox;
 }
 
+/**
+ * Snooze and Mark Done run without opening the app. If the request cannot be
+ * completed (offline, signed out, item gone), say so instead of failing silently:
+ * the user believes the reminder was handled.
+ */
+async function runQuickAction(body, notification, targetUrl) {
+  let failure = "You appear to be offline. Tap to open Folio and try again.";
+  try {
+    const response = await fetch("/api/reminders/quick-action", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) {
+      notifyOpenTabs({ type: "reminder_quick_action", ...body });
+      return;
+    }
+    failure = response.status === 401
+      ? "You are signed out. Tap to sign in and finish this."
+      : response.status === 403 || response.status === 404
+        ? "This item is no longer available."
+        : "Something went wrong. Tap to open Folio and try again.";
+  } catch {
+    // Keep the offline message.
+  }
+  await self.registration.showNotification(
+    body.action === "snooze_15m" ? "Reminder not snoozed" : "Task not marked done",
+    {
+      body: failure,
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      tag: notification.tag || "folio-quick-action",
+      data: { ...(notification.data || {}), deepLink: targetUrl },
+    }
+  );
+}
+
+/** Browsers may replace a push subscription at any time; without this, reminders would stop arriving. */
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const previous = event.oldSubscription;
+    if (!previous) return; // The app repairs this case the next time it opens.
+    const next = event.newSubscription || (await self.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: previous.options.applicationServerKey,
+    }));
+    const { keys } = next.toJSON();
+    await fetch("/api/push/refresh", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ oldEndpoint: previous.endpoint, endpoint: next.endpoint, p256dh: keys.p256dh, auth: keys.auth }),
+    });
+  })().catch(() => undefined));
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
@@ -231,54 +288,14 @@ self.addEventListener("notificationclick", (event) => {
 
   if (event.action === "snooze_15m" && data.reminderId) {
     event.waitUntil(
-      fetch("/api/reminders/quick-action", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "snooze_15m",
-          reminderId: data.reminderId,
-        }),
-      })
-        .then((res) => {
-          if (res.ok) {
-            notifyOpenTabs({
-              type: "reminder_quick_action",
-              action: "snooze_15m",
-              reminderId: data.reminderId,
-            });
-          }
-        })
-        .catch(() => undefined)
+      runQuickAction({ action: "snooze_15m", reminderId: data.reminderId }, event.notification, targetUrl)
     );
     return;
   }
 
-  if (
-    event.action === "mark_done" &&
-    data.entityType === "task" &&
-    data.entityId
-  ) {
+  if (event.action === "mark_done" && data.entityType === "task" && data.entityId) {
     event.waitUntil(
-      fetch("/api/reminders/quick-action", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "mark_done",
-          taskId: data.entityId,
-        }),
-      })
-        .then((res) => {
-          if (res.ok) {
-            notifyOpenTabs({
-              type: "reminder_quick_action",
-              action: "mark_done",
-              taskId: data.entityId,
-            });
-          }
-        })
-        .catch(() => undefined)
+      runQuickAction({ action: "mark_done", taskId: data.entityId }, event.notification, targetUrl)
     );
     return;
   }

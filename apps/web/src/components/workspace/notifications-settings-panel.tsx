@@ -27,6 +27,13 @@ import {
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useInvalidateWorkspace } from "@/hooks/use-workspace-queries";
+import { useWorkspaceActions } from "@/components/shell/workspace-chrome-context";
+import {
+  forgetPushEnrolment,
+  rememberPushEnrolment,
+  toPushSubscriptionInput,
+  urlBase64ToUint8Array,
+} from "@/lib/push-subscription";
 import { getWorkerForPush } from "@/lib/pwa-registration";
 import type { NotificationDispatchResult } from "@repo/core/providers/notification-channel";
 import type { PushSubscriptionRecord } from "@repo/db/schema";
@@ -46,17 +53,6 @@ interface NotificationsSettingsPanelProps {
 }
 
 const emptySubscribe = () => () => {};
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(new ArrayBuffer(rawData.length));
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
 
 function getPushEnvironmentSnapshot(): {
   mounted: boolean;
@@ -129,6 +125,7 @@ export function NotificationsSettingsPanel({
   initialNudgeStatus,
 }: NotificationsSettingsPanelProps) {
   const invalidate = useInvalidateWorkspace();
+  const { userId } = useWorkspaceActions();
   const env = useSyncExternalStore(
     emptySubscribe,
     getClientEnvSnapshot,
@@ -208,26 +205,19 @@ export function NotificationsSettingsPanel({
           });
         }
 
-        const json = subscription.toJSON();
-        const p256dh = json.keys?.p256dh;
-        const auth = json.keys?.auth;
-        if (!subscription.endpoint || !p256dh || !auth) {
+        const input = toPushSubscriptionInput(subscription);
+        if (!input) {
           toast.error("Browser returned an incomplete push subscription.");
           return;
         }
-
-        const res = await savePushSubscriptionAction({
-          endpoint: subscription.endpoint,
-          p256dh,
-          auth,
-          userAgent: navigator.userAgent.slice(0, 240),
-        });
+        const res = await savePushSubscriptionAction(input);
 
         if (!res.ok) {
           toast.error(res.error.message);
           return;
         }
 
+        rememberPushEnrolment({ userId, endpoint: subscription.endpoint });
         setBrowserEndpoint(subscription.endpoint);
         setSubscriptions((prev) => [
           res.data,
@@ -244,6 +234,7 @@ export function NotificationsSettingsPanel({
           await existing?.unsubscribe();
           setSubscriptions((prev) => prev.filter((s) => s.endpoint !== endpoint));
         }
+        forgetPushEnrolment();
         setBrowserEndpoint(null);
         toast.success("Browser push notifications disabled.");
       }
@@ -266,6 +257,7 @@ export function NotificationsSettingsPanel({
     }
     setSubscriptions((prev) => prev.filter((s) => s.endpoint !== endpoint));
     if (endpoint === browserEndpoint) {
+      forgetPushEnrolment();
       setBrowserEndpoint(null);
       const registration = await navigator.serviceWorker.getRegistration("/");
       const subscription = await registration?.pushManager.getSubscription();
