@@ -32,6 +32,10 @@ export const REMINDER_HORIZON_MS = REMINDER_HORIZON_DAYS * 24 * 60 * 60 * 1000;
 export const REMINDER_PAST_TOLERANCE_MS = 60_000;
 export const DEFAULT_SWEEPER_BATCH_SIZE = 200;
 export const DEFAULT_OUTBOX_MIN_AGE_MS = 60_000;
+/** A reminder this late after a successful hand-off has lost its scheduled run. */
+export const OVERDUE_RECOVERY_AFTER_MS = 15 * 60_000;
+/** Older misses stay visible as overdue instead of arriving out of the blue. */
+export const OVERDUE_RECOVERY_WINDOW_MS = 48 * 60 * 60_000;
 
 function assertValidFutureReminderTime(remindAt: number, nowMs: number): void {
   if (!Number.isFinite(remindAt) || remindAt <= 0) {
@@ -555,6 +559,39 @@ export class ReminderService {
     );
 
     return undispatched.length;
+  }
+
+  /**
+   * Recovers reminders that were handed to the scheduler but never fired (lost
+   * run, expired sleep, or an outage at the due time). Each attempt uses a new
+   * event ID, because the original one would be dropped as a duplicate. The
+   * delivery claim is atomic, so a late original run cannot notify twice.
+   */
+  async recoverOverdueBatch(batchSize = DEFAULT_SWEEPER_BATCH_SIZE): Promise<number> {
+    const now = this.now();
+    const overdue = await this.reminders.findOverdueDispatched(
+      {
+        dueAfter: now - OVERDUE_RECOVERY_WINDOW_MS,
+        dueBefore: now - OVERDUE_RECOVERY_AFTER_MS,
+        dispatchedBefore: now - OVERDUE_RECOVERY_AFTER_MS,
+      },
+      batchSize
+    );
+    if (overdue.length === 0) return 0;
+
+    await this.eventBus.emit(
+      overdue.map((row) => ({
+        ...buildScheduledReminderEvent(row),
+        id: `reminder-recover-${row.id}-v${row.version}-${row.dispatchedAt}`,
+      }))
+    );
+    await withDbRetry(() =>
+      this.reminders.markDispatchedBatch(
+        overdue.map((row) => ({ reminderId: row.id, expectedVersion: row.version })),
+        now
+      )
+    );
+    return overdue.length;
   }
 }
 

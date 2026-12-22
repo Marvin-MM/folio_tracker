@@ -53,6 +53,8 @@ function makeFailingReminderRepo(
       realReminders.promotePendingFarToScheduled.bind(realReminders),
     findUndispatchedScheduled:
       realReminders.findUndispatchedScheduled.bind(realReminders),
+    findOverdueDispatched: realReminders.findOverdueDispatched.bind(realReminders),
+    isTargetOpen: realReminders.isTargetOpen.bind(realReminders),
     getEntitySummary: realReminders.getEntitySummary.bind(realReminders),
   };
 }

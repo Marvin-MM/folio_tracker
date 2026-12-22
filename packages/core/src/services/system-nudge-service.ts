@@ -322,6 +322,17 @@ export class SystemNudgeService {
       };
     }
 
+    if (pushResult.skipped) {
+      // Nothing was attempted (push not configured, or no device left), so the day is not used up.
+      await this.repo.releaseTransientClaim(userId, claimedLog.id).catch(() => undefined);
+      return {
+        userId,
+        status: "transient_error",
+        category: selected.rendered.category,
+        logId: claimedLog.id,
+      };
+    }
+
     await this.repo.markNudgeFailedExpired(userId, claimedLog.id);
     return {
       userId,

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { db, type AppDatabase, type DbExecutor } from "@repo/db";
 import {
   notes,
@@ -133,6 +133,13 @@ export interface ReminderRepository {
     staleBeforeUtcMs: number,
     limit?: number
   ): Promise<ReminderRecord[]>;
+  /** Dispatched reminders whose time has passed without a delivery: the scheduled run was lost. */
+  findOverdueDispatched(
+    params: { dueAfter: number; dueBefore: number; dispatchedBefore: number },
+    limit?: number
+  ): Promise<ReminderRecord[]>;
+  /** False once the task behind a reminder is done or archived; notes never close. */
+  isTargetOpen(target: ReminderTarget, executor?: DbExecutor): Promise<boolean>;
   getEntitySummary(
     target: ReminderTarget,
     userId: string,
@@ -605,6 +612,38 @@ export class DrizzleReminderRepository implements ReminderRepository {
       )
       .orderBy(asc(reminders.updatedAt), asc(reminders.id))
       .limit(limit);
+  }
+
+  async findOverdueDispatched(
+    params: { dueAfter: number; dueBefore: number; dispatchedBefore: number },
+    limit = 200
+  ): Promise<ReminderRecord[]> {
+    return this.database
+      .select()
+      .from(reminders)
+      .where(
+        and(
+          eq(reminders.status, "scheduled"),
+          gt(reminders.remindAt, params.dueAfter),
+          lte(reminders.remindAt, params.dueBefore),
+          lte(reminders.dispatchedAt, params.dispatchedBefore)
+        )
+      )
+      .orderBy(asc(reminders.remindAt), asc(reminders.id))
+      .limit(limit);
+  }
+
+  async isTargetOpen(
+    target: ReminderTarget,
+    executor: DbExecutor = this.database
+  ): Promise<boolean> {
+    if (!target.taskId) return true;
+    const [task] = await executor
+      .select({ status: tasks.status })
+      .from(tasks)
+      .where(eq(tasks.id, target.taskId))
+      .limit(1);
+    return task !== undefined && task.status !== "done" && task.status !== "archived";
   }
 
   async getEntitySummary(

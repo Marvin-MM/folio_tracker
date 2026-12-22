@@ -152,6 +152,8 @@ export interface HabitNudgeUserCandidate {
   userId: string;
   timezone: string;
   eveningCheckinTime: string | null;
+  /** Null until the user has saved habit settings (weeks then start on Monday). */
+  weekStartsOn: number | null;
 }
 
 export interface LinkedHabitTaskSummary {
@@ -1645,6 +1647,7 @@ export class DrizzleHabitRepository implements HabitRepository {
         userId: users.id,
         timezone: users.timezone,
         eveningCheckinTime: habitTrackerSettings.eveningCheckinTime,
+        weekStartsOn: habitTrackerSettings.weekStartsOn,
       })
       .from(users)
       .leftJoin(
@@ -1661,6 +1664,7 @@ export class DrizzleHabitRepository implements HabitRepository {
       userId: row.userId,
       timezone: row.timezone || "UTC",
       eveningCheckinTime: row.eveningCheckinTime ?? null,
+      weekStartsOn: row.weekStartsOn ?? null,
     }));
   }
 

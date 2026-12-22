@@ -5,7 +5,7 @@ import {
   type ReminderRepository,
 } from "@repo/core/dal/reminder-repository";
 import { db, type AppDatabase } from "@repo/db";
-import { getReminderTarget } from "@repo/db/schema";
+import { getReminderTarget, type ReminderTarget } from "@repo/db/schema";
 import {
   INNGEST_CONCURRENCY_LIMIT,
   inngest,
@@ -54,6 +54,11 @@ export type ScheduledReminderDeliveryOutcome =
       expectedVersion: number;
     }
   | {
+      status: "cancelled_target_closed";
+      reminderId: string;
+      expectedVersion: number;
+    }
+  | {
       status: "skipped_stale_or_cancelled";
       reminderId: string;
       expectedVersion: number;
@@ -93,16 +98,20 @@ export async function executeScheduledReminderDelivery(
   const { reminderId, userId, taskId, noteId, version } = input;
 
   // 1. Re-verify tenant read authorization directly in Turso BEFORE touching content
-  const canStillRead = await runStep("verify-entity-access", async () => {
-    return canUserReadEntity(userId, { taskId, noteId }, database);
+  //    and that the task is still open: completing a shared task only cancels the
+  //    reminders of the person who completed it, not those of their teammates.
+  const target = { taskId, noteId } as ReminderTarget;
+  const readiness = await runStep("verify-reminder-target", async () => {
+    if (!(await canUserReadEntity(userId, target, database))) return "revoked" as const;
+    return (await remRepo.isTargetOpen(target, database)) ? ("ready" as const) : ("closed" as const);
   });
 
-  if (!canStillRead) {
+  if (readiness !== "ready") {
     await runStep("cancel-revoked-reminder", async () => {
       await remSvc.cancelForRevokedAccess(reminderId, userId, version);
     });
     return {
-      status: "cancelled_access_revoked",
+      status: readiness === "closed" ? "cancelled_target_closed" : "cancelled_access_revoked",
       reminderId,
       expectedVersion: version,
     };
@@ -121,16 +130,16 @@ export async function executeScheduledReminderDelivery(
     };
   }
 
-  const target = getReminderTarget(claimed);
+  const claimedTarget = getReminderTarget(claimed);
 
   const send = async (
     channel: NotificationChannel,
     pushDelivered?: boolean
   ): Promise<NotificationDispatchResult> => {
     const summary = await remRepo.getEntitySummary(
-      target.entityType === "task"
-        ? { taskId: target.entityId }
-        : { noteId: target.entityId },
+      claimedTarget.entityType === "task"
+        ? { taskId: claimedTarget.entityId }
+        : { noteId: claimedTarget.entityId },
       userId,
       database
     );
@@ -146,8 +155,8 @@ export async function executeScheduledReminderDelivery(
       type: "reminder.due",
       title: summary.title,
       body: summary.snippet,
-      entityType: target.entityType,
-      entityId: target.entityId,
+      entityType: claimedTarget.entityType,
+      entityId: claimedTarget.entityId,
       reminderId,
       deliveryKey: `reminder-${reminderId}-v${version}`,
       deepLink: summary.deepLink,

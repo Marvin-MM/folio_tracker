@@ -378,6 +378,31 @@ function getWeekStartDateKey(dateKey: string, weekStartsOn: 0 | 1): string {
   return addDaysToDateKey(dateKey, -diff);
 }
 
+/** First date a caller must load logs from to answer `needsHabitCheckIn` for `dateKey`. */
+export function habitCheckInLookbackStart(dateKey: string): string {
+  return addDaysToDateKey(dateKey, -6);
+}
+
+/**
+ * Whether a habit is still worth asking about on `dateKey`: scheduled, not
+ * logged yet, and (for "N times a week" habits) this week's target not met.
+ */
+export function needsHabitCheckIn(
+  habit: Pick<AnalyticsHabitInput, "cadenceType" | "scheduledDays" | "startDate" | "weeklyTargetCount">,
+  statusByDate: ReadonlyMap<string, HabitLogStatus>,
+  dateKey: string,
+  weekStartsOn: 0 | 1
+): boolean {
+  if (statusByDate.has(dateKey) || !isHabitScheduledOnDate(habit, dateKey)) return false;
+  if (habit.cadenceType !== "weekly_target") return true;
+  const target = Math.max(1, Math.min(7, habit.weeklyTargetCount ?? 3));
+  let done = 0;
+  for (let cursor = getWeekStartDateKey(dateKey, weekStartsOn); cursor < dateKey; cursor = addDaysToDateKey(cursor, 1)) {
+    if (statusByDate.get(cursor) === "done") done += 1;
+  }
+  return done < target;
+}
+
 /**
  * Computes `currentStreak` and `bestStreak` up to `todayDateKey`:
  * - For `daily` and `specific_days`: consecutive scheduled days in days,

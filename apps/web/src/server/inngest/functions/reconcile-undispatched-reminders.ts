@@ -33,11 +33,12 @@ export const reconcileUndispatchedRemindersFn = inngest.createFunction(
 
     const initial = await step.run("reconcile-initial", async () => {
       try {
-        const [reconciledReminders, notifPage] = await Promise.all([
+        const [reconciledReminders, recoveredReminders, notifPage] = await Promise.all([
           reminderService.reconcileUndispatchedBatch(
             DEFAULT_SWEEPER_BATCH_SIZE,
             DEFAULT_OUTBOX_MIN_AGE_MS
           ),
+          reminderService.recoverOverdueBatch(),
           reconcileNotifications(undefined, undefined, { cutoff }),
         ]);
         if (
@@ -49,7 +50,7 @@ export const reconcileUndispatchedRemindersFn = inngest.createFunction(
             {
               status: "ok",
               nowMs: tickNowMs,
-              summary: `reminders=${reconciledReminders}, notifications=${notifPage.delivered}`,
+              summary: `reminders=${reconciledReminders}, recovered=${recoveredReminders}, notifications=${notifPage.delivered}`,
             }
           );
         }

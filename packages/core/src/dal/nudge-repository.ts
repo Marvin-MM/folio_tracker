@@ -10,6 +10,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   or,
@@ -34,6 +35,7 @@ import {
   computeHabitStreaks,
   getLocalDateKey,
   isHabitScheduledOnDate,
+  needsHabitCheckIn,
   parseScheduledDaysJson,
 } from "@repo/core/domain/habit-analytics";
 import type {
@@ -479,13 +481,25 @@ export class DrizzleNudgeRepository implements NudgeRepository {
     const sevenDaysAgoMs = nowMs - 7 * DAY_MS;
     const oneDayAgoMs = nowMs - DAY_MS;
 
+    // Due counts follow the Today page (own tasks in projects the user can still open), since that is where a nudge leads.
+    const ownTask = eq(tasks.userId, userId);
+    const isOpenTask = sql`${tasks.status} IN ('todo', 'in_progress')`;
+    const readableTask = or(
+      isNull(tasks.projectId),
+      inArray(
+        tasks.projectId,
+        this.database.select({ id: projectMembers.projectId }).from(projectMembers).where(eq(projectMembers.userId, userId))
+      )
+    );
+
     const [
       pushCountRows,
       prefsRows,
       habitSettingsRows,
       activeHabits,
       recentHabitLogs,
-      userTasks,
+      taskCountRows,
+      topTaskRows,
       userNotes,
       scheduledNoteReminders,
       userProjectMemberships,
@@ -540,27 +554,27 @@ export class DrizzleNudgeRepository implements NudgeRepository {
             lte(habitLogs.dateKey, localDateKey)
           )
         ),
+      // Counted in SQL: a row window would silently drop due tasks in a large workspace.
       this.database
         .select({
-          id: tasks.id,
-          title: tasks.title,
-          status: tasks.status,
-          dueAt: tasks.dueAt,
-          priority: tasks.priority,
-          projectId: tasks.projectId,
-          assigneeId: tasks.assigneeId,
-          completedAt: tasks.completedAt,
-          updatedAt: tasks.updatedAt,
+          totalOpen: sql<number>`COALESCE(SUM(${isOpenTask}), 0)`,
+          overdue: sql<number>`COALESCE(SUM(${isOpenTask} AND ${ownTask} AND ${tasks.dueAt} < ${localDayStartMs}), 0)`,
+          dueToday: sql<number>`COALESCE(SUM(${isOpenTask} AND ${ownTask} AND ${tasks.dueAt} >= ${localDayStartMs} AND ${tasks.dueAt} < ${localDayEndMs}), 0)`,
+          completedToday: sql<number>`COALESCE(SUM(${tasks.status} = 'done' AND ${tasks.completedAt} >= ${localDayStartMs} AND ${tasks.completedAt} < ${localDayEndMs}), 0)`,
+          recentlyActive: sql<number>`COALESCE(SUM(${tasks.updatedAt} >= ${fourteenDaysAgoMs}), 0)`,
         })
         .from(tasks)
-        .where(
-          and(
-            or(eq(tasks.userId, userId), eq(tasks.assigneeId, userId)),
-            ne(tasks.status, "archived")
-          )
+        .where(and(or(ownTask, eq(tasks.assigneeId, userId)), readableTask, ne(tasks.status, "archived"))),
+      this.database
+        .select({ title: tasks.title })
+        .from(tasks)
+        .where(and(ownTask, readableTask, inArray(tasks.status, ["todo", "in_progress"]), lt(tasks.dueAt, localDayEndMs)))
+        .orderBy(
+          desc(sql`${tasks.dueAt} < ${localDayStartMs}`),
+          sql`CASE ${tasks.priority} WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END`,
+          asc(tasks.dueAt)
         )
-        .orderBy(asc(tasks.dueAt), desc(tasks.updatedAt))
-        .limit(200),
+        .limit(1),
       // Strictly metadata ONLY — never read raw `notes.content`
       this.database
         .select({
@@ -753,19 +767,21 @@ export class DrizzleNudgeRepository implements NudgeRepository {
 
     for (const habit of activeHabits) {
       const scheduledDays = parseScheduledDaysJson(habit.scheduledDaysJson);
-      const scheduledToday = isHabitScheduledOnDate(
-        {
-          cadenceType: habit.cadenceType,
-          scheduledDays,
-          startDate: habit.startDate,
-        },
-        localDateKey
-      );
-      if (!scheduledToday) continue;
-
-      scheduledTodayCount += 1;
       const habitLogMap = logsByHabit.get(habit.id) ?? new Map();
       const todayStatus = habitLogMap.get(localDateKey);
+      const cadence = {
+        cadenceType: habit.cadenceType,
+        scheduledDays,
+        startDate: habit.startDate,
+        weeklyTargetCount: habit.weeklyTargetCount ?? null,
+      };
+      // A weekly habit whose target is already met asks nothing more of today.
+      const countsToday = todayStatus !== undefined
+        ? isHabitScheduledOnDate(cadence, localDateKey)
+        : needsHabitCheckIn(cadence, habitLogMap, localDateKey, weekStartsOn);
+      if (!countsToday) continue;
+
+      scheduledTodayCount += 1;
 
       if (todayStatus === "done" || todayStatus === "skipped") {
         doneTodayCount += 1;
@@ -807,54 +823,13 @@ export class DrizzleNudgeRepository implements NudgeRepository {
     }
 
     // 2. Tasks summary
-    let totalOpenCount = 0;
-    let dueTodayCount = 0;
-    let overdueCount = 0;
-    let completedTodayCount = 0;
-    let topTaskTitle: string | null = null;
-    let topTaskScore = -1;
-    let tasksActivity14d = 0;
-
-    for (const task of userTasks) {
-      if (task.updatedAt >= fourteenDaysAgoMs) {
-        tasksActivity14d += 1;
-      }
-      if (task.status === "done") {
-        if (
-          task.completedAt !== null &&
-          task.completedAt >= localDayStartMs &&
-          task.completedAt < localDayEndMs
-        ) {
-          completedTodayCount += 1;
-        }
-        continue;
-      }
-
-      totalOpenCount += 1;
-      if (task.dueAt !== null) {
-        const isOverdue = task.dueAt < localDayStartMs;
-        const isDueToday =
-          task.dueAt >= localDayStartMs && task.dueAt < localDayEndMs;
-        if (isOverdue) overdueCount += 1;
-        else if (isDueToday) dueTodayCount += 1;
-
-        if (isOverdue || isDueToday) {
-          const priorityRank =
-            task.priority === "high"
-              ? 30
-              : task.priority === "medium"
-                ? 20
-                : task.priority === "low"
-                  ? 10
-                  : 0;
-          const itemScore = (isOverdue ? 100 : 50) + priorityRank;
-          if (itemScore > topTaskScore) {
-            topTaskScore = itemScore;
-            topTaskTitle = task.title;
-          }
-        }
-      }
-    }
+    const taskCounts = taskCountRows[0];
+    const totalOpenCount = Number(taskCounts?.totalOpen ?? 0);
+    const dueTodayCount = Number(taskCounts?.dueToday ?? 0);
+    const overdueCount = Number(taskCounts?.overdue ?? 0);
+    const completedTodayCount = Number(taskCounts?.completedToday ?? 0);
+    const tasksActivity14d = Number(taskCounts?.recentlyActive ?? 0);
+    const topTaskTitle = topTaskRows[0]?.title ?? null;
 
     // 3. Operation runs summary
     let staleInProgress: NudgeWorkspaceSnapshot["operationRuns"]["staleInProgress"] =

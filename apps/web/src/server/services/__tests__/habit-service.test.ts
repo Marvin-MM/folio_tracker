@@ -527,6 +527,7 @@ Stretch,Health,3x,20:00`
 
     // First delivery succeeds and records notification deep-linking to /app/habits
     const firstDelivery = await executeHabitNudgeDelivery(prefEvent.data, {
+      now: () => FIXED_NOW,
       habits: habitRepo,
       notifications: notifRepo,
       inAppChannel: inApp,
@@ -540,6 +541,7 @@ Stretch,Health,3x,20:00`
 
     // Second invocation with same dedupKey MUST be skipped with zero duplicate rows/emails
     const duplicateDelivery = await executeHabitNudgeDelivery(prefEvent.data, {
+      now: () => FIXED_NOW,
       habits: habitRepo,
       notifications: notifRepo,
       inAppChannel: inApp,
@@ -569,6 +571,7 @@ Stretch,Health,3x,20:00`
         dedupKey: `${prefEvent.data.dedupKey}-fresh`,
       },
       {
+        now: () => FIXED_NOW,
         habits: habitRepo,
         notifications: notifRepo,
         inAppChannel: inApp,

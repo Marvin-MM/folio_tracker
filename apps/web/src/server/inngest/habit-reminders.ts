@@ -3,6 +3,7 @@ import {
   habitRepository,
   type HabitRepository,
 } from "@repo/core/dal/habits";
+import type { HabitLogRecord, HabitRecord } from "@repo/db/schema";
 import {
   notificationRepository,
   type NotificationRepository,
@@ -10,8 +11,9 @@ import {
 import {
   getLocalDateKey,
   getLocalTimeHHmm,
-  isHabitScheduledOnDate,
+  habitCheckInLookbackStart,
   isValidTimeHHmm,
+  needsHabitCheckIn,
   parseScheduledDaysJson,
 } from "@repo/core/domain/habit-analytics";
 import {
@@ -60,16 +62,45 @@ export interface HabitNudgeDeliveryDeps {
   webPushChannel?: NotificationChannel;
   emailChannel?: NotificationChannel;
   runStep?: <T>(stepId: string, fn: () => Promise<T>) => Promise<T>;
+  now?: () => number;
 }
 
 export type HabitNudgeDeliveryOutcome =
   | { status: "skipped_duplicate"; dedupKey: string }
+  | { status: "skipped_out_of_date"; dedupKey: string }
   | { status: "skipped_already_logged_or_inactive"; dedupKey: string }
   | {
       status: "delivered";
       dedupKey: string;
       channels: NotificationDispatchResult[];
     };
+
+type LogsByHabit = ReadonlyMap<string, ReadonlyMap<string, HabitLogRecord["status"]>>;
+
+function groupLogsByHabit(logs: readonly HabitLogRecord[]): LogsByHabit {
+  const byHabit = new Map<string, Map<string, HabitLogRecord["status"]>>();
+  for (const log of logs) {
+    const dates = byHabit.get(log.habitId) ?? new Map<string, HabitLogRecord["status"]>();
+    dates.set(log.dateKey, log.status);
+    byHabit.set(log.habitId, dates);
+  }
+  return byHabit;
+}
+
+/** Shared by the dispatcher and the delivery re-check, so both agree on what is still open. */
+function stillOpen(habit: HabitRecord, logs: LogsByHabit, dateKey: string, weekStartsOn: number | null): boolean {
+  return needsHabitCheckIn(
+    {
+      cadenceType: habit.cadenceType,
+      scheduledDays: parseScheduledDaysJson(habit.scheduledDaysJson),
+      startDate: habit.startDate,
+      weeklyTargetCount: habit.weeklyTargetCount,
+    },
+    logs.get(habit.id) ?? new Map(),
+    dateKey,
+    weekStartsOn === 0 ? 0 : 1
+  );
+}
 
 function toMinutesOfDay(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
@@ -144,11 +175,11 @@ export async function dispatchHabitNudgeBatch(
     if (item.dateKey > maxDateKey) maxDateKey = item.dateKey;
   }
 
-  // Batch fetch all habits & today logs for the entire 200-user page in 2 queries
+  // Batch fetch all habits & this week's logs for the entire 200-user page in 2 queries
   // (instead of 2*N = 400 sequential queries).
   const [allActiveHabits, allRecentLogs] = await Promise.all([
     habitRepo.listHabitsForUsers(candidateIds, { includeArchived: false }),
-    habitRepo.listLogsForUsersInRange(candidateIds, minDateKey, maxDateKey),
+    habitRepo.listLogsForUsersInRange(candidateIds, habitCheckInLookbackStart(minDateKey), maxDateKey),
   ]);
 
   const habitsByUser = new Map<string, typeof allActiveHabits>();
@@ -158,16 +189,8 @@ export async function dispatchHabitNudgeBatch(
     else habitsByUser.set(habit.userId, [habit]);
   }
 
-  const loggedKeysByUserDate = new Map<string, Set<string>>();
-  for (const log of allRecentLogs) {
-    const key = `${log.userId}:${log.dateKey}`;
-    let set = loggedKeysByUserDate.get(key);
-    if (!set) {
-      set = new Set<string>();
-      loggedKeysByUserDate.set(key, set);
-    }
-    set.add(log.habitId);
-  }
+  // Habit IDs are globally unique, so logs of every user on the page can share one map.
+  const logsByHabit = groupLogsByHabit(allRecentLogs);
 
   const events: AppDomainEvent[] = [];
 
@@ -175,20 +198,9 @@ export async function dispatchHabitNudgeBatch(
     const activeHabits = habitsByUser.get(candidate.userId) ?? [];
     if (activeHabits.length === 0) continue;
 
-    const loggedHabitIds =
-      loggedKeysByUserDate.get(`${candidate.userId}:${dateKey}`) ??
-      new Set<string>();
-    const unloggedScheduled = activeHabits.filter((habit) => {
-      if (loggedHabitIds.has(habit.id)) return false;
-      return isHabitScheduledOnDate(
-        {
-          cadenceType: habit.cadenceType,
-          scheduledDays: parseScheduledDaysJson(habit.scheduledDaysJson),
-          startDate: habit.startDate,
-        },
-        dateKey
-      );
-    });
+    const unloggedScheduled = activeHabits.filter((habit) =>
+      stillOpen(habit, logsByHabit, dateKey, candidate.weekStartsOn)
+    );
 
     if (unloggedScheduled.length === 0) continue;
 
@@ -268,6 +280,7 @@ export async function executeHabitNudgeDelivery(
   const email = deps.emailChannel ?? defaultEmailChannel;
   const runStep =
     deps.runStep ?? (async <T>(_id: string, fn: () => Promise<T>) => fn());
+  const now = deps.now ?? Date.now;
 
   const userActive = await runStep("verify-user-active", () =>
     habitRepo.isUserActive(input.userId)
@@ -292,19 +305,18 @@ export async function executeHabitNudgeDelivery(
   }
 
   const message = await runStep("verify-unlogged-habits", async () => {
-    if (input.kind === "habit_preferred" && input.habitId) {
-      const habit = await habitRepo.getHabitForUser(
-        input.userId,
-        input.habitId
-      );
-      if (!habit || habit.isArchived) return null;
+    // Retries and queue delays can carry a nudge past the user's midnight, when "time for" is no longer true.
+    if (getLocalDateKey(now(), input.timezone) !== input.dateKey) return "out_of_date" as const;
 
-      const existingLog = await habitRepo.getLogForHabitDay(
-        input.userId,
-        habit.id,
-        input.dateKey
-      );
-      if (existingLog) return null;
+    const [settings, weekLogs] = await Promise.all([
+      habitRepo.getOrCreateSettings(input.userId),
+      habitRepo.listLogsForRange(input.userId, habitCheckInLookbackStart(input.dateKey), input.dateKey),
+    ]);
+    const logs = groupLogsByHabit(weekLogs);
+
+    if (input.kind === "habit_preferred" && input.habitId) {
+      const habit = await habitRepo.getHabitForUser(input.userId, input.habitId);
+      if (!habit || habit.isArchived || !stillOpen(habit, logs, input.dateKey, settings.weekStartsOn)) return null;
 
       return {
         title: `Habit nudge: ${habit.title}`,
@@ -312,22 +324,8 @@ export async function executeHabitNudgeDelivery(
       };
     }
 
-    const [activeHabits, todayLogs] = await Promise.all([
-      habitRepo.listHabitsForUser(input.userId, { includeArchived: false }),
-      habitRepo.listLogsForRange(input.userId, input.dateKey, input.dateKey),
-    ]);
-    const loggedIds = new Set(todayLogs.map((l) => l.habitId));
-    const remaining = activeHabits.filter((habit) => {
-      if (loggedIds.has(habit.id)) return false;
-      return isHabitScheduledOnDate(
-        {
-          cadenceType: habit.cadenceType,
-          scheduledDays: parseScheduledDaysJson(habit.scheduledDaysJson),
-          startDate: habit.startDate,
-        },
-        input.dateKey
-      );
-    });
+    const activeHabits = await habitRepo.listHabitsForUser(input.userId, { includeArchived: false });
+    const remaining = activeHabits.filter((habit) => stillOpen(habit, logs, input.dateKey, settings.weekStartsOn));
 
     if (remaining.length === 0) return null;
 
@@ -340,10 +338,13 @@ export async function executeHabitNudgeDelivery(
 
     return {
       title: `Evening check-in · ${remaining.length} habit${remaining.length === 1 ? "" : "s"} left`,
-      body: `Still open for ${input.dateKey}: ${preview}${suffix}.`,
+      body: `Still open today: ${preview}${suffix}.`,
     };
   });
 
+  if (message === "out_of_date") {
+    return { status: "skipped_out_of_date", dedupKey: input.dedupKey };
+  }
   if (!message) {
     return {
       status: "skipped_already_logged_or_inactive",

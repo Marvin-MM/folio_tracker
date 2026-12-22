@@ -12,6 +12,7 @@ import {
   habits,
   habitTrackerSettings,
   notifications,
+  projects,
   pushSubscriptions,
   systemNudgeLogs,
   tasks,
@@ -58,6 +59,7 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     await conn.db.delete(habitTrackerSettings);
     await conn.db.delete(habits);
     await conn.db.delete(tasks);
+    await conn.db.delete(projects);
     await conn.db.delete(users);
   });
 
@@ -399,6 +401,61 @@ describe("SystemNudgeService integration, concurrency & strict push-only isolati
     expect(context?.snapshot.habits.scheduledTodayCount).toBe(1);
     expect(context?.snapshot.habits.remainingTodayCount).toBe(0);
     expect(context?.snapshot.habits.doneTodayCount).toBe(0);
+  });
+
+  it("stops counting a weekly-target habit once this week's target is met", async () => {
+    const userId = await seedUser({ email: "weekly@example.com", withPush: true });
+    // 2026-12-07 is a Monday, so use the Thursday of that week.
+    const thursday = Date.parse("2026-12-10T18:00:00.000Z");
+    const [gym] = await conn.db.insert(habits).values({
+      userId, title: "Gym", cadenceType: "weekly_target", weeklyTargetCount: 2, startDate: "2026-11-01",
+    }).returning();
+    await conn.db.insert(habitLogs).values([
+      { userId, habitId: gym!.id, dateKey: "2026-12-05", status: "done" },
+      { userId, habitId: gym!.id, dateKey: "2026-12-07", status: "done" },
+    ]);
+    // Saturday's log belongs to last week: one of two is done, so it still needs a check-in.
+    expect((await repo.loadUserNudgeContext(userId, thursday))?.snapshot.habits)
+      .toMatchObject({ remainingTodayCount: 1, topRemainingHabitTitle: "Gym" });
+
+    await conn.db.insert(habitLogs).values({ userId, habitId: gym!.id, dateKey: "2026-12-09", status: "done" });
+    expect((await repo.loadUserNudgeContext(userId, thursday))?.snapshot.habits)
+      .toMatchObject({ totalActiveCount: 1, scheduledTodayCount: 0, remainingTodayCount: 0, topRemainingHabitTitle: null });
+  });
+
+  it("counts due tasks in step with the Today page, however large the workspace is", async () => {
+    const userId = await seedUser({ email: "busy@example.com", withPush: true });
+    const teammateId = await seedUser({ email: "teammate@example.com" });
+    const dayMs = 24 * 60 * 60 * 1000;
+    const [left] = await conn.db.insert(projects).values({ ownerId: teammateId, name: "Left project" }).returning();
+    const row = (title: string, extra: Partial<typeof tasks.$inferInsert> = {}) => ({ userId, title, position: "a0", ...extra });
+    await conn.db.insert(tasks).values([
+      // 260 undated or finished tasks used to push the due ones out of the 200-row window.
+      ...Array.from({ length: 260 }, (_, index) => row(`Someday ${index}`, index % 2 ? { status: "done", completedAt: fixedNowMs - 3 * dayMs } : {})),
+      row("Pay rent", { dueAt: fixedNowMs - 2 * dayMs, priority: "high" }),
+      row("Call bank", { dueAt: fixedNowMs + 60_000 }),
+      row("Finished today", { status: "done", completedAt: fixedNowMs - 60_000 }),
+      row("In a project I left", { projectId: left!.id, dueAt: fixedNowMs - dayMs, priority: "high" }),
+    ]);
+    const context = await repo.loadUserNudgeContext(userId, fixedNowMs);
+    expect(context?.snapshot.tasks).toEqual({
+      totalOpenCount: 132, dueTodayCount: 1, overdueCount: 1, completedTodayCount: 1, topTaskTitle: "Pay rent",
+    });
+  });
+
+  it("does not use up the day when push is unavailable on our side", async () => {
+    const userId = await seedUser({ email: "skipped@example.com", withPush: true, withHabit: true });
+    const unavailable: NotificationChannel = {
+      name: "web_push",
+      send: async () => ({ channel: "web_push", delivered: false, skipped: true, detail: "VAPID keys not configured." }),
+    };
+    const build = (webPushChannel: NotificationChannel) => new SystemNudgeService({
+      repo, webPushChannel, activityTracker: new InMemoryActivityTracker(() => fixedNowMs),
+      rateLimiter: new InMemoryRateLimiter({ now: () => fixedNowMs }), now: () => fixedNowMs,
+    });
+    expect((await build(unavailable).dispatchForUser(userId)).status).toBe("transient_error");
+    expect(await conn.db.select().from(systemNudgeLogs)).toHaveLength(0);
+    expect((await build(makePushSpy(true).channel).dispatchForUser(userId)).status).toBe("delivered");
   });
 
   it("releases transient claimed slot on push network error so a later hourly tick retries cleanly", async () => {
