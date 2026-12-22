@@ -86,6 +86,14 @@ import {
   type ScoringMode,
 } from "@repo/core/domain/habit-analytics";
 import {
+  computeHabitRangeAnalytics,
+  resolveHabitAnalyticsRange,
+  selectVisibleHabitIdsForMonth,
+  type HabitRangeAnalytics,
+  type HabitRangePreset,
+  type HabitRangeSort,
+} from "@repo/core/domain/habit-range-analytics";
+import {
   deriveMonthRostersFromLogs,
   MAX_HISTORY_IMPORT_CHUNK_SIZE,
   MAX_HISTORY_LOG_ROWS,
@@ -989,13 +997,13 @@ export class HabitService {
     //    plus archived habits that have logs in this month.
     const explicitSet = new Set(explicitMonthHabitIds);
     const hasExplicitMonthRoster = explicitSet.size > 0;
-    const visibleHabits = hasExplicitMonthRoster
-      ? allUserHabits.filter((h) => explicitSet.has(h.id))
-      : hasAnyMonthRoster
-        ? allUserHabits.filter((h) => habitIdsWithLogsInMonth.has(h.id))
-        : allUserHabits.filter(
-            (h) => !h.isArchived || habitIdsWithLogsInMonth.has(h.id)
-          );
+    const visibleIds = selectVisibleHabitIdsForMonth({
+      habits: allUserHabits,
+      explicitRosterIds: explicitSet,
+      hasAnyRoster: hasAnyMonthRoster,
+      habitIdsWithLogsInMonth,
+    });
+    const visibleHabits = allUserHabits.filter((h) => visibleIds.has(h.id));
 
     const previousRosterSource: PreviousMonthRosterSource | null = previousRoster
       ? {
@@ -1038,6 +1046,71 @@ export class HabitService {
       yearMonth,
       scoringMode,
     };
+  }
+
+  /**
+   * Deterministic multi-month / yearly analytics across ALL of the user's
+   * habit rows and logs (no row caps). Duplicate or monthly-cloned habit rows
+   * are grouped into one series by default.
+   */
+  async getRangeAnalytics(
+    userId: string,
+    timezone: string,
+    options: {
+      preset?: HabitRangePreset;
+      startDate?: string;
+      endDate?: string;
+      habitQuery?: string;
+      groupDuplicatesByTitle?: boolean;
+      sortBy?: HabitRangeSort;
+      includeArchived?: boolean;
+    } = {}
+  ): Promise<HabitRangeAnalytics> {
+    const todayDateKey = getLocalDateKey(this.now(), timezone);
+    const [settings, allUserHabits, rosters] = await Promise.all([
+      this.habits.getOrCreateSettings(userId),
+      this.habits.listHabitsForUser(userId, { includeArchived: true }),
+      this.habits.listAllMonthRostersForUser(userId),
+    ]);
+    const earliestStart = allUserHabits.reduce<string | null>(
+      (min, habit) => (min === null || habit.startDate < min ? habit.startDate : min),
+      null
+    );
+    const range = resolveHabitAnalyticsRange({
+      todayDateKey,
+      preset: options.preset ?? null,
+      startDate: options.startDate ?? null,
+      endDate: options.endDate ?? null,
+      earliestDateKey: earliestStart,
+    });
+    // Load whole months so month visibility matches the Habits page exactly.
+    const logs = await this.habits.listLogsForRange(
+      userId,
+      `${range.startDate.slice(0, 7)}-01`,
+      range.endDate
+    );
+    const rosterByMonth = new Map<string, Set<string>>();
+    for (const row of rosters) {
+      const bucket = rosterByMonth.get(row.yearMonth) ?? new Set<string>();
+      bucket.add(row.habitId);
+      rosterByMonth.set(row.yearMonth, bucket);
+    }
+    return computeHabitRangeAnalytics({
+      habits: allUserHabits.map((habit) => ({
+        ...toAnalyticsHabit(habit),
+        isArchived: habit.isArchived,
+      })),
+      logs,
+      rosterByMonth,
+      hasAnyRoster: rosters.length > 0,
+      range,
+      todayDateKey,
+      weekStartsOn: settings.weekStartsOn === 0 ? 0 : 1,
+      groupDuplicatesByTitle: options.groupDuplicatesByTitle,
+      sortBy: options.sortBy,
+      habitQuery: options.habitQuery ?? null,
+      includeArchived: options.includeArchived,
+    });
   }
 
   async getTodayHabitsStrip(
