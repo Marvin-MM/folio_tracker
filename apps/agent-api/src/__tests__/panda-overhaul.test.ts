@@ -1,3 +1,5 @@
+import { materializeStreamedUi } from "../domain/policies/streamed-ui-policy";
+import { createTurnEvidence } from "../domain/policies/turn-evidence";
 import { createClient } from "@libsql/client";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
@@ -155,7 +157,7 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Mark Morning Run as done and Read 20 Pages as missed today",
       approvalMode: "auto",
     });
@@ -185,7 +187,7 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Actually mark Read 20 Pages as done too",
       approvalMode: "auto",
     });
@@ -201,7 +203,7 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Mark Morning Run done",
       approvalMode: "auto",
     });
@@ -229,7 +231,7 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Create an operation for zero-downtime deployment",
       approvalMode: "auto",
     });
@@ -272,13 +274,13 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
     expect(published.operation.status).toBe("published");
   });
 
-  it("Auto Mode OFF keeps proposals pending while Auto Mode ON executes shared-project tasks", async () => {
+  it("Auto Mode OFF keeps proposals pending; Auto Mode ON executes personal tasks but keeps shared-project tasks in review (Tier B)", async () => {
     const thread = await threadRepo.createThread({ userId, title: "Review vs Auto" });
     const reviewTools = toolFactory.createToolsForTurn({
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Create a task Ship v2 in Launch Ops",
       approvalMode: "review",
     });
@@ -287,41 +289,61 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
       actions: [{ id: "t1", kind: "create", selected: true, title: "Ship v2", projectId: sharedProjectId }],
     });
     expect(pending.status).toBe("pending");
+    expect(pending.riskTier).toBe("B");
 
     const autoTools = toolFactory.createToolsForTurn({
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Create a task Ship v2 in Launch Ops",
       approvalMode: "auto",
     });
-    const applied = await execTool<ProposalToolOutput>(autoTools.proposeTaskActions, {
+    const shared = await execTool<ProposalToolOutput>(autoTools.proposeTaskActions, {
       summary: "Create Ship v2",
       actions: [{ id: "t1", kind: "create", selected: true, title: "Ship v2", projectId: sharedProjectId }],
     });
+    expect(shared.status).toBe("pending");
+    expect(shared.riskTier).toBe("B");
+    expect(shared.reviewReason).toMatch(/shared project/i);
+    expect(await db.select().from(tasks).where(eq(tasks.title, "Ship v2"))).toHaveLength(0);
+
+    const personalTools = toolFactory.createToolsForTurn({
+      verifiedUserId: userId,
+      threadId: thread.id,
+      userTimezone: "UTC",
+      nowIso: new Date().toISOString(),
+      userText: "Create a task Ship v2 personal checklist",
+      approvalMode: "auto",
+    });
+    const applied = await execTool<ProposalToolOutput>(personalTools.proposeTaskActions, {
+      summary: "Create Ship v2 personal checklist",
+      actions: [{ id: "t1", kind: "create", selected: true, title: "Ship v2 personal checklist" }],
+    });
     expect(applied.status).toBe("executed");
-    const createdTasks = await db.select().from(tasks).where(eq(tasks.title, "Ship v2"));
-    expect(createdTasks).toHaveLength(1);
+    expect(applied.riskTier).toBe("A");
+    expect(await db.select().from(tasks).where(eq(tasks.title, "Ship v2 personal checklist"))).toHaveLength(1);
   });
 
-  it("enforces verified workspace reads before renderVisualReport and computes extended Recharts analytics", async () => {
+  it("enforces verified workspace reads before a chart and computes extended Recharts analytics", async () => {
     const thread = await threadRepo.createThread({ userId, title: "Visual report" });
+    const evidence = createTurnEvidence();
     const tools = toolFactory.createToolsForTurn({
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Show me a visual dashboard of my tasks and habits",
       approvalMode: "auto",
+      evidence,
     });
-
-    await expect(
-      execTool(tools.renderVisualReport, {
-        title: "Ungrounded",
-        blocks: [{ type: "callout", body: "No read yet" }],
-      })
-    ).rejects.toThrow("Inspect live workspace data first");
+    const reply = [
+      "```visual Workspace Progress",
+      '{"type":"kpi_strip","items":[{"label":"Open Tasks","value":"1","tone":"done"}]}',
+      '{"type":"bar_chart","title":"Tasks by Project","xKey":"project","series":[{"key":"count","label":"Tasks","tone":"collab"}],"data":[{"project":"Launch Ops","count":1}]}',
+      "```",
+    ].join("\n");
+    expect(materializeStreamedUi([{ type: "text", text: reply }], evidence).some(({ type }) => type === "data-visual-report")).toBe(false);
 
     const analytics = await readWorkspaceAnalytics(db, userId, "UTC", {
       metric: "project_task_breakdown",
@@ -330,22 +352,11 @@ describe("Panda Overhaul — Full Access Auto Mode, Draft Operations, Habit Rule
     });
     expect(analytics.chartHint).toBe("horizontal_bar");
 
-    await execTool(tools.getWorkspaceAnalytics, { metric: "habit_daily_trend", scope: "workspace", days: 7 });
-    const visual = await execTool<VisualReportResult>(tools.renderVisualReport, {
-      title: "Workspace Progress",
-      scopeLabel: "Your workspace",
-      blocks: [
-        { type: "kpi_grid", items: [{ label: "Open Tasks", value: "1", tone: "done" }] },
-        {
-          type: "chart",
-          chartType: "bar",
-          title: "Tasks by Project",
-          xKey: "project",
-          series: [{ key: "count", label: "Tasks", tone: "collab" }],
-          data: [{ project: "Launch Ops", count: 1 }],
-        },
-      ],
-    });
+    const output = await execTool(tools.getWorkspaceAnalytics, { metric: "habit_daily_trend", scope: "workspace", days: 7 });
+    const visual = materializeStreamedUi([
+      { type: "tool-getWorkspaceAnalytics", state: "output-available", output },
+      { type: "text", text: reply },
+    ], evidence).at(-1)!.data as VisualReportResult;
     expect(visual.kind).toBe("workspace.visual_report");
     expect(visual.blocks).toHaveLength(2);
   });

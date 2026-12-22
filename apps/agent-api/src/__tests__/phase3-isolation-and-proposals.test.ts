@@ -437,7 +437,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: "thread-static-check",
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
 
     expect(Object.keys(tools).sort()).toEqual([...names].sort());
@@ -646,7 +646,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const future = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     const userText = `Create a project named "${projectName}", and within it create a task named "${title}" and assign it to myself, and create a note named "${noteTitle}" with the text "Pack slides". Set a reminder for the note at 9 pm on ${future}.`;
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       userText, approvalMode,
     });
     const routed = selectToolsForTurn(tools, userText);
@@ -703,7 +703,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const note = await workspace.noteService.createNote(userId, { title: "Atomic note", content: "Original" });
     const thread = await threadRepo.createThread({ userId, title: projectName });
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       userText: `Create a project called "${projectName}" and append "New" to the note "Atomic note".`,
     });
     const proposal = await execTool<ProposalToolOutput>(tools.proposeWorkspaceBundle, { changes: [
@@ -727,7 +727,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const date = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     const userText = `Add a reminder for my "Private Travel Details" note at 9 am on ${date}.`;
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       userText, approvalMode: "auto",
     });
     const targets = await execTool<Array<{ id: string; title: string }>>(tools.findWritableNotes, { title: note.title });
@@ -757,7 +757,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     await workspace.taskService.toggleTaskStatus(userId, one.task.id, "done");
     const thread = await threadRepo.createThread({ userId, title: "Panda metrics" });
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       activeProjectId: project.id,
     });
     expect(Object.keys(selectToolsForTurn(tools, "Show me a chart of task status in this project"))).toEqual(["getWorkspaceAnalytics"]);
@@ -803,7 +803,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const { forked } = await operationService.forkOperation("user-a", source.operation.id);
     const thread = await threadRepo.createThread({ userId: "user-a", title: "Fork review" });
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       userText: "Create a personal task titled Check inventory", approvalMode: "auto",
     });
     const readFork = () => execTool(tools.getOperationDetails, { operationId: forked.id });
@@ -813,7 +813,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     expect(remaining?.forkedFromId).toBeNull();
     const cleanThread = await threadRepo.createThread({ userId: "user-a", title: "Deleted source review" });
     const cleanTools = toolFactory.createToolsForTurn({
-      verifiedUserId: "user-a", threadId: cleanThread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: "user-a", threadId: cleanThread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
       userText: "Create a personal task titled Check inventory", approvalMode: "auto",
     });
     expect(await execTool(cleanTools.getOperationDetails, { operationId: forked.id })).toMatchObject({
@@ -836,7 +836,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     });
     const thread = await threadRepo.createThread({ userId, title: "Revise a public checklist" });
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: userId, threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
     });
     const proposal = await execTool<ProposalToolOutput>(tools.proposeOperationRevision, {
       summary: "Rename the materials step",
@@ -922,7 +922,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-b",
       threadId: "thread-b",
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
     const searchRes = await execTool<{ count: number; hits: unknown[] }>(
       toolsB.semanticSearchWorkspace,
@@ -935,7 +935,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: "thread-a",
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
     await expect(
       execTool(toolsA.getOperationDetails, { operationId: userBPrivateOpId })
@@ -1051,7 +1051,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const { notes, reminders } = await import("@repo/db/schema");
     const thread = await threadRepo.createThread({ userId: "user-a", title: "Note-only approval" });
     const tools = toolFactory.createToolsForTurn({
-      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+      verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
     });
     const time = Date.now() + 86_400_000;
     const output = await execTool<ProposalToolOutput>(tools.proposeTaskActions, {
@@ -1085,6 +1085,10 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       output: { payload: { actions: [{ includeTask: false, note: { title: "Selected handoff note" } }] } },
     });
     await proposalService.undoAction({ userId: "user-a", timezone: "UTC", actionLogId: receipt.actionLogId });
+    const undoneDetail = await threadService.getThreadDetail("user-a", thread.id);
+    const appliedText = detail.proposals[0]?.summary;
+    expect(undoneDetail.proposals[0]).toMatchObject({ status: "undone", summary: expect.stringMatching(/revert/i) });
+    expect(undoneDetail.proposals[0]?.summary).not.toBe(appliedText);
     expect(await conn.db.select().from(notes).where(eq(notes.id, note!.id))).toEqual([]);
   });
 
@@ -1092,7 +1096,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const propose = async (userText: string, ids: string[]) => {
       const thread = await threadRepo.createThread({ userId: "user-a", title: "Automatic check-in" });
       const tools = toolFactory.createToolsForTurn({
-        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
         userText, approvalMode: "auto",
       });
       return execTool<ProposalToolOutput>(tools.proposeHabitCheckIn, {
@@ -1135,7 +1139,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const propose = async (userText: string, lookUpSharedProject = false) => {
       const thread = await threadRepo.createThread({ userId: "user-a", title: "Automatic task" });
       const tools = toolFactory.createToolsForTurn({
-        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowLocalIso: new Date().toISOString(),
+        verifiedUserId: "user-a", threadId: thread.id, userTimezone: "UTC", nowIso: new Date().toISOString(),
         userText, approvalMode: "auto",
       });
       if (lookUpSharedProject) {
@@ -1167,7 +1171,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
     const thread = await threadRepo.createThread({ userId: "user-a", title: "Self-assignment" });
     const tools = toolFactory.createToolsForTurn({
       verifiedUserId: "user-a", threadId: thread.id, userTimezone: "Africa/Kampala",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
       userText: "Create a task in the Self project and assign it to myself. Add a related note. Set a reminder on the note.",
     });
     const task = { id: "self", kind: "create", selected: true, title: "Follow-up", projectId: "self-project" };
@@ -1249,7 +1253,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: `${todayDateKey}T14:00:00Z`,
+      nowIso: `${todayDateKey}T14:00:00Z`,
     });
 
     const checkInProposal = await execTool<{ proposalId: string }>(
@@ -1356,7 +1360,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
     const remindProposal = await execTool<{ proposalId: string }>(
       followUpTools.proposeHabitCheckIn,
@@ -1412,7 +1416,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
 
     const rollover = await execTool<{
@@ -1489,7 +1493,7 @@ describe("Phase 3 — Cross-Tenant Isolation, Semantic Habits, Rollover, Operati
       verifiedUserId: "user-a",
       threadId: thread.id,
       userTimezone: "UTC",
-      nowLocalIso: new Date().toISOString(),
+      nowIso: new Date().toISOString(),
     });
 
     // 1. Collaborator/public prompt-injection operation is quarantined cleanly

@@ -44,7 +44,7 @@ export class ThreadService {
     const now = Date.now();
     const appliedPayloads = new Map(proposals.filter(({ actionLog }) => actionLog)
       .map(({ id, payloadJson }) => [id, payloadJson]));
-    const appliedSummaries = new Map<string, string>();
+    const outcomeSummaries = new Map<string, string>();
     const representedProposals = new Set<string>();
     const threadMessages = messages.map((m) => {
       let parts: Record<string, unknown>[] = [];
@@ -52,9 +52,10 @@ export class ThreadService {
         const parsed: unknown = JSON.parse(m.partsJson);
         if (Array.isArray(parsed)) {
           parts = parsed.map((part) => {
-            if (m.role === "system" && part?.event === "proposal_executed" &&
+            // Messages are in order, so an Undo replaces the text of the change it reverted.
+            if (m.role === "system" && (part?.event === "proposal_executed" || part?.event === "action_undone") &&
               typeof part.proposalId === "string" && typeof part.text === "string") {
-              appliedSummaries.set(part.proposalId, part.text);
+              outcomeSummaries.set(part.proposalId, part.text);
             }
             const output = part?.output;
             if (m.role === "assistant" && typeof output?.proposalId === "string") {
@@ -138,7 +139,7 @@ export class ThreadService {
         return {
           id: p.id,
           proposalType: p.proposalType,
-          summary: appliedSummaries.get(p.id) ?? p.summary,
+          summary: outcomeSummaries.get(p.id) ?? p.summary,
           status: p.status === "pending" && p.expiresAt <= now ? "expired" : p.status,
           expiresAt: p.expiresAt,
           executedAt: p.executedAt,

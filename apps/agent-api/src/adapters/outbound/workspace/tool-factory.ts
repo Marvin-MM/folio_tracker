@@ -16,13 +16,14 @@ import {
   PROPOSAL_OPERATION_DIFFICULTIES,
   PROPOSAL_OPERATION_DOMAINS,
   TaskActionsProposalSchema,
-  VisualReportInputSchema,
+  HabitAnalyticsRangeInputSchema,
   WorkspaceBundleInputSchema,
   WorkspaceAnalyticsInputSchema,
   WorkspaceReadInputSchema,
   uiActInputSchema,
   uiQueryInputSchema,
   uiSnapshotInputSchema,
+  type HabitAnalyticsRangeResult,
   type ProposalToolOutput,
   type WorkspaceAnalyticsInput,
   type WorkspaceReadInput,
@@ -53,7 +54,9 @@ import type { ProposalLifecycleService } from "../../../application/services/pro
 import { evaluateAutoExecutionPolicy, mentions, resolveRequestedTaskTitle, type AutoApprovalHabit } from "../../../domain/policies/auto-approval-policy";
 import { getTaskRequestRequirements, getWorkspaceBundleRequirements } from "../../../domain/policies/prompt-policy";
 import { bundleTimesMatchRequest, completeExplicitBundleFields, explicitBundleLocalTime, validateWorkspaceBundleScope } from "../../../domain/policies/workspace-bundle-policy";
-import { wrapUntrustedData } from "../../../domain/policies/prompt-guard-policy";
+import { applyHeuristicFallbackSanitization, wrapUntrustedData } from "../../../domain/policies/prompt-guard-policy";
+import { classifyProposalRiskTier } from "../../../domain/policies/risk-tier-policy";
+import { createTurnEvidence, normalizeEvidenceLabel, type TurnEvidence } from "../../../domain/policies/turn-evidence";
 import {
   matchHabitByName,
   suggestUncompletedHabitStatus,
@@ -92,7 +95,10 @@ export const REGISTERED_AGENT_TOOL_NAMES = [
   "getOperationDetails",
   "findOwnedOperations",
   "researchOperationTopic",
-  "renderVisualReport",
+  "getHabitAnalyticsRange",
+  "readNote",
+  "getHabitCircleStatus",
+  "listOperationRuns",
   // Plane 2 Tier 2: Mutating Proposal Tools (persist agent_proposals -> UI Card)
   "proposeTaskActions",
   "proposeNoteCreate",
@@ -150,14 +156,25 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
     } = this.deps;
 
     let proposalInProgress = false;
-    let quarantinedExternalContent = false;
-    let readForeignOperation = false;
-    let hasVerifiedReadInTurn = false;
+    /** What this turn has read: gates visuals and widgets, and forces review after outside content. */
+    const evidence = ctx.evidence ?? createTurnEvidence();
+    let sharedProjectIds: Promise<ReadonlySet<string>> | null = null;
+    const getSharedProjectIds = () => sharedProjectIds ??= workspace.listSharedProjects(verifiedUserId)
+      .then((rows) => new Set(rows.map(({ id }) => id)));
+    /** Deterministic screen for short collaborator text (names, titles); flags the turn when it looks like a directive. */
+    const screenCollaboratorText = (text: string, label: string) => {
+      const screened = applyHeuristicFallbackSanitization(text, label);
+      if (screened.matchedRules.length > 0) {
+        evidence.hasUntrustedContent = true;
+        return screened.sanitizedXml;
+      }
+      return wrapUntrustedData(text, label);
+    };
     const resolvedTimes = new Set<number>();
     const scopeText = ctx.requestedScopeText ?? ctx.userText ?? "";
     const requirements = getWorkspaceBundleRequirements(scopeText);
     if (requirements.compound && requirements.reminder) {
-      const localNow = workspace.getLocalDateInfo(userTimezone, Date.parse(ctx.nowLocalIso));
+      const localNow = workspace.getLocalDateInfo(userTimezone, Date.parse(ctx.nowIso));
       const requested = explicitBundleLocalTime(scopeText, localNow.dateKey);
       if (requested) {
         const utcMs = zonedWallClockToUtcMs(requested.date, requested.time, userTimezone);
@@ -168,7 +185,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
     const bundleInput = WorkspaceBundleInputSchema;
     const readSharedTitle = (title: string, projectId: string | null) => {
       if (!projectId) return title;
-      return wrapUntrustedData(title, "shared-project-title");
+      return screenCollaboratorText(title, "shared-project-title");
     };
     const isRequestedTitle = (title: string, requested: string) =>
       title.normalize("NFKC").toLowerCase() === requested.normalize("NFKC").toLowerCase() &&
@@ -179,12 +196,29 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       opts?: {
         habits?: readonly AutoApprovalHabit[];
         hasSecretBlockers?: boolean;
+        /** Projects affected by the change that the payload does not name (e.g. an edited note's current project). */
+        touchedProjectIds?: readonly (string | null | undefined)[];
+        /** The change reads or writes a project shared with other members. */
+        touchesSharedProject?: boolean;
       },
     ): Promise<ProposalToolOutput> => {
       abortSignal?.throwIfAborted();
       if (proposalInProgress) {
         throw new AgentValidationError("An approval was already prepared. Use the existing approval.");
       }
+      // SERVER-ENFORCED RISK TIERS — the client toggle never decides what may auto-apply.
+      const tierDecision = classifyProposalRiskTier(payload, {
+        sharedProjectIds: await getSharedProjectIds(),
+        touchedProjectIds: (opts?.touchedProjectIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0),
+        untrustedContentInTurn: evidence.hasUntrustedContent,
+        hasSecretFindings: opts?.hasSecretBlockers,
+      });
+      if (tierDecision.tier === "C") {
+        throw new AgentValidationError(tierDecision.reason ?? "That change has to be made by you directly in Folio.");
+      }
+      const tier: { tier: "A" | "B"; reason?: string } = tierDecision.tier === "A" && opts?.touchesSharedProject
+        ? { tier: "B", reason: "This changes a shared project, so please review before applying." }
+        : { tier: tierDecision.tier, reason: tierDecision.reason };
       proposalInProgress = true;
       const saved = await threadRepo.createProposal({
         threadId,
@@ -203,11 +237,13 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         status: saved.status,
         expiresAtMs: saved.expiresAt,
         payload,
+        riskTier: tier.tier,
       };
-      if (ctx.approvalMode !== "auto" || !this.deps.proposals) return output;
-      if (quarantinedExternalContent || (readForeignOperation && payload.proposalType !== "operation.revise_draft")) {
-        return { ...output, reviewReason: "External or imported content was read in this turn — review before applying." };
+      if (tier.tier === "B") {
+        // Tier B: ALWAYS reviewed, even in Auto Mode.
+        return { ...output, reviewReason: tier.reason ?? "Please review before applying." };
       }
+      if (ctx.approvalMode !== "auto" || !this.deps.proposals) return output;
       const decision = evaluateAutoExecutionPolicy({
         text: scopeText,
         payload,
@@ -239,7 +275,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       }
     };
 
-    return {
+    const tools: ToolSet = {
       // ───────────────────────────────────────────────────────────────
       // PLANE 1: Browser UI SDK Tools (Schema-Only — Client-Executed)
       // ───────────────────────────────────────────────────────────────
@@ -268,21 +304,109 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Return a verified interactive chart of task status, recent task completions, task priorities, tasks by project, reminder status, habit check-ins, daily habit trends, or a quick workspace overview.",
         inputSchema: WorkspaceAnalyticsInputSchema,
         execute: async (query) => {
-          hasVerifiedReadInTurn = true;
           return this.readAnalytics(query, ctx);
         },
       }),
 
-      renderVisualReport: tool({
-        description: "Compose a dynamic visual report with interactive Recharts charts (bar, horizontal_bar, line, area, donut, stacked_bar), KPI cards, progress lists, tables, and insight callouts grounded in workspace data fetched earlier in this turn.",
-        inputSchema: VisualReportInputSchema,
-        execute: async (report) => {
-          if (!hasVerifiedReadInTurn) {
-            throw new AgentValidationError("Inspect live workspace data first (with readWorkspace, getWorkspaceAnalytics, getTasks, or getHabitsForDate) before rendering a visual report.");
+      getHabitAnalyticsRange: tool({
+        description: "Exact habit consistency over any date range: this_month, last_month, last_90_days, year_to_date ('this year' / 'across the year'), last_year, all_time, or custom startDate/endDate. Counts EVERY habit row (archived monthly copies included, no row cap), merges duplicate titles into one series, and returns completed/missed/skipped days, scheduled elapsed days, completion %, current and best streaks, monthly trend, best/worst habit and best/worst month. Use it for any habit question beyond a single day: best, worst, most/least consistent, streaks, trends, yearly reviews, comparisons. The user automatically sees a ranked list and monthly chart from this result.",
+        inputSchema: HabitAnalyticsRangeInputSchema,
+        execute: async (input): Promise<HabitAnalyticsRangeResult> => {
+          const result = await workspace.habitService.getRangeAnalytics(verifiedUserId, userTimezone, input);
+          for (const series of result.series) {
+            if (series.completionRatePct !== null) evidence.verifiedHabitRates.set(normalizeEvidenceLabel(series.title), series.completionRatePct);
           }
           return {
-            kind: "workspace.visual_report" as const,
-            ...report,
+            kind: "habit.analytics_range",
+            timezone: userTimezone,
+            ...result,
+            series: result.series.map((series) => ({
+              ...series,
+              memberHabitIds: series.memberHabitIds.slice(0, 60),
+              memberTitles: series.memberTitles.slice(0, 60),
+              monthly: [...series.monthly],
+            })),
+            monthlyTrend: [...result.monthlyTrend],
+          } as HabitAnalyticsRangeResult;
+        },
+        toModelOutput: ({ output }) => ({ type: "text", value: summarizeHabitRangeForModel(output) }),
+      }),
+
+      readNote: tool({
+        description: "Read the full content of one note the user can open (personal notes or notes in their projects). Use a note ID from findWritableNotes or workspace search.",
+        inputSchema: z.object({ noteId: z.string().trim().min(1).max(128) }),
+        execute: async ({ noteId }) => {
+          const note = await workspace.getReadableNote(verifiedUserId, noteId);
+          const shared = note.projectId !== null && (await getSharedProjectIds()).has(note.projectId);
+          const collaboratorText = note.userId !== verifiedUserId || shared;
+          let content = note.content;
+          if (collaboratorText) {
+            evidence.hasUntrustedContent = true;
+            const verdict = await promptGuard.screenUntrustedText(note.content, `note:${note.id}`, abortSignal);
+            if (verdict.quarantined) {
+              evidence.hasUntrustedContent = true;
+              return { noteId: note.id, quarantined: true, warning: "This shared note contained suspicious instructions and was withheld." };
+            }
+            content = verdict.status === "fallback_sanitized" ? verdict.safeContent : wrapUntrustedData(note.content, `note:${note.id}`);
+          }
+          return {
+            noteId: note.id,
+            title: collaboratorText ? screenCollaboratorText(note.title, `note-title:${note.id}`) : note.title,
+            content: content.slice(0, 20_000),
+            truncated: note.content.length > 20_000,
+            tags: parseTags(note.tagsJson),
+            isPinned: note.isPinned,
+            projectId: note.projectId,
+            projectName: note.projectName ? readSharedTitle(note.projectName, shared ? note.projectId : null) : null,
+            updatedAtUtcMs: note.updatedAt,
+          };
+        },
+      }),
+
+      getHabitCircleStatus: tool({
+        description: "The user's Habit Circle status: pending support requests, people they support and whether each review window is open now, and who reviews their habits. Never includes other people's habit details.",
+        inputSchema: z.object({}),
+        execute: async () => {
+          const status = await workspace.getHabitCircleStatus(verifiedUserId);
+          return {
+            timezone: userTimezone,
+            incomingRequests: status.incomingRequests.map((request) => ({
+              ...request, fromName: screenCollaboratorText(request.fromName, "circle-member"),
+            })),
+            outgoingRequestCount: status.outgoingRequestCount,
+            openWindowsYouCanReview: status.openWindowsYouCanReview,
+            peopleYouSupport: status.peopleYouSupport.map((item) => ({
+              ...item, personName: screenCollaboratorText(item.personName, "circle-member"),
+            })),
+            yourReviewers: status.yourReviewers.map((item) => ({
+              ...item, reviewerName: screenCollaboratorText(item.reviewerName, "circle-member"),
+            })),
+          };
+        },
+      }),
+
+      listOperationRuns: tool({
+        description: "List the user's Operation runs (in progress by default) with step progress and links to resume them.",
+        inputSchema: z.object({
+          status: z.enum(["in_progress", "completed", "abandoned", "all"]).default("in_progress"),
+          limit: z.number().int().min(1).max(50).default(20),
+        }),
+        execute: async ({ status, limit }) => {
+          const runs = await workspace.listOperationRuns(verifiedUserId, status, limit);
+          return {
+            status,
+            count: runs.length,
+            runs: runs.map((run) => ({
+              runId: run.runId,
+              operationId: run.operationId,
+              title: run.operationOwnerId === verifiedUserId ? run.title : screenCollaboratorText(run.title, "operation-run-title"),
+              status: run.status,
+              doneSteps: Number(run.doneSteps),
+              totalSteps: Number(run.totalSteps),
+              startedAtUtcMs: run.startedAt,
+              completedAtUtcMs: run.completedAt,
+              href: `/app/operations/runs/${run.runId}`,
+            })),
           };
         },
       }),
@@ -291,7 +415,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Get exact counts or bounded lists of accessible projects, tasks, notes, your reminders, habits, and operations. Use list for names and relationships, by_project for totals per project, by_target for task vs note reminders, flow for relationships. Use from/through for local task due dates or reminder dates. Counts are independent of paging. Task counts include open and completed tasks by default, reminders default to active. Use an explicit status if requested.",
         inputSchema: WorkspaceReadInputSchema,
         execute: async (query) => {
-          hasVerifiedReadInTurn = true;
           return this.readWorkspace(query, ctx);
         },
         toModelOutput: ({ output }) => {
@@ -314,7 +437,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           "Get an overview of the signed-in user's workspace: sidebar counts, active projects, today tasks count, inbox count, and today's habit check-in progress.",
         inputSchema: z.object({}),
         execute: async () => {
-          hasVerifiedReadInTurn = true;
           const [sidebar, todayStrip] = await Promise.all([
             workspace.workspaceRepo.getSidebarSummary(
               verifiedUserId,
@@ -369,7 +491,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Find editable notes by title. Returns matching IDs and optional project IDs.",
         inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
         execute: async ({ title }) => {
-          hasVerifiedReadInTurn = true;
           const matches = await workspace.findWritableNotes(verifiedUserId, title);
           const exact = title ? matches.filter((entry) => isRequestedTitle(entry.title, title)) : [];
           return title && exact.length
@@ -385,7 +506,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           includeArchived: z.boolean().default(false),
         }),
         execute: async ({ title, includeArchived }) => {
-          hasVerifiedReadInTurn = true;
           return workspace.findWritableHabits(verifiedUserId, title, includeArchived);
         },
       }),
@@ -396,7 +516,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           query: z.string().trim().min(1).max(160).optional(),
         }),
         execute: async ({ query }) => {
-          hasVerifiedReadInTurn = true;
           return workspace.findWritableReminders(verifiedUserId, query);
         },
       }),
@@ -470,25 +589,25 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
 
       getTasks: tool({
         description:
-          "List the signed-in user's tasks for a specific view ('today', 'inbox', or 'upcoming').",
+          "List the signed-in user's tasks. Views: 'all' = every open task (use it for \"all my tasks\" and bulk changes), 'inbox' = personal tasks without a project, 'today' = due today or overdue, 'upcoming' = due later.",
         inputSchema: z.object({
-          view: z.enum(["today", "inbox", "upcoming"]).default("today"),
+          view: z.enum(["all", "today", "inbox", "upcoming"]).default("today"),
           includeCompleted: z.boolean().default(false),
         }),
         execute: async ({ view, includeCompleted }) => {
-          hasVerifiedReadInTurn = true;
-          const result =
-            view === "inbox"
-              ? await workspace.taskRepo.listInboxWithReminders(verifiedUserId)
-              : view === "upcoming"
-                ? await workspace.taskRepo.listUpcomingWithReminders(
-                    verifiedUserId,
-                    userTimezone
-                  )
-                : await workspace.taskRepo.listTodayWithReminders(
-                    verifiedUserId,
-                    userTimezone
-                  );
+          const listView = (name: "today" | "inbox" | "upcoming") =>
+            name === "inbox"
+              ? workspace.taskRepo.listInboxWithReminders(verifiedUserId)
+              : name === "upcoming"
+                ? workspace.taskRepo.listUpcomingWithReminders(verifiedUserId, userTimezone)
+                : workspace.taskRepo.listTodayWithReminders(verifiedUserId, userTimezone);
+          const result = view === "all"
+            ? await Promise.all([listView("inbox"), listView("today"), listView("upcoming")]).then((lists) => {
+                const seen = new Set<string>();
+                const items = lists.flatMap((list) => list.items).filter((item) => !seen.has(item.task.id) && seen.add(item.task.id));
+                return { ...lists[0]!, items };
+              })
+            : await listView(view);
 
           const filtered = includeCompleted
             ? result.items
@@ -498,7 +617,8 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             view,
             timezone: userTimezone,
             count: filtered.length,
-            tasks: filtered.slice(0, 40).map((item) => ({
+            ...(filtered.length > 80 ? { note: `Showing the first 80 of ${filtered.length} tasks.` } : {}),
+            tasks: filtered.slice(0, view === "all" ? 80 : 40).map((item) => ({
               id: item.task.id,
               title: readSharedTitle(item.task.title, item.task.projectId),
               status: item.task.status,
@@ -522,7 +642,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             .optional(),
         }),
         execute: async ({ dateKey }) => {
-          hasVerifiedReadInTurn = true;
           const local = workspace.getLocalDateInfo(userTimezone);
           const targetDateKey = dateKey ?? local.dateKey;
           const targetYearMonth = targetDateKey.slice(0, 7);
@@ -575,7 +694,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             .optional(),
         }),
         execute: async ({ yearMonth }) => {
-          hasVerifiedReadInTurn = true;
           const local = workspace.getLocalDateInfo(userTimezone);
           const targetMonth = yearMonth ?? local.dateKey.slice(0, 7);
           const prevMonth = shiftYearMonth(targetMonth, -1);
@@ -638,7 +756,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           limit: z.number().int().min(1).max(15).default(6),
         }),
         execute: async ({ query, entityTypes, limit }) => {
-          hasVerifiedReadInTurn = true;
           const hits = await searchVectors.execute(verifiedUserId, {
             query,
             entityTypes,
@@ -661,7 +778,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         description: "Resolve the exact ID of an Operation owned by the current user from its title.",
         inputSchema: z.object({ title: z.string().trim().min(1).max(160).optional() }),
         execute: async ({ title }) => {
-          hasVerifiedReadInTurn = true;
           const operations = await workspace.findOwnedOperations(verifiedUserId, title);
           return operations.map((operation) => ({ ...operation,
             title: wrapUntrustedData(operation.title, "operation-title"),
@@ -676,7 +792,6 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           operationId: z.string().trim().min(1).max(128),
         }),
         execute: async ({ operationId }) => {
-          hasVerifiedReadInTurn = true;
           const detail = await workspace.operationService.getOperationDetail(
             verifiedUserId,
             operationId
@@ -688,7 +803,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             await workspace.hasUntrustedOperationHistory(detail.operation);
           const rawSummary = detail.operation.summary;
           if (isUntrustedOperation) {
-            readForeignOperation = true;
+            evidence.hasUntrustedContent = true;
             const combinedText = JSON.stringify({
               title: detail.operation.title, summary: rawSummary, steps: detail.currentVersion.steps,
               variables: detail.currentVersion.variables.map((v) => ({
@@ -701,7 +816,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               abortSignal
             );
             if (verdict.quarantined) {
-              quarantinedExternalContent = true;
+              evidence.hasUntrustedContent = true;
               return {
                 operationId: detail.operation.id,
                 quarantined: true,
@@ -709,6 +824,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
                   "This Operation contained suspicious instructions and was withheld.",
               };
             }
+            if (verdict.matchedRules?.length) evidence.hasUntrustedContent = true;
             if (verdict.status === "fallback_sanitized") {
               return { operationId: detail.operation.id, sanitizedContent: verdict.safeContent };
             }
@@ -785,7 +901,10 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             abortSignal,
           });
           if (research.quarantinedCount > 0) {
-            quarantinedExternalContent = true;
+            evidence.hasUntrustedContent = true;
+          }
+          if (research.documents.some((document) => !document.quarantined)) {
+            evidence.hasUntrustedContent = true;
           }
 
           return {
@@ -938,10 +1057,10 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
       }),
 
       proposeNoteUpdate: tool({
-        description: "Propose a rename, edit, tag update, or project move for an existing note. For additions use append and preserve the current content.",
-        inputSchema: UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true, tags: true, projectId: true })
+        description: "Propose a rename, edit, tag update, pin/unpin (isPinned), or project move for an existing note. For additions use append and preserve the current content.",
+        inputSchema: UpdateNoteProposalSchema.pick({ noteId: true, title: true, append: true, content: true, tags: true, projectId: true, isPinned: true })
           .extend({ summary: z.string().trim().min(1).max(240) }),
-        execute: async ({ summary, noteId, title, append, content, tags, projectId }) => {
+        execute: async ({ summary, noteId, title, append, content, tags, projectId, isPinned }) => {
           if (append !== undefined && content !== undefined) {
             throw new AgentValidationError("Choose to append or replace the note content.");
           }
@@ -961,7 +1080,12 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           const nextTitle = title === note.title ? undefined : title;
           const nextContent = content === note.content ? undefined : content;
           const nextProjectId = projectId === note.projectId ? undefined : projectId;
-          if (nextTitle === undefined && append === undefined && nextContent === undefined && tags === undefined && nextProjectId === undefined) {
+          const nextPinned = isPinned === undefined || isPinned === note.isPinned ? undefined : isPinned;
+          if (nextTitle === undefined && append === undefined && nextContent === undefined && tags === undefined &&
+            nextProjectId === undefined && nextPinned === undefined) {
+            if (isPinned !== undefined) {
+              throw new AgentValidationError(`The note is already ${isPinned ? "pinned" : "unpinned"}. Tell the user nothing needed to change.`);
+            }
             throw new AgentValidationError("Specify what should change in the note.");
           }
           return persistProposal(summary, {
@@ -969,12 +1093,13 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             title: nextTitle, append, content: nextContent, tags,
             projectId: nextProjectId,
             ...(nextProjectId !== undefined ? { projectName } : {}),
-          });
+            ...(nextPinned !== undefined ? { isPinned: nextPinned } : {}),
+          }, { touchedProjectIds: [note.projectId] });
         },
       }),
 
       proposeReminderChange: tool({
-        description: "Schedule a reminder on an existing task or note, reschedule an existing reminder to a new future time, or cancel an existing reminder. Resolve local times with resolveLocalTimes and find existing reminders with findWritableReminders.",
+        description: "Schedule a reminder on an existing task or note, reschedule an existing reminder to a new future time, snooze it by a number of minutes from now, or cancel an existing reminder. Resolve local times with resolveLocalTimes and find existing reminders with findWritableReminders.",
         inputSchema: z.discriminatedUnion("action", [
           z.object({
             action: z.literal("schedule"),
@@ -993,6 +1118,12 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             action: z.literal("cancel"),
             summary: z.string().trim().min(1).max(240),
             reminderId: z.string().min(1).max(128),
+          }),
+          z.object({
+            action: z.literal("snooze"),
+            summary: z.string().trim().min(1).max(240),
+            reminderId: z.string().min(1).max(128),
+            minutes: z.number().int().min(1).max(7 * 24 * 60),
           }),
         ]),
         execute: async (input) => {
@@ -1013,8 +1144,11 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
             });
           }
           const { reminder, targetType, targetTitle } = await workspace.getOwnedReminder(verifiedUserId, input.reminderId);
-          if (input.action === "reschedule") {
-            if (input.remindAtUtcMs <= Date.now()) {
+          if (input.action === "reschedule" || input.action === "snooze") {
+            const remindAtUtcMs = input.action === "snooze"
+              ? Math.ceil((Date.now() + input.minutes * 60_000) / 60_000) * 60_000
+              : input.remindAtUtcMs;
+            if (remindAtUtcMs <= Date.now()) {
               throw new AgentValidationError("Reminder time must be in the future.");
             }
             return persistProposal(input.summary, {
@@ -1023,7 +1157,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
               expectedVersion: reminder.version,
               targetType,
               targetTitle,
-              remindAtUtcMs: input.remindAtUtcMs,
+              remindAtUtcMs,
               timezone: userTimezone,
             });
           }
@@ -1118,11 +1252,12 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           const text = ctx.requestedScopeText ?? ctx.userText ?? "";
           let completed: typeof changes;
           let prepared: Awaited<ReturnType<typeof prepareWorkspaceBundle>>;
+          let touchesSharedProject = false;
           try {
             completed = completeExplicitBundleFields(text, changes, resolvedTimes);
             validateWorkspaceBundleScope(text, completed);
             prepared = await prepareWorkspaceBundle(workspace, verifiedUserId, userTimezone, text,
-              completed, () => {});
+              completed, () => { touchesSharedProject = true; });
             const getLocal = (ts: number) => workspace.getLocalDateInfo(userTimezone, ts);
             const hasUnresolvedTime = completed.some((change) => {
               const due = "dueAtUtcMs" in change ? change.dueAtUtcMs : null;
@@ -1143,7 +1278,7 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
           return persistProposal(
             `Workspace plan · ${completed.length} ${completed.length === 1 ? "change" : "changes"}`,
             prepared.payload,
-            { hasSecretBlockers: prepared.hasSecretBlockers },
+            { hasSecretBlockers: prepared.hasSecretBlockers, touchesSharedProject },
           );
         },
       }),
@@ -1544,5 +1679,70 @@ export class WorkspaceToolFactory implements WorkspaceToolFactoryPort {
         },
       }),
     };
+    return recordVerifiedReads(tools, evidence);
   }
+}
+
+
+function parseTags(tagsJson: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(tagsJson);
+    return Array.isArray(parsed) ? parsed.filter((tag): tag is string => typeof tag === "string").slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Compact, model-facing digest of a habit range result (the user sees the full card). */
+export function summarizeHabitRangeForModel(result: HabitAnalyticsRangeResult): string {
+  const highlight = (label: string, value: HabitAnalyticsRangeResult["best"]) =>
+    value ? `${label}: ${value.title} ${value.ratePct}%${value.tiedTitles.length ? ` (tied with ${value.tiedTitles.join(", ")})` : ""}` : `${label}: none`;
+  // Give the model every denominator so it never has to derive one.
+  const achieved = result.series.reduce((sum, series) => sum + series.achievedUnits, 0);
+  const target = result.series.reduce((sum, series) => sum + series.targetUnits, 0);
+  const skipped = result.series.reduce((sum, series) => sum + series.skippedDays, 0);
+  const unlogged = result.series.reduce((sum, series) => sum + series.unloggedDays, 0);
+  const unit = result.series.some((series) => series.cadenceType === "weekly_target") ? "scheduled check-ins" : "scheduled days";
+  const merged = result.duplicateRowsMerged;
+  const lines = [
+    `Habit consistency for ${result.range.label} (${result.range.startDate} to ${result.range.endDate}, today ${result.todayDateKey}).`,
+    `${result.totalSeries} habits from ${result.totalHabitRows} habit rows${merged ? ` (${merged} duplicate ${merged === 1 ? "row" : "rows"} merged by title)` : ""}.`,
+    `Average habit consistency ${result.averageHabitRatePct ?? "n/a"}% (mean of each habit's rate).`,
+    `Overall ${result.weightedRatePct ?? "n/a"}% = ${achieved} of ${target} ${unit} done; ${result.totalCompletedDays} days done, ${result.totalMissedDays} missed, ${skipped} skipped (excluded), ${unlogged} not logged yet (counted as not done). Quote these totals as given; do not add or subtract them.`,
+    `Ranking needs at least ${result.minEligibleDays} scheduled days.`,
+    highlight("Most consistent", result.best),
+    highlight("Least consistent", result.worst),
+    `Tracked for at least ${result.sustainedMinMonths} months — ${highlight("most consistent", result.bestSustained)}; ${highlight("least consistent", result.worstSustained)}.`,
+    result.bestMonth ? `Best month ${result.bestMonth.label} ${result.bestMonth.ratePct}%, weakest month ${result.worstMonth?.label} ${result.worstMonth?.ratePct}%.` : "No monthly data.",
+    `Monthly trend: ${result.monthlyTrend.map((point) => `${point.label} ${point.ratePct ?? "–"}%`).join(", ")}.`,
+    "Habits (title | consistency % | done | missed | skipped | unlogged | scheduled days | current streak | best streak | months | ranked):",
+    ...result.series.slice(0, 60).map((series) =>
+      `${series.title} | ${series.completionRatePct ?? "–"} | ${series.completedDays} | ${series.missedDays} | ${series.skippedDays} | ${series.unloggedDays} | ${series.scheduledElapsedDays} | ${series.currentStreak} ${series.streakUnit} | ${series.bestStreak} ${series.streakUnit} | ${series.activeMonths} | ${series.eligibleForRanking ? "yes" : "too new"}`),
+    result.series.length > 60 ? `…and ${result.series.length - 60} more habits shown in the ranked list.` : "",
+    "The user already sees a KPI row, a monthly chart, and a ranked list with these exact numbers. Answer in 1–3 sentences quoting the numbers above; do not repeat the list or draw the same visual.",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+/** Reads whose numbers and names may back a visual or widget in the same turn. */
+const VERIFIED_READ_TOOLS: ReadonlySet<string> = new Set([
+  "getWorkspaceAnalytics", "getHabitAnalyticsRange", "readNote", "getHabitCircleStatus", "listOperationRuns", "readWorkspace",
+  "getWorkspaceSnapshot", "findWritableNotes", "findWritableHabits", "findWritableReminders", "getTasks", "getHabitsForDate",
+  "getHabitMonthSummary", "semanticSearchWorkspace", "findOwnedOperations", "getOperationDetails",
+]);
+
+/** Marks the turn as grounded only after a read has actually succeeded. */
+function recordVerifiedReads(tools: ToolSet, evidence: TurnEvidence): ToolSet {
+  return Object.fromEntries(Object.entries(tools).map(([name, definition]) => {
+    const execute = definition.execute as ((input: unknown, options: unknown) => unknown) | undefined;
+    if (!execute || !VERIFIED_READ_TOOLS.has(name)) return [name, definition];
+    return [name, {
+      ...definition,
+      execute: async (input: unknown, options: unknown) => {
+        const output = await execute(input, options);
+        evidence.hasVerifiedRead = true;
+        return output;
+      },
+    }];
+  })) as ToolSet;
 }

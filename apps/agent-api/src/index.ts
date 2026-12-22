@@ -33,6 +33,7 @@ import { ManageCircuitBreakersService } from "./application/services/manage-circ
 import { ProbeModelService } from "./application/services/probe-model-service";
 import { ProposalLifecycleService } from "./application/services/proposal-lifecycle-service";
 import { RunAgentTurnUseCase } from "./application/services/run-agent-turn-use-case";
+import { LlmScopeClassifierAdapter } from "./adapters/outbound/llm/llm-scope-classifier-adapter";
 import { SearchVectorsService } from "./application/services/search-vectors-service";
 import { ThreadService } from "./application/services/thread-service";
 
@@ -116,6 +117,7 @@ export function buildProductionAgentApp() {
     promptGuard,
     toolFactory,
     compactor,
+    scopeClassifier: new LlmScopeClassifierAdapter(llmGateway),
     estimateToolTokens: async (tools) => {
       const definitions = await Promise.all(Object.entries(tools as ToolSet).map(
         async ([name, tool]) => ({

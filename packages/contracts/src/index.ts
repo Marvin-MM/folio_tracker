@@ -8,3 +8,4 @@ export * from "./chat";
 export * from "./analytics";
 export * from "./workspace-read";
 export * from "./nudges";
+export * from "./sandboxed-ui";

@@ -55,6 +55,7 @@ export interface SmartModelRouterDeps {
   readonly providerFactory: DynamicLlmProviderFactory;
   readonly resolveModel?: ModelResolverFn;
   readonly maxFailoverAttempts?: number;
+  readonly silentModelMs?: number;
   readonly randomFn?: () => number;
 }
 
@@ -95,8 +96,29 @@ function extractErrorMeta(error: unknown): {
 const RETRYABLE_LOOKUP_TOOLS = new Set([
   "getWorkspaceSnapshot", "getWorkspaceAnalytics", "readWorkspace", "findWritableProjects", "findWritableNotes", "findWritableHabits", "findWritableReminders", "findAssignableMembers",
   "resolveLocalTimes", "getTasks", "findWritableTasks", "getHabitsForDate", "getHabitMonthSummary",
-  "semanticSearchWorkspace", "findOwnedOperations",
+  "semanticSearchWorkspace", "findOwnedOperations", "getHabitAnalyticsRange", "getHabitCircleStatus", "listOperationRuns",
 ]);
+
+/** A model that stays silent this long before showing anything is passed over while another one is available. */
+const SILENT_MODEL_MS = 12_000;
+
+/** Rejects when `read` takes longer than `ms`, so a stalled provider cannot hold a turn. */
+async function readWithin<T>(read: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error("The model did not respond in time."), { name: "TimeoutError" })), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Reads the drawer draws by itself; their result is previewed before the model writes a word. */
+const SELF_RENDERING_READS = new Set(["getWorkspaceAnalytics", "readWorkspace", "getHabitAnalyticsRange"]);
 
 const LOOKUP_STATUS_LABELS: Record<string, string> = {
   getWorkspaceSnapshot: "Reading workspace overview…",
@@ -114,6 +136,10 @@ const LOOKUP_STATUS_LABELS: Record<string, string> = {
   getHabitMonthSummary: "Reading habit history…",
   semanticSearchWorkspace: "Searching workspace…",
   findOwnedOperations: "Checking your operations…",
+  getHabitAnalyticsRange: "Analyzing your habit history…",
+  readNote: "Reading your note…",
+  getHabitCircleStatus: "Checking your Habit Circle…",
+  listOperationRuns: "Checking your Operation runs…",
 };
 
 function safeModelError(error: unknown): string {
@@ -165,6 +191,7 @@ export class SmartModelRouter implements LlmGatewayPort {
   private readonly providerFactory: DynamicLlmProviderFactory;
   private readonly resolveModel: ModelResolverFn;
   private readonly maxFailoverAttempts: number;
+  private readonly silentModelMs: number;
   private readonly randomFn: () => number;
 
   constructor(deps: SmartModelRouterDeps) {
@@ -173,6 +200,7 @@ export class SmartModelRouter implements LlmGatewayPort {
     this.providerFactory = deps.providerFactory;
     this.maxFailoverAttempts =
       deps.maxFailoverAttempts ?? DEFAULT_MAX_FAILOVER_ATTEMPTS;
+    this.silentModelMs = deps.silentModelMs ?? SILENT_MODEL_MS;
     this.randomFn = deps.randomFn ?? Math.random;
     this.resolveModel =
       deps.resolveModel ??
@@ -402,9 +430,12 @@ export class SmartModelRouter implements LlmGatewayPort {
             activeReader = streamReader;
             const preVisibleBuffer: UIMessageChunk[] = [];
             const lookupCalls = new Set<string>();
+            const previewableCalls = new Map<string, string>();
 
             while (true) {
-              const { value, done } = await streamReader.read();
+              // Only before anything is visible: after that a switch would restart the answer mid-sentence.
+              const canSwitch = !emittedVisibleChunk && failoverPlan[attempt + 1] !== undefined;
+              const { value, done } = canSwitch ? await readWithin(streamReader.read(), this.silentModelMs) : await streamReader.read();
               if (done) {
                 if (!emittedVisibleChunk && streamError) {
                   throw streamError;
@@ -426,6 +457,7 @@ export class SmartModelRouter implements LlmGatewayPort {
                 }
                 if (value.type === "tool-input-available" && RETRYABLE_LOOKUP_TOOLS.has(value.toolName)) {
                   lookupCalls.add(value.toolCallId);
+                  if (SELF_RENDERING_READS.has(value.toolName)) previewableCalls.set(value.toolCallId, value.toolName);
                   const statusLabel = LOOKUP_STATUS_LABELS[value.toolName];
                   if (statusLabel) {
                     writer.write({
@@ -434,6 +466,15 @@ export class SmartModelRouter implements LlmGatewayPort {
                       data: { message: statusLabel },
                     } as UIMessageChunk);
                   }
+                }
+                const previewTool = value.type === "tool-output-available" ? previewableCalls.get(value.toolCallId) : undefined;
+                if (previewTool && value.type === "tool-output-available") {
+                  // Transient on purpose: another model can still take over without leaving a duplicate chart.
+                  writer.write({
+                    type: "data-live-read",
+                    transient: true,
+                    data: { toolName: previewTool, output: value.output },
+                  } as UIMessageChunk);
                 }
                 const commitsResponse = value.type === "text-delta" && value.delta.length > 0 || value.type === "file" ||
                   ((value.type === "tool-input-available" || value.type === "tool-output-available") &&
@@ -507,7 +548,7 @@ export class SmartModelRouter implements LlmGatewayPort {
                 type: "data-status",
                 transient: true,
                 data: {
-                  message: "Switching to fallback model...",
+                  message: "Still working on it…",
                   fromProvider: candidate.provider.slug,
                   toProvider: nextCandidate.provider.slug,
                 },

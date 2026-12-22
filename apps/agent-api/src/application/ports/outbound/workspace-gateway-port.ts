@@ -8,6 +8,7 @@ import type {
   WorkspaceReadInput,
   WorkspaceReadResult,
 } from "@repo/contracts";
+import type { TurnEvidence } from "../../../domain/policies/turn-evidence";
 
 export interface EntityToIndex {
   readonly entityType: "note" | "operation" | "task";
@@ -54,13 +55,15 @@ export interface WorkspaceToolFactoryContext {
   readonly verifiedUserId: string;
   readonly threadId: string;
   readonly userTimezone: string;
-  readonly nowLocalIso: string;
+  readonly nowIso: string;
   readonly userText?: string;
   readonly requestedScopeText?: string;
   readonly approvalMode?: AgentApprovalMode;
   readonly activeProjectId?: string;
   readonly activeEntityId?: string;
   readonly abortSignal?: AbortSignal;
+  /** Filled in by the read tools; shared with the streamed-UI policy for this turn. */
+  readonly evidence?: TurnEvidence;
 }
 
 export interface WorkspaceToolFactoryPort {

@@ -136,6 +136,7 @@ export const UpdateNoteProposalSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
   projectId: z.string().min(1).nullable().optional(),
   projectName: z.string().max(120).nullable().optional(),
+  isPinned: z.boolean().optional(),
 });
 
 export const ScheduleReminderProposalSchema = z.object({
@@ -650,6 +651,8 @@ export const ProposalToolOutputSchema = z.object({
   expiresAtMs: z.number().int().positive(),
   execution: ExecuteProposalResponseSchema.optional(),
   reviewReason: z.string().max(240).optional(),
+  /** Server-enforced risk tier: A = auto-allowed in Auto Mode, B = always reviewed. */
+  riskTier: z.enum(["A", "B"]).optional(),
   payload: AgentProposalPayloadSchema,
 });
 export type ProposalToolOutput = z.infer<typeof ProposalToolOutputSchema>;

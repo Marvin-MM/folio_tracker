@@ -131,6 +131,7 @@ export class GroqPromptGuardAdapter implements PromptGuardPort {
         reason,
         safeContent: fallback.sanitizedXml,
         quarantined: false,
+        matchedRules: fallback.matchedRules,
       };
     }
   }

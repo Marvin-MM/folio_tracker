@@ -46,6 +46,8 @@ import {
 import {
   HabitService,
 } from "@repo/core/services/habit-service";
+import { DrizzleHabitSocialRepository } from "@repo/core/dal/habits-social";
+import { evaluateCommentWindow, resolveEffectivePolicy } from "@repo/core/domain/comment-window-policy";
 import {
   NoteService,
 } from "@repo/core/services/note-service";
@@ -296,8 +298,109 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
           title ? like(sql`lower(${habits.title})`, `%${title.toLowerCase()}%`) : undefined,
         ),
       )
-      .orderBy(habits.title, habits.id)
-      .limit(20);
+      // Active habits first so lookups prefer current rows over archived monthly clones.
+      .orderBy(habits.isArchived, habits.title, habits.id)
+      .limit(title ? 40 : 120);
+    return rows;
+  }
+
+  /** Projects the user belongs to that have at least one other member. */
+  async listSharedProjects(userId: string): Promise<Array<{ id: string; name: string; role: string }>> {
+    return this.database.all<{ id: string; name: string; role: string }>(sql`
+      select p.id, p.name, m.role from projects p
+      inner join project_members m on m.project_id = p.id and m.user_id = ${userId}
+      where exists (
+        select 1 from project_members other
+        where other.project_id = p.id and other.user_id <> ${userId}
+      )
+    `);
+  }
+
+  /** Full note content for any note the user can read (own personal note or a project they belong to). */
+  async getReadableNote(userId: string, noteId: string) {
+    const [row] = await this.database
+      .select({
+        id: notes.id,
+        userId: notes.userId,
+        title: notes.title,
+        content: notes.content,
+        tagsJson: notes.tagsJson,
+        isPinned: notes.isPinned,
+        projectId: notes.projectId,
+        projectName: projects.name,
+        createdAt: notes.createdAt,
+        updatedAt: notes.updatedAt,
+      })
+      .from(notes)
+      .leftJoin(projects, eq(projects.id, notes.projectId))
+      .where(eq(notes.id, noteId))
+      .limit(1);
+    if (!row) throw new AgentNotFoundError("Note not found.");
+    if (row.projectId === null) {
+      if (row.userId !== userId) throw new AgentNotFoundError("Note not found.");
+      return row;
+    }
+    const [membership] = await this.database
+      .select({ role: projectMembers.role })
+      .from(projectMembers)
+      .where(and(eq(projectMembers.projectId, row.projectId), eq(projectMembers.userId, userId)))
+      .limit(1);
+    if (!membership) throw new AgentNotFoundError("Note not found.");
+    return row;
+  }
+
+  /** The user's own Habit Circle status: pending requests and open review windows (no friends' habit data). */
+  async getHabitCircleStatus(userId: string, nowMs = Date.now()) {
+    const social = new DrizzleHabitSocialRepository(this.database);
+    const [incoming, outgoing, monitoring, myMonitors, settings, owner] = await Promise.all([
+      social.listIncomingPendingRequestsForUser(userId, nowMs),
+      social.listOutgoingPendingRequestsForOwner(userId, nowMs),
+      social.listMonitoringOwnersForUser(userId),
+      social.listActiveMonitorsForOwner(userId),
+      this.habitService.getSettings(userId),
+      this.database.select({ timezone: users.timezone }).from(users).where(eq(users.id, userId)).limit(1),
+    ]);
+    const ownerTimezone = owner[0]?.timezone || "UTC";
+    const reviewWindowsYouCanComment = monitoring.map((item) => {
+      const state = evaluateCommentWindow(resolveEffectivePolicy(item.globalSettings, item.monitor), item.owner.timezone, nowMs);
+      return { personName: item.owner.name, isOpen: state.isOpen, closesAtUtcMs: state.closesAtUtcMs, opensAtUtcMs: state.opensAtUtcMs };
+    });
+    const yourReviewWindows = myMonitors.map((monitor) => {
+      const state = evaluateCommentWindow(resolveEffectivePolicy(settings, monitor), ownerTimezone, nowMs);
+      return { reviewerName: monitor.monitorName, isOpen: state.isOpen, closesAtUtcMs: state.closesAtUtcMs, opensAtUtcMs: state.opensAtUtcMs };
+    });
+    return {
+      incomingRequests: incoming.map((request) => ({ fromName: request.ownerName, expiresAtUtcMs: request.expiresAt })),
+      outgoingRequestCount: outgoing.length,
+      peopleYouSupport: reviewWindowsYouCanComment,
+      openWindowsYouCanReview: reviewWindowsYouCanComment.filter((item) => item.isOpen).length,
+      yourReviewers: yourReviewWindows,
+    };
+  }
+
+  /** Operation runs the user started (newest first). */
+  async listOperationRuns(userId: string, status: "in_progress" | "completed" | "abandoned" | "all" = "in_progress", limit = 25) {
+    const rows = await this.database
+      .select({
+        runId: operationRuns.id,
+        operationId: operationRuns.operationId,
+        title: operationRuns.title,
+        status: operationRuns.status,
+        startedAt: operationRuns.startedAt,
+        completedAt: operationRuns.completedAt,
+        updatedAt: operationRuns.updatedAt,
+        operationOwnerId: operations.ownerId,
+        doneSteps: sql<number>`(select count(*) from operation_run_steps s where s.run_id = ${operationRuns.id} and s.status = 'done')`,
+        totalSteps: sql<number>`(select count(*) from operation_run_steps s where s.run_id = ${operationRuns.id})`,
+      })
+      .from(operationRuns)
+      .innerJoin(operations, eq(operations.id, operationRuns.operationId))
+      .where(and(
+        eq(operationRuns.runnerId, userId),
+        status === "all" ? undefined : eq(operationRuns.status, status),
+      ))
+      .orderBy(sql`${operationRuns.updatedAt} desc`, operationRuns.id)
+      .limit(Math.min(Math.max(limit, 1), 50));
     return rows;
   }
 
@@ -994,10 +1097,14 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
       ...(content !== undefined ? { content } : {}),
       ...(payload.tags !== undefined ? { tags: payload.tags } : {}),
       ...(payload.projectId !== undefined ? { projectId: payload.projectId } : {}),
+      ...(payload.isPinned !== undefined ? { isPinned: payload.isPinned } : {}),
     });
 
     return {
-      summary: `Updated note "${updated.title}".`,
+      summary: payload.isPinned !== undefined && payload.title === undefined && content === undefined &&
+        payload.tags === undefined && payload.projectId === undefined
+        ? `${payload.isPinned ? "Pinned" : "Unpinned"} note "${updated.title}".`
+        : `Updated note "${updated.title}".`,
       affectedDomains: existing.projectId || updated.projectId ? ["notes", "projects"] : ["notes"],
       beforeSnapshot: {
         note: {
@@ -1006,6 +1113,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
           content: existing.content,
           tags: JSON.parse(existing.tagsJson) as string[],
           projectId: existing.projectId,
+          isPinned: existing.isPinned,
         },
       },
       afterSnapshot: { updatedNoteId: updated.id, noteUpdatedAt: updated.updatedAt },
@@ -1895,7 +2003,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
 
     if (actionType === "note.update") {
       const prevNote = beforeSnapshot.note as
-        | { id: string; title: string; content: string; tags?: string[]; projectId?: string | null }
+        | { id: string; title: string; content: string; tags?: string[]; projectId?: string | null; isPinned?: boolean }
         | undefined;
       if (prevNote) {
         const restored = await this.noteService.updateNote(userId, prevNote.id, {
@@ -1903,6 +2011,7 @@ export class WorkspaceAcidAdapter implements WorkspaceGatewayPort {
             content: prevNote.content,
             ...(prevNote.tags !== undefined ? { tags: prevNote.tags } : {}),
             ...(prevNote.projectId !== undefined ? { projectId: prevNote.projectId } : {}),
+            ...(prevNote.isPinned !== undefined ? { isPinned: prevNote.isPinned } : {}),
         });
         return {
           summary: "Restored previous note content.",

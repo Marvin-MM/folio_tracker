@@ -10,6 +10,8 @@ export interface PromptGuardVerdict {
   readonly reason: string;
   readonly safeContent: string;
   readonly quarantined: boolean;
+  /** Deterministic fallback rules that matched (present only when Prompt Guard was unavailable). */
+  readonly matchedRules?: readonly string[];
 }
 
 export interface WebSearchHit {

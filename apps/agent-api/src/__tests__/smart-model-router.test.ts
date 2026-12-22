@@ -466,7 +466,7 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
     const statusChunk = chunks.find((c) => c.type === "data-status");
     expect(statusChunk).toMatchObject({ transient: true });
     expect(statusChunk?.data).toMatchObject({
-      message: "Switching to fallback model...",
+      message: "Still working on it…",
       fromProvider: "groq",
       toProvider: "nvidia_nim",
     });
@@ -484,6 +484,64 @@ describe("SmartModelRouter — Token-Aware Routing, Proactive Cooldown, Failover
     );
     expect(groqCooldown).toBeDefined();
     expect(groqCooldown?.cooldownRemainingSec).toBeGreaterThanOrEqual(85);
+  });
+
+  it("moves on from a silent model, but never once the answer has started", async () => {
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const slowModel = (chunksBeforePause: string[]) => new MockLanguageModelV3({
+      provider: "groq",
+      modelId: "qwen/qwen3.8-27b",
+      doStream: async () => ({
+        stream: new ReadableStream({
+          async start(controller) {
+            controller.enqueue({ type: "text-start", id: "s" });
+            for (const delta of chunksBeforePause) controller.enqueue({ type: "text-delta", id: "s", delta });
+            await pause(150);
+            controller.enqueue({ type: "text-delta", id: "s", delta: "late" });
+            controller.enqueue({ type: "text-end", id: "s" });
+            controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: ZERO_USAGE });
+            controller.close();
+          },
+        }),
+      }),
+    });
+    const quickModel = () => new MockLanguageModelV3({
+      provider: "nvidia_nim",
+      modelId: "meta/llama-3.3-70b-instruct",
+      doStream: async () => ({
+        stream: simulateReadableStream({ chunks: [
+          { type: "text-start", id: "q" },
+          { type: "text-delta", id: "q", delta: "Quick answer." },
+          { type: "text-end", id: "q" },
+          { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: ZERO_USAGE },
+        ] }),
+      }),
+    });
+    const answer = async (first: MockLanguageModelV3) => {
+      const circuitBreaker = new RedisCircuitBreakerAdapter({ kind: "memory" });
+      const fallback = quickModel();
+      const router = new SmartModelRouter({
+        aiRegistry: createStubRegistry(createTestSnapshot()),
+        circuitBreaker,
+        providerFactory: new DynamicLlmProviderFactory({ circuitBreaker }),
+        silentModelMs: 50,
+        resolveModel: async (candidate): Promise<LanguageModel> => (candidate.provider.slug === "groq" ? first : fallback) as unknown as LanguageModel,
+      });
+      const handle = await router.streamWithFailover({
+        taskProfile: "reasoning_planner", estimatedInputTokens: 1_000, requireTools: true, allowPromptLogging: false,
+        instructions: "Be helpful.", messages: [{ role: "user", content: "Plan my week." }],
+      });
+      let text = "";
+      const reader = handle.uiChunkStream.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return { text, fallbackCalls: fallback.doStreamCalls.length };
+        const chunk = value as { type: string; delta?: string };
+        if (chunk.type === "text-delta") text += chunk.delta;
+      }
+    };
+    expect(await answer(slowModel([]))).toEqual({ text: "Quick answer.", fallbackCalls: 1 });
+    expect(await answer(slowModel(["Started, "]))).toEqual({ text: "Started, late", fallbackCalls: 0 });
   });
 
   it("can recover after a read-only lookup without leaking the failed attempt or replaying a write", async () => {

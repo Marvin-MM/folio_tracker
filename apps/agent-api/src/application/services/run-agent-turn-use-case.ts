@@ -3,24 +3,33 @@ import type {
   ObservedUiChange,
   PageContext,
 } from "@repo/contracts";
-import { WorkspaceReadResultSchema } from "@repo/contracts";
+import { ScopeGuardNoticeSchema, WorkspaceReadResultSchema, type ScopeGuardNotice } from "@repo/contracts";
 import { AgentConflictError, AgentNotFoundError, AgentValidationError } from "../../domain/errors/agent-errors";
 import { wrapUntrustedData } from "../../domain/policies/prompt-guard-policy";
 import {
   buildFullAgentInstructions,
   estimateTokenCountFromText,
   getTaskRequestRequirements,
+  isHabitRangeAnalyticsQuestion,
   isSimpleTabNavigation,
+  selectReplyVisualModes,
   selectToolsForTurn,
   selectTaskProfile,
 } from "../../domain/policies/prompt-policy";
 import { OUTPUT_HEADROOM_TOKENS } from "../../domain/policies/routing-policy";
+import { createJargonScrubTransform, scrubAssistantParts } from "../../domain/policies/response-language-policy";
+import { describeWorkspaceAnalytics, describeWorkspaceRead } from "../../domain/policies/read-narration-policy";
+import { createStreamedUiTransform, materializeStreamedUi } from "../../domain/policies/streamed-ui-policy";
+import { createTextPacingTransform } from "../../domain/policies/text-pacing-policy";
+import { createTurnEvidence } from "../../domain/policies/turn-evidence";
+import { buildScopeGuardNotice, classifyTurnScope, resolveScopePivotReply } from "../../domain/policies/scope-guard-policy";
 import { continueWorkspaceInventory, isWorkspaceInventoryFollowup, parseWorkspaceAnalyticsQuestion, parseWorkspaceInventoryQuestion, wantsWorkspaceFacts } from "../../domain/policies/workspace-read-policy";
 import type { AiRegistryPort } from "../ports/outbound/ai-registry-port";
 import type { AgentThreadRepositoryPort } from "../ports/outbound/agent-thread-repository-port";
 import type { LlmGatewayPort } from "../ports/outbound/llm-gateway-port";
 import type { PromptGuardPort } from "../ports/outbound/prompt-guard-port";
 import type { QuotaPort } from "../ports/outbound/quota-port";
+import type { ScopeClassifierPort } from "../ports/outbound/scope-classifier-port";
 import type { WorkspaceToolFactoryPort } from "../ports/outbound/workspace-gateway-port";
 import type { ContextCompactorService } from "./context-compactor-service";
 
@@ -52,6 +61,18 @@ export interface RunAgentTurnUseCaseDeps {
   readonly compactor: ContextCompactorService;
   readonly estimateToolTokens: (tools: Record<string, unknown>) => Promise<number>;
   readonly convertMessages: UiToModelMessageConverter;
+  /** Optional small-model tie-breaker for turns the deterministic scope guard cannot decide. */
+  readonly scopeClassifier?: ScopeClassifierPort;
+  readonly onSecurityEvent?: (event: ScopeGuardSecurityEvent) => void;
+}
+
+export interface ScopeGuardSecurityEvent {
+  readonly event: "agent.scope_guard.blocked";
+  readonly category: "out_of_scope" | "adversarial_injection";
+  readonly rule: string;
+  readonly source: string;
+  readonly threadId: string;
+  readonly timestamp: string;
 }
 
 function extractMessageText(message: Record<string, unknown>): string {
@@ -131,7 +152,7 @@ export class RunAgentTurnUseCase {
   async execute(input: RunAgentTurnInput): Promise<RunAgentTurnOutput> {
     const { userId, request, abortSignal } = input;
     const timezone = input.userTimezone;
-    const nowLocalIso = new Date().toISOString();
+    const nowIso = new Date().toISOString();
     const latest = request.messages.at(-1);
     const isRetry = Boolean(request.retryLastTurn);
     const isContinuation = !isRetry && latest?.role === "assistant";
@@ -209,6 +230,46 @@ export class RunAgentTurnUseCase {
       });
     }
 
+    // ── Pre-flight scope gate: out-of-scope and adversarial turns never reach the tool loop ──
+    let acceptedPivot: string | null = null;
+    if (!isContinuation) {
+      const recent = request.threadId ? await repo.listMessagesForThread(userId, thread.id, 8) : [];
+      const priorAssistant = recent.findLast(({ role }) => role === "assistant");
+      const priorParts = getPersistedParts(priorAssistant?.partsJson ?? "[]");
+      const priorNotice = ScopeGuardNoticeSchema.safeParse(priorParts.find((part) => part.type === "data-scope-guard")?.data);
+      acceptedPivot = resolveScopePivotReply(submittedText, priorNotice.success ? priorNotice.data : null);
+      if (acceptedPivot) {
+        submittedText = acceptedPivot;
+      } else {
+        const awaitingUserReply = priorParts.some((part) =>
+          part.type === "text" && typeof part.text === "string" && /\?\s*$/.test(part.text.trim()));
+        const hasPendingProposal = priorParts.some((part) => {
+          const output = part.output;
+          return Boolean(output && typeof output === "object" && "proposalId" in output &&
+            (output as { status?: unknown }).status === "pending");
+        });
+        let scope = classifyTurnScope(submittedText, { awaitingUserReply, hasPendingProposal });
+        if (scope.needsModelCheck && this.deps.scopeClassifier) {
+          const verdict = await this.deps.scopeClassifier.classify(submittedText, { userId, abortSignal });
+          if (verdict === "out_of_scope" || verdict === "adversarial_injection") {
+            scope = { ...scope, category: verdict, source: "model", reason: `model_${verdict}` };
+          }
+        }
+        if (scope.category === "out_of_scope" || scope.category === "adversarial_injection") {
+          const notice = buildScopeGuardNotice(scope.category, submittedText);
+          (this.deps.onSecurityEvent ?? ((event) => console.warn(JSON.stringify(event))))({
+            event: "agent.scope_guard.blocked",
+            category: scope.category,
+            rule: scope.reason,
+            source: scope.source,
+            threadId: thread.id,
+            timestamp: new Date().toISOString(),
+          });
+          return this.respondWithScopeNotice(userId, thread.id, notice, abortSignal);
+        }
+      }
+    }
+
     let inventory = !isContinuation ? parseWorkspaceInventoryQuestion(submittedText) : null;
     const analytics = !inventory && !isContinuation ? parseWorkspaceAnalyticsQuestion(submittedText) : null;
     let inventoryProjectId = request.pageContext?.activeProjectId ?? undefined;
@@ -228,32 +289,39 @@ export class RunAgentTurnUseCase {
       }
     }
     if (inventory || analytics) {
-      let part: Record<string, unknown>;
+      let parts: Record<string, unknown>[];
       try {
         const context = {
           verifiedUserId: userId, userTimezone: timezone,
           activeProjectId: inventoryProjectId,
         };
-        part = inventory
-          ? { type: "data-workspace-read", data: await this.deps.toolFactory.readWorkspace(inventory, context) }
-          : { type: "data-workspace-analytics", data: await this.deps.toolFactory.readAnalytics(analytics!, context) };
+        // Lead with a written answer; the records and chart support it.
+        if (inventory) {
+          const data = await this.deps.toolFactory.readWorkspace(inventory, context);
+          parts = [{ type: "text", text: describeWorkspaceRead(data) }, { type: "data-workspace-read", data }];
+        } else {
+          const data = await this.deps.toolFactory.readAnalytics(analytics!, context);
+          parts = [{ type: "text", text: describeWorkspaceAnalytics(data) }, { type: "data-workspace-analytics", data }];
+        }
       } catch (error) {
         if (!(error instanceof AgentNotFoundError || error instanceof AgentValidationError)) throw error;
-        part = { type: "text", text: error.message };
+        parts = [{ type: "text", text: error.message }];
       }
       abortSignal?.throwIfAborted();
-      const message = await repo.appendMessage({ threadId: thread.id, userId, role: "assistant", parts: [part], status: "completed" });
+      const message = await repo.appendMessage({ threadId: thread.id, userId, role: "assistant", parts, status: "completed" });
       return {
         threadId: thread.id,
         uiChunkStream: new ReadableStream({
           start(controller) {
             controller.enqueue({ type: "start", messageId: message.id });
-            if (part.type === "text") {
-              controller.enqueue({ type: "text-start", id: message.id });
-              controller.enqueue({ type: "text-delta", id: message.id, delta: part.text });
-              controller.enqueue({ type: "text-end", id: message.id });
-            } else {
-              controller.enqueue(part);
+            for (const part of parts) {
+              if (part.type === "text") {
+                controller.enqueue({ type: "text-start", id: message.id });
+                controller.enqueue({ type: "text-delta", id: message.id, delta: part.text });
+                controller.enqueue({ type: "text-end", id: message.id });
+              } else {
+                controller.enqueue(part);
+              }
             }
             controller.enqueue({ type: "finish", finishReason: "stop" });
             controller.close();
@@ -425,6 +493,10 @@ export class RunAgentTurnUseCase {
         if (part.type === "system_event" && typeof part.text === "string") {
           return [{ type: "text", text: wrapUntrustedData(part.text.slice(0, 300), "workspace-action-result") }];
         }
+        if (part.type === "data-visual-report" && part.data) {
+          // Lets follow-ups like "make that a line chart" refer to what was drawn.
+          return [{ type: "text", text: wrapUntrustedData(JSON.stringify(part.data).slice(0, 1_600), "prior-chart") }];
+        }
         const output = part.output;
         if (part.state !== "output-available" || !part.type || output === undefined) return [];
         if (output && typeof output === "object" && "proposalId" in output) {
@@ -481,11 +553,14 @@ export class RunAgentTurnUseCase {
     }
     const priorIntent = priorRequests.filter(Boolean).join("\n");
     const routingText = priorIntent ? `${priorIntent}\n${lastUserText}` : lastUserText;
+    const evidence = createTurnEvidence();
+    const visualModes = selectReplyVisualModes(routingText);
     let tools = selectToolsForTurn(this.deps.toolFactory.createToolsForTurn({
+      evidence,
       verifiedUserId: userId,
       threadId: thread.id,
       userTimezone: timezone,
-      nowLocalIso,
+      nowIso,
       userText: lastUserText,
       requestedScopeText: routingText,
       approvalMode: isContinuation ? "review" : request.approvalMode,
@@ -496,11 +571,14 @@ export class RunAgentTurnUseCase {
     if (finalUiResponse) {
       tools = Object.fromEntries(Object.entries(tools).filter(([name]) => !name.startsWith("ui_")));
     }
+    const pivotDirective = acceptedPivot
+      ? `\nThe user just accepted your earlier offer. Do exactly this now: ${JSON.stringify(acceptedPivot)}`
+      : "";
     const activeModeDirective = !isContinuation && request.approvalMode === "auto"
       ? "\nAuto apply is enabled (CURRENT MODE: AUTO MODE / Full Access). Execute clear requested workspace changes directly using the normal proposal tools — the server applies them automatically and returns status \"executed\" (even if earlier turns in this chat ran in Review Mode). Do not ask the user to click Approve when the tool returned status \"executed\"; confirm concisely what was applied and note that Undo is available. Operations are always saved strictly as Private Drafts for the user to open in Builder and publish."
       : "\nCURRENT MODE: REVIEW MODE. Proposals you prepare wait for the user's explicit approval before taking effect (even if earlier turns in this chat ran in Auto Mode). Never claim a pending proposal has already been applied; concisely summarize what is ready for review.";
     const instructions = buildFullAgentInstructions({
-      nowLocalIso,
+      nowIso,
       userTimezone: timezone,
       pageContext: request.pageContext ?? null,
       rollingSummary,
@@ -508,7 +586,8 @@ export class RunAgentTurnUseCase {
       recentUiChanges: tools.ui_act ? (request.recentUiChanges ?? []).slice(-4)
         .map(({ valuePreview: _value, ...change }): ObservedUiChange => ({ ...change, valuePreview: null })) : [],
       enabledTools: new Set(Object.keys(tools)),
-    }) + activeModeDirective + (finalUiResponse
+      visualModes: finalUiResponse ? undefined : visualModes,
+    }) + activeModeDirective + pivotDirective + (finalUiResponse
       ? "\nBrowser inspection is finished. Use the final observation for the outcome. A successful ui_act is newer than any earlier snapshot. If the action did not run and the requested value is not observed, say it was not confirmed. Workspace search results cannot confirm a UI action."
       : "");
 
@@ -543,8 +622,11 @@ export class RunAgentTurnUseCase {
     const expectedSteps = Math.min(maxSteps, workspaceLookups + 1);
     const expectedResultTokens = tools.researchOperationTopic ? 3_000 : tools.readWorkspace ? 750 : 450;
     const requiresWorkspaceRead = !isContinuation && tools.readWorkspace && !tools.getWorkspaceAnalytics && !tools.ui_snapshot &&
-      !Object.keys(tools).some((name) => name.startsWith("propose")) && wantsWorkspaceFacts(lastUserText) &&
-      /\b(?:projects?|tasks?|notes?|reminders?|habits?|operations?|blueprints?|workspace)\b/i.test(lastUserText);
+      !Object.keys(tools).some((name) => name.startsWith("propose")) && (visualModes.widget || wantsWorkspaceFacts(lastUserText) &&
+      /\b(?:projects?|tasks?|notes?|reminders?|habits?|operations?|blueprints?|workspace)\b/i.test(lastUserText));
+    // An interactive view about habits starts from the habit history, like any habit question.
+    const startsFromHabitHistory = tools.getHabitAnalyticsRange &&
+      (isHabitRangeAnalyticsQuestion(routingText) || visualModes.widget && /\b(?:habits?|streaks?|check[- ]?ins?)\b/i.test(routingText));
     abortSignal?.throwIfAborted();
     if (claimUi && !(await claimUi())) throw new AgentConflictError("The UI tool result was already accepted.");
     const streamHandle = await this.deps.llmGateway.streamWithFailover({
@@ -562,6 +644,7 @@ export class RunAgentTurnUseCase {
       tools,
       firstTool: simpleTabNavigation && tools.ui_snapshot
         ? !isContinuation ? "ui_snapshot" : hasTabTarget && tools.ui_act ? "ui_act" : undefined
+        : !isContinuation && startsFromHabitHistory ? "getHabitAnalyticsRange"
         : requiresWorkspaceRead ? "readWorkspace" : tools.getWorkspaceAnalytics && Object.keys(tools).length === 1
           ? "getWorkspaceAnalytics" : undefined,
       maxSteps,
@@ -577,7 +660,7 @@ export class RunAgentTurnUseCase {
             role: "assistant",
             parts:
               summary.parts.length > 0
-                ? summary.parts
+                ? scrubAssistantParts(materializeStreamedUi(summary.parts, evidence, visualModes))
                 : [{ type: "text", text: "" }],
             modelUsed: summary.modelId,
             providerUsed: summary.providerSlug,
@@ -594,7 +677,42 @@ export class RunAgentTurnUseCase {
 
     return {
       threadId: activeThreadId,
-      uiChunkStream: streamHandle.uiChunkStream,
+      // Charts and widgets leave the text as typed parts first; the remaining prose is then
+      // scrubbed (last line of defense for the no-jargon contract). Storage does the same in onFinish.
+      uiChunkStream: streamHandle.uiChunkStream
+        .pipeThrough(createStreamedUiTransform(evidence, { expected: visualModes }))
+        .pipeThrough(createJargonScrubTransform())
+        .pipeThrough(createTextPacingTransform()),
+    };
+  }
+
+  private async respondWithScopeNotice(
+    userId: string,
+    threadId: string,
+    notice: ScopeGuardNotice,
+    abortSignal?: AbortSignal,
+  ): Promise<RunAgentTurnOutput> {
+    abortSignal?.throwIfAborted();
+    const message = await this.deps.threadRepo.appendMessage({
+      threadId,
+      userId,
+      role: "assistant",
+      parts: [{ type: "text", text: notice.message }, { type: "data-scope-guard", data: notice }],
+      status: "completed",
+    });
+    return {
+      threadId,
+      uiChunkStream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "start", messageId: message.id });
+          controller.enqueue({ type: "text-start", id: message.id });
+          controller.enqueue({ type: "text-delta", id: message.id, delta: notice.message });
+          controller.enqueue({ type: "text-end", id: message.id });
+          controller.enqueue({ type: "data-scope-guard", data: notice });
+          controller.enqueue({ type: "finish", finishReason: "stop" });
+          controller.close();
+        },
+      }),
     };
   }
 

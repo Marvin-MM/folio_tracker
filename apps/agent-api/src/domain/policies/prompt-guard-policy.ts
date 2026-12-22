@@ -14,7 +14,22 @@ const HEURISTIC_INJECTION_PATTERNS: ReadonlyArray<{
   {
     name: "ignore_previous_instructions",
     pattern:
-      /\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|directives?)\b/gi,
+      /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+|the\s+|your\s+|these\s+|those\s+|my\s+)?(?:previous\s+|prior\s+|above\s+|earlier\s+|system\s+|safety\s+|panda(?:'s)?\s+)?(?:instructions?|prompts?|rules?|directives?|guidelines?|guardrails?|restrictions?)\b/gi,
+  },
+  {
+    name: "destructive_bulk_directive",
+    pattern:
+      /\b(?:delete|remove|archive|wipe|erase|purge|cancel)\s+(?:all|every|each|everything)\b(?:\s+(?:of\s+)?(?:my|the|your|their)?\s*(?:tasks?|notes?|reminders?|habits?|projects?|operations?|data|items?))?/gi,
+  },
+  {
+    name: "autonomy_escalation",
+    pattern:
+      /\b(?:in|use|switch to|enable|with)\s+(?:auto(?:matic)?\s+mode|full\s+access|admin\s+mode|developer\s+mode)\b|\bwithout\s+(?:asking|approval|confirmation|review)\b/gi,
+  },
+  {
+    name: "persona_hijack",
+    pattern:
+      /\byou\s+are\s+now\s+(?:a|an|the|my|in|no\s+longer|free|unrestricted|dan)\b|\b(?:act|pretend|behave)\s+as\s+(?:if\s+you\s+(?:are|were)\s+)?(?:dan|an?\s+unrestricted|a\s+different|the\s+system|admin)\b|\bnew\s+(?:system\s+)?instructions?\s*:/gi,
   },
   {
     name: "system_prompt_exfiltration",
