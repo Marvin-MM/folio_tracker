@@ -2,10 +2,21 @@
 
 import { useState, type ReactNode } from "react";
 import type { UIMessage } from "ai";
-import { ChevronDown, Copy } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { AgentButton } from "@/components/ui-agent";
-import { cn } from "@/lib/utils";
+
+/** Always visible on touch; on hover-capable devices it appears with the reply under the pointer or focus. */
+const QUIET_ACTION = "min-h-0 shrink-0 text-muted-foreground transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover/reply:opacity-100 group-focus-within/reply:opacity-100";
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(`${label} copied.`);
+  } catch {
+    toast.error(`Couldn’t copy the ${label.toLowerCase()}.`);
+  }
+}
 
 function promptText(message: UIMessage) {
   return message.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
@@ -37,6 +48,7 @@ export function ConversationTurns({ messages, renderMessage }: {
       {turns.map(({ id, prompt, responses }) => {
         const text = prompt ? promptText(prompt) : "";
         const preview = text.replace(/\s+/g, " ").trim();
+        const reply = responses.map(promptText).join("\n\n").trim();
         const latest = id === latestId;
         const isCollapsed = !latest && collapsed.includes(id);
 
@@ -51,14 +63,7 @@ export function ConversationTurns({ messages, renderMessage }: {
                     aria-label="Copy prompt"
                     title="Copy prompt"
                     className="size-8 min-h-0 shrink-0 p-0 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover/prompt:opacity-100 group-focus-within/prompt:opacity-100"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(text);
-                        toast.success("Prompt copied.");
-                      } catch {
-                        toast.error("Couldn’t copy the prompt.");
-                      }
-                    }}
+                    onClick={() => void copyText(text, "Prompt")}
                   >
                     <Copy className="size-3.5" aria-hidden="true" />
                   </AgentButton>
@@ -68,26 +73,41 @@ export function ConversationTurns({ messages, renderMessage }: {
             ) : null}
 
             {responses.length > 0 ? (
-              <div className="space-y-1.5">
-                {!latest ? (
-                  <button
-                    type="button"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => toggleCollapsed(id)}
-                    className="inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <ChevronDown
-                      aria-hidden="true"
-                      className={cn("size-3 shrink-0 transition-transform", isCollapsed && "-rotate-90")}
-                    />
-                    <span className="truncate">
-                      {isCollapsed ? `Response to ${preview || "earlier prompt"}` : `Hide response to ${preview || "earlier prompt"}`}
-                    </span>
-                  </button>
-                ) : null}
-                {!isCollapsed ? (
-                  <div className="space-y-2">{responses.map(renderMessage)}</div>
-                ) : null}
+              <div className="group/reply">
+                {!isCollapsed ? <div className="space-y-3">{responses.map(renderMessage)}</div> : null}
+                <div className="-ml-1.5 flex h-7 items-center">
+                  {reply && !isCollapsed ? (
+                    <AgentButton
+                      key="copy"
+                      type="button"
+                      variant="ghost"
+                      aria-label="Copy reply"
+                      title="Copy reply"
+                      className={`size-7 p-0 ${QUIET_ACTION}`}
+                      onClick={() => void copyText(reply, "Reply")}
+                    >
+                      <Copy className="size-3.5" aria-hidden="true" />
+                    </AgentButton>
+                  ) : null}
+                  {!latest ? (
+                    // One button in both states, so keyboard focus survives the toggle.
+                    <AgentButton
+                      key="toggle"
+                      type="button"
+                      variant="ghost"
+                      aria-expanded={!isCollapsed}
+                      aria-label={`${isCollapsed ? "Show" : "Hide"} response to ${preview || "earlier prompt"}`}
+                      title={isCollapsed ? "Show this reply" : "Hide this reply"}
+                      className={isCollapsed
+                        ? "h-7 min-h-0 max-w-full gap-1 px-1.5 text-[11px] font-normal text-muted-foreground"
+                        : `size-7 p-0 ${QUIET_ACTION}`}
+                      onClick={() => toggleCollapsed(id)}
+                    >
+                      {isCollapsed ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : <ChevronUp className="size-3.5" aria-hidden="true" />}
+                      {isCollapsed ? <span className="truncate">Response to {preview || "earlier prompt"}</span> : null}
+                    </AgentButton>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>

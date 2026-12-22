@@ -27,12 +27,14 @@ const tooltipStyle = {
 
 export function WorkspaceReadView({ result }: { result: WorkspaceReadResult }) {
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: result.timezone });
+  // "Your workspace" is the default and says nothing; only a narrower scope or a date range is worth a line.
+  const caption = [
+    result.scopeLabel === "Your workspace" ? null : result.scopeLabel,
+    result.query.from || result.query.through ? `${result.query.from ?? "Any date"} to ${result.query.through ?? "Any date"}` : null,
+  ].filter(Boolean).join(" · ");
   return (
-    <section aria-label="Verified workspace results" className="min-w-0 space-y-3 rounded-lg border border-border bg-card p-3 text-sm leading-relaxed">
-      <p className="text-xs text-muted-foreground">
-        {result.scopeLabel}
-        {result.query.from || result.query.through ? ` · ${result.query.from ?? "Any date"} to ${result.query.through ?? "Any date"}` : ""}
-      </p>
+    <section aria-label="Verified workspace results" className="min-w-0 space-y-3 text-sm leading-relaxed">
+      {caption ? <p className="text-[11px] text-muted-foreground">{caption}</p> : null}
       {result.sections.map(({ entity, total, rows, groups, hasMore }) => {
         const dateLabel = entity === "reminders" ? "Reminder" : entity !== "tasks" || result.query.dateField === "created" ? "Created"
           : result.query.dateField === "completed" ? "Completed" : "Due";
@@ -59,7 +61,7 @@ export function WorkspaceReadView({ result }: { result: WorkspaceReadResult }) {
                     </ResponsiveContainer>
                   </div>
                 ) : null}
-                <dl className="divide-y divide-border rounded-md border border-border bg-background px-2.5">
+                <dl className="divide-y divide-border/70">
                   {groups.map(({ key, label, count }) => (
                     <div key={key} className="flex items-center justify-between gap-3 py-1.5 text-xs">
                       <dt className="min-w-0 break-words text-foreground">{label}</dt>
@@ -70,7 +72,7 @@ export function WorkspaceReadView({ result }: { result: WorkspaceReadResult }) {
               </div>
             ) : null}
             {rows.length && result.mode === "flow" ? (
-              <ul className="divide-y divide-border border-y border-border">
+              <ul className="divide-y divide-border/70">
                 {rows.map(({ key, title, project, target, status, at, reminderCount }) => (
                   <li key={key} className="space-y-1 py-2 text-xs">
                     {project ? <><p className="text-muted-foreground">{project}</p><ArrowDown className="size-3 text-muted-foreground" aria-hidden="true" /></> : null}

@@ -80,6 +80,10 @@ export function AutoModeConfirmDialog({
             </p>
             <ul className="space-y-1 text-[11px] text-muted-foreground">
               <li>• Every applied action has <strong>24-hour 1-click Undo</strong>.</li>
+              <li>
+                • <strong>Still asks first</strong> for bulk archives (3+ items), changes in shared projects, Operations with
+                Secret Scanner warnings, and anything right after reading web pages or collaborator content.
+              </li>
               <li>• Panda-created Operations stay <strong>Private Drafts</strong> — only you can publish them in Builder.</li>
               <li>• Panda never deletes accounts or projects, invites members, or edits admin settings.</li>
             </ul>

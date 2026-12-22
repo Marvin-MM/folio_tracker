@@ -76,30 +76,32 @@ export function WorkspaceAnalyticsCard({ result }: { result: WorkspaceAnalyticsR
 
   const nonZeroSlices = chartData.filter((item) => item.value > 0);
 
+  const caption = [
+    result.scopeLabel === "Your workspace" ? null : result.scopeLabel,
+    result.period ? `${formatDate(result.period.from)} – ${formatDate(result.period.through)}` : null,
+  ].filter(Boolean).join(" · ");
+
   return (
     <article
       aria-label={result.title}
       data-testid="workspace-analytics-card"
-      className="min-w-0 space-y-3 rounded-lg border border-border bg-card p-3 text-xs"
+      className="min-w-0 space-y-3 text-xs"
     >
       <header className="space-y-0.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="font-semibold text-foreground">{result.title}</h3>
+          <h3 className="text-[13px] font-semibold text-foreground">{result.title}</h3>
           {result.completionRatePercent !== undefined ? (
-            <span className="mono-tabular rounded border border-done/35 bg-done/10 px-1.5 py-0.5 text-[10px] font-medium text-done">
+            <span className="mono-tabular text-[11px] font-medium text-done">
               {result.completionRatePercent}% complete
             </span>
           ) : null}
         </div>
-        <p className="text-[11px] text-muted-foreground">
-          {result.scopeLabel}
-          {result.period ? ` · ${formatDate(result.period.from)} – ${formatDate(result.period.through)}` : ""}
-        </p>
+        {caption ? <p className="text-[11px] text-muted-foreground">{caption}</p> : null}
         <p className="text-[11px] text-muted-foreground">{result.description}</p>
       </header>
 
       {isEmpty ? (
-        <p className="rounded-md border border-dashed border-border bg-background px-2.5 py-3 text-center text-muted-foreground">
+        <p className="py-1 text-muted-foreground">
           No recorded activity in this scope yet.
         </p>
       ) : hint === "area" || plotByDay ? (
@@ -157,7 +159,7 @@ export function WorkspaceAnalyticsCard({ result }: { result: WorkspaceAnalyticsR
                   innerRadius={38}
                   outerRadius={60}
                   paddingAngle={2}
-                  stroke="var(--card)"
+                  stroke="var(--background)"
                   strokeWidth={2}
                   isAnimationActive={false}
                 >
@@ -233,9 +235,9 @@ export function WorkspaceAnalyticsCard({ result }: { result: WorkspaceAnalyticsR
       ) : (
         <div className="space-y-3">
           {hint === "kpi_bar" ? (
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+            <div className="grid grid-cols-3 gap-x-3 gap-y-2.5">
               {chartData.slice(0, 6).map((point) => (
-                <div key={point.id} className="rounded-md border border-border bg-background px-2.5 py-2">
+                <div key={point.id} className="min-w-0">
                   <p className="truncate text-[10px] text-muted-foreground">{point.label}</p>
                   <p className="mono-tabular mt-0.5 text-sm font-semibold text-foreground">
                     {numbers.format(point.value)}
@@ -282,7 +284,7 @@ export function WorkspaceAnalyticsCard({ result }: { result: WorkspaceAnalyticsR
 
       {/* Accessible data table */}
       {!isEmpty ? (
-        <details className="rounded-md border border-border bg-background px-2.5 py-1.5">
+        <details>
           <summary className="cursor-pointer py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
             {plotByDay ? "Daily values" : "View exact values"}
           </summary>

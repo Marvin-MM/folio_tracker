@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,57 +14,22 @@ import {
   RotateCw,
   Square,
   Trash2,
-  Wrench,
   X,
   Zap,
 } from "lucide-react";
-import {
-  AgentProposalPayloadSchema,
-  ProposalToolOutputSchema,
-  VisualReportResultSchema,
-  WorkspaceAnalyticsResultSchema,
-  WorkspaceBundleCorrectionSchema,
-  WorkspaceReadResultSchema,
-  type AgentProposalPayload,
-  type AgentApprovalMode,
-} from "@repo/contracts";
+import type { AgentApprovalMode } from "@repo/contracts";
 import { Button } from "@/components/ui/button";
-import { SafeMarkdown } from "@/components/operations/safe-markdown";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { AgentSwitch } from "@/components/ui-agent";
 import { cn } from "@/lib/utils";
 import { AutoModeConfirmDialog } from "./auto-mode-confirm-dialog";
-import { ExecutedActionCard } from "./cards/executed-action-card";
-import { HabitCheckInCard } from "./cards/habit-check-in-card";
-import { HabitRolloverDiffCard } from "./cards/habit-rollover-diff-card";
-import { OperationDraftCard } from "./cards/operation-draft-card";
-import { WorkspaceChangeCard } from "./cards/workspace-change-card";
-import { WorkspaceBundleCard } from "./cards/workspace-bundle-card";
-import { TaskAndNoteProposalCard } from "./cards/task-and-note-proposal-card";
-import { ProposalCardFooter } from "./cards/proposal-card-footer";
 import { PandaIcon } from "./panda-icon";
 import { ConversationTurns } from "./conversation-turns";
-import { WorkspaceReadView } from "./workspace-read-view";
 import { getPageAwareSuggestions } from "./page-suggestions";
 import { StagedChangesBanner } from "./staged-changes-banner";
-import {
-  useAgentChat,
-  type ClientProposalRuntimeState,
-} from "./use-agent-chat";
-
-const WorkspaceAnalyticsCard = dynamic(
-  () =>
-    import("./cards/workspace-analytics-card").then(
-      (mod) => mod.WorkspaceAnalyticsCard
-    ),
-  { ssr: false }
-);
-
-const VisualReportCard = dynamic(
-  () =>
-    import("./cards/visual-report-card").then((mod) => mod.VisualReportCard),
-  { ssr: false }
-);
+import { AssistantMessage, hasVisibleAssistantContent, isVisiblyWorking } from "./assistant-message";
+import type { ProposalActions } from "./proposal-part";
+import { useAgentChat } from "./use-agent-chat";
 
 const Panda3DMascot = dynamic(
   () => import("./panda-3d-mascot").then((mod) => mod.Panda3DMascot),
@@ -95,59 +60,6 @@ const subscribeMobile = (listener: () => void) => {
 };
 const readMobile = () => window.matchMedia(MOBILE_ASSISTANT_QUERY).matches;
 const readServerMobile = () => false;
-
-const TOOL_LABELS: Record<string, string> = {
-  ui_snapshot: "Reading visible page controls",
-  ui_query: "Inspecting page options",
-  ui_act: "Updating visible controls",
-  getWorkspaceSnapshot: "Reading workspace overview",
-  getWorkspaceAnalytics: "Calculating workspace metrics",
-  renderVisualReport: "Building visual report",
-  readWorkspace: "Reading workspace records",
-  getTasks: "Checking tasks",
-  findWritableProjects: "Finding the project",
-  findWritableTasks: "Finding the task",
-  findAssignableMembers: "Finding the assignee",
-  resolveLocalTimes: "Resolving dates and times",
-  getHabitsForDate: "Loading today's habits",
-  getHabitMonthSummary: "Reading monthly habit history",
-  semanticSearchWorkspace: "Searching notes & operations",
-  getOperationDetails: "Inspecting operation blueprint",
-  researchOperationTopic: "Researching web sources",
-  proposeTaskActions: "Preparing task changes",
-  proposeNoteCreate: "Preparing note",
-  proposeNoteUpdate: "Preparing note update",
-  proposeProjectChange: "Preparing project change",
-  proposeWorkspaceBundle: "Preparing workspace plan",
-  proposeOperationRevision: "Preparing private operation draft",
-  findOwnedOperations: "Finding the operation",
-  findWritableNotes: "Finding the note",
-  findWritableHabits: "Finding the habit",
-  findWritableReminders: "Finding active reminders",
-  proposeHabitChange: "Preparing habit change",
-  proposeReminderChange: "Preparing reminder change",
-  proposeHabitCheckIn: "Preparing habit check-in",
-  proposeHabitMonthRollover: "Computing monthly rollover",
-  proposeOperationDraft: "Drafting private operation",
-};
-
-function formatToolLabel(partType: string): string {
-  const toolName = partType.startsWith("tool-")
-    ? partType.slice("tool-".length)
-    : partType;
-  return TOOL_LABELS[toolName] ?? `Running ${toolName}`;
-}
-
-function hasVisibleAssistantContent(message: UIMessage): boolean {
-  return message.parts.some((rawPart) => {
-    const part = rawPart as Record<string, unknown>;
-    const type = String(part.type ?? "");
-    if (type === "text" && typeof part.text === "string" && part.text.trim().length > 0) return true;
-    if (type === "data-workspace-read" || type === "data-workspace-analytics" || type === "data-visual-report") return true;
-    if (type.startsWith("tool-") && part.state === "output-available" && part.output !== undefined) return true;
-    return false;
-  });
-}
 
 export function AssistantDrawer({
   open,
@@ -180,6 +92,7 @@ export function AssistantDrawer({
     status,
     uiToolsPending,
     streamNotice,
+    livePreview,
     error,
     stop,
     sendPrompt,
@@ -287,11 +200,6 @@ export function AssistantDrawer({
     return () => observer.disconnect();
   }, [draft, input]);
 
-  if (!open) {
-    return null;
-  }
-
-  const suggestions = getPageAwareSuggestions(pageContext, metadata);
   const focusComposer = () => inputRef.current?.focus({ preventScroll: true });
 
   const submitPrompt = async (prompt: string, mode?: AgentApprovalMode) => {
@@ -301,6 +209,20 @@ export function AssistantDrawer({
     await sendPrompt(prompt, mode ?? (autoApply ? "auto" : "review"));
   };
 
+  // Finished messages are memoized, so what they receive must keep its identity between renders.
+  const submitPromptRef = useRef(submitPrompt);
+  useEffect(() => { submitPromptRef.current = submitPrompt; });
+  const handlePrompt = useCallback((text: string) => void submitPromptRef.current(text), []);
+  const proposalActions = useMemo<ProposalActions>(
+    () => ({ execute: executeProposal, reject: rejectProposal, undo: undoAction }),
+    [executeProposal, rejectProposal, undoAction],
+  );
+
+  if (!open) {
+    return null;
+  }
+
+  const suggestions = getPageAwareSuggestions(pageContext, metadata);
   const handleSubmit = async () => {
     const trimmed = draft.trim();
     if (!trimmed || isStreaming || threadLoading || saveApproval.isPending) return;
@@ -326,287 +248,33 @@ export function AssistantDrawer({
     }
   };
 
-  const renderProposalCard = (
-    rawOutput: unknown,
-    key: string
-  ) => {
-    const parsedOutput = ProposalToolOutputSchema.safeParse(rawOutput);
-    if (!parsedOutput.success) {
-      return null;
-    }
-
-    const { proposalId, summary, payload, execution, reviewReason, status: initialStatus } =
-      parsedOutput.data;
-    const runtimeState: ClientProposalRuntimeState = proposalStates[
-      proposalId
-    ] ?? {
-      status: initialStatus,
-      actionLogId: execution?.actionLogId ?? null,
-      summary: execution?.summary ?? null,
-      createdEntityUrl: execution?.createdEntityUrl ?? null,
-      error: null,
-      automatic: Boolean(execution),
-    };
-    const displayState: ClientProposalRuntimeState = {
-      ...runtimeState,
-      automatic: runtimeState.automatic ?? Boolean(execution),
-      reviewReason: runtimeState.reviewReason ?? reviewReason,
-    };
-
-    const handleUndo = (actionLogId: string) => {
-      void undoAction(actionLogId, proposalId, displayState);
-    };
-
-    // Executed actions (Auto Mode OR manually approved) render a crisp read-only
-    // activity receipt instead of interactive selectable proposal controls.
-    if (
-      displayState.status === "executed" ||
-      displayState.status === "undoing" ||
-      displayState.status === "undone"
-    ) {
-      return (
-        <ExecutedActionCard
-          key={key}
-          proposalId={proposalId}
-          summary={summary}
-          payload={payload}
-          timezone={timezone}
-          state={displayState}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    const handleApprove = async (editedPayload: AgentProposalPayload) => {
-      const checked = AgentProposalPayloadSchema.safeParse(editedPayload);
-      if (!checked.success) {
-        toast.error(checked.error.issues[0]?.message ?? "Review the selected changes.");
-        return;
-      }
-      await executeProposal(proposalId, checked.data);
-    };
-
-    const handleReject = () => {
-      void rejectProposal(proposalId);
-    };
-
-    if (payload.proposalType === "workspace.bundle") {
-      return (
-        <WorkspaceBundleCard
-          key={key}
-          payload={payload}
-          state={displayState}
-          onApprove={() => void handleApprove(payload)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    if (payload.proposalType === "habit.check_in") {
-      return (
-        <HabitCheckInCard
-          key={key}
-          proposalId={proposalId}
-          summary={summary}
-          initialPayload={payload}
-          state={displayState}
-          onApprove={(edited) => void handleApprove(edited)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    if (payload.proposalType === "habit.month_rollover") {
-      return (
-        <HabitRolloverDiffCard
-          key={key}
-          proposalId={proposalId}
-          summary={summary}
-          initialPayload={payload}
-          state={displayState}
-          onApprove={(edited) => void handleApprove(edited)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    if (payload.proposalType === "operation.create_draft") {
-      return (
-        <OperationDraftCard
-          key={key}
-          proposalId={proposalId}
-          initialPayload={payload}
-          state={displayState}
-          onApprove={(edited) => void handleApprove(edited)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    if (
-      payload.proposalType === "task.actions" ||
-      payload.proposalType === "task.create" ||
-      payload.proposalType === "note.create"
-    ) {
-      return (
-        <TaskAndNoteProposalCard
-          key={key}
-          proposalId={proposalId}
-          summary={summary}
-          initialPayload={payload}
-          timezone={timezone}
-          state={displayState}
-          onApprove={(edited) => void handleApprove(edited)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    if (
-      payload.proposalType === "operation.revise_draft" ||
-      payload.proposalType === "note.update" ||
-      payload.proposalType === "project.create" ||
-      payload.proposalType === "project.update" ||
-      payload.proposalType === "habit.create" ||
-      payload.proposalType === "habit.update" ||
-      payload.proposalType === "reminder.schedule" ||
-      payload.proposalType === "reminder.reschedule" ||
-      payload.proposalType === "reminder.cancel"
-    ) {
-      return (
-        <WorkspaceChangeCard
-          key={key}
-          proposalId={proposalId}
-          payload={payload}
-          state={displayState}
-          onApprove={(edited) => void handleApprove(edited)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      );
-    }
-
-    return (
-      <div key={key} className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
-        <p>{summary}</p>
-        <ProposalCardFooter
-          state={displayState}
-          approveLabel="Apply change"
-          confirmPrompt="Apply this workspace change?"
-          onApprove={() => void handleApprove(payload)}
-          onReject={handleReject}
-          onUndo={handleUndo}
-        />
-      </div>
-    );
-  };
-
   const renderMessage = (message: UIMessage) => {
-    const isUser = message.role === "user";
-
+    const key = `${historyRevision}-${message.id}`;
+    if (message.role === "user") {
+      const text = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n").trim();
+      return text ? (
+        <p key={key} className="rounded-2xl rounded-br-md bg-muted px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">{text}</p>
+      ) : null;
+    }
+    const latest = lastMessage?.id === message.id;
     return (
-      <div
-        key={message.id}
-        className={cn(
-          "flex flex-col gap-2",
-          isUser ? "items-end" : "items-stretch"
-        )}
-      >
-        {message.parts.map((rawPart, partIndex) => {
-          const part = rawPart as Record<string, unknown>;
-          const partType = String(part.type ?? "");
-          const key = `${historyRevision}-${message.id}-${partIndex}`;
-
-          if (partType === "text" && typeof part.text === "string") {
-            const text = part.text.trim();
-            if (!text) return null;
-            if (!isUser) return <SafeMarkdown key={key} content={text} allowLinks={false} className="px-1 py-1" />;
-            return (
-              <div key={key} className="rounded-lg bg-primary px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap text-primary-foreground [overflow-wrap:anywhere]">{text}</div>
-            );
-          }
-
-          if (partType === "data-workspace-read" || (partType === "tool-readWorkspace" && part.state === "output-available")) {
-            const result = WorkspaceReadResultSchema.safeParse(partType === "data-workspace-read" ? part.data : part.output);
-            return result.success ? <WorkspaceReadView key={key} result={result.data} /> : null;
-          }
-
-          if (partType === "data-workspace-analytics" || (partType === "tool-getWorkspaceAnalytics" && part.state === "output-available")) {
-            const result = WorkspaceAnalyticsResultSchema.safeParse(partType === "data-workspace-analytics" ? part.data : part.output);
-            return result.success ? <WorkspaceAnalyticsCard key={key} result={result.data} /> : null;
-          }
-
-          if (partType === "data-visual-report" || (partType === "tool-renderVisualReport" && part.state === "output-available")) {
-            const result = VisualReportResultSchema.safeParse(partType === "data-visual-report" ? part.data : part.output);
-            return result.success ? <VisualReportCard key={key} report={result.data} /> : null;
-          }
-
-          if (partType === "data-status" && part.data && typeof part.data === "object") {
-            const msg = String(
-              (part.data as Record<string, unknown>).message ?? ""
-            );
-            if (!msg) return null;
-            return (
-              <div
-                key={key}
-                className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-              >
-                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                <span>{msg}</span>
-              </div>
-            );
-          }
-
-          if (partType.startsWith("tool-")) {
-            const state = String(part.state ?? "");
-            if (state === "output-available" && part.output) {
-              if (partType === "tool-proposeWorkspaceBundle") {
-                const correction = WorkspaceBundleCorrectionSchema.safeParse(part.output);
-                if (correction.success) {
-                  const laterPart = message.parts.slice(partIndex + 1).some((entry) => entry.type === "tool-proposeWorkspaceBundle");
-                  if (laterPart || (isStreaming && messages.at(-1)?.id === message.id)) return null;
-                  return (
-                    <p key={key} className="rounded border border-border bg-card p-2 text-xs text-muted-foreground">
-                      Panda couldn&rsquo;t prepare the complete plan. {correction.data.message} No changes were made.
-                    </p>
-                  );
-                }
-              }
-              const card = renderProposalCard(part.output, key);
-              if (card) return card;
-            }
-
-            const isDone = state === "output-available";
-            const activeMessage = isStreaming && messages.at(-1)?.id === message.id;
-            const stopped = state === "output-error" || (!isDone && !activeMessage);
-            return (
-              <div
-                key={key}
-                className="inline-flex w-fit items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground"
-              >
-                {isDone ? (
-                  <Wrench className="size-3 text-done" aria-hidden="true" />
-                ) : stopped ? null : (
-                  <Loader2
-                    className="size-3 animate-spin text-reminder"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{formatToolLabel(partType)}{stopped ? state === "output-error" ? " · Failed" : " · Cancelled" : ""}</span>
-              </div>
-            );
-          }
-
-          return null;
-        })}
-      </div>
+      <AssistantMessage
+        key={key}
+        message={message}
+        live={isStreaming && latest}
+        latest={latest}
+        interactive={!isStreaming && !threadLoading}
+        timezone={timezone}
+        proposalStates={proposalStates}
+        proposalActions={proposalActions}
+        onPrompt={handlePrompt}
+      />
     );
   };
+
+  // A finished read is worth showing before the first word of the answer arrives.
+  const awaitingFirstOutput = isStreaming && !(lastMessage?.role === "assistant" && hasVisibleAssistantContent(lastMessage));
+  const resumable = threads[0];
 
   const content = (
     <aside
@@ -828,6 +496,21 @@ export function AssistantDrawer({
               </div>
             ) : null}
 
+            {resumable && !threadLoading ? (
+              <button
+                type="button"
+                onClick={() => {
+                  focusComposer();
+                  followTranscript.current = true;
+                  void selectThread(resumable.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <History className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">Continue: <span className="text-foreground">{resumable.title}</span></span>
+              </button>
+            ) : null}
+
             <div className="space-y-1.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Suggested for {pageContext.viewKind.replace("_", " ")}
@@ -851,13 +534,25 @@ export function AssistantDrawer({
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <ConversationTurns key={historyRevision} messages={messages} renderMessage={renderMessage} />
-            {isStreaming ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            {awaitingFirstOutput && livePreview ? (
+              <AssistantMessage
+                message={livePreview}
+                live
+                latest
+                interactive={false}
+                timezone={timezone}
+                proposalStates={proposalStates}
+                proposalActions={proposalActions}
+                onPrompt={handlePrompt}
+              />
+            ) : null}
+            {isStreaming && !isVisiblyWorking(lastMessage) ? (
+              <p role="status" className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                 <span>{streamNotice || "Thinking…"}</span>
-              </div>
+              </p>
             ) : null}
             {error ? (
               <div

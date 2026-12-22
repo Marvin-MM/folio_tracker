@@ -179,8 +179,8 @@ export function ExecutedActionCard({
       data-testid={`executed-card-${proposalId}`}
       aria-label={meta.label}
       className={cn(
-        "min-w-0 space-y-2.5 rounded-lg border bg-card p-3 text-xs [overflow-wrap:anywhere]",
-        isUndone ? "border-border opacity-80" : "border-done/30"
+        "min-w-0 space-y-1.5 border-l-2 py-0.5 pl-3 text-xs [overflow-wrap:anywhere]",
+        isUndone ? "border-border opacity-80" : "border-done/60"
       )}
     >
       {/* Header */}
@@ -190,7 +190,7 @@ export function ExecutedActionCard({
             className={cn("size-3.5 shrink-0", isUndone ? "text-muted-foreground" : "text-done")}
             aria-hidden="true"
           />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <span className="text-xs font-medium text-foreground">
             {meta.label}
           </span>
         </div>
@@ -220,9 +220,9 @@ export function ExecutedActionCard({
 
       {/* Body tailored per executed action */}
       {payload.proposalType === "habit.check_in" ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-background">
+        <ul className="divide-y divide-border/70">
           {payload.entries.map((entry) => (
-            <li key={entry.habitId} className="space-y-1 px-2.5 py-2">
+            <li key={entry.habitId} className="space-y-1 py-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">{entry.habitTitle}</span>
                 <HabitStatusBadge entry={entry} timezone={payload.timezone || timezone} />
@@ -236,14 +236,14 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "habit.log" ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2 py-1">
           <span className="font-medium text-foreground">{summary}</span>
           <HabitStatusBadge entry={{ status: payload.status }} timezone={timezone} />
         </div>
       ) : null}
 
       {payload.proposalType === "task.actions" ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-background">
+        <ul className="divide-y divide-border/70">
           {payload.actions
             .filter((action) => action.selected !== false && (action.includeTask !== false || action.note))
             .map((action) => {
@@ -252,7 +252,7 @@ export function ExecutedActionCard({
               const rem = formatStamp(action.remindAtUtcMs, zone);
               const noteRem = formatStamp(action.note?.remindAtUtcMs, zone);
               return (
-                <li key={action.id} className="space-y-1 px-2.5 py-2">
+                <li key={action.id} className="space-y-1 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-medium text-foreground">
                       {action.includeTask === false && action.note ? action.note.title : action.title}
@@ -283,7 +283,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "task.create" ? (
-        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="space-y-1 py-1">
           <p className="font-medium text-foreground">{payload.title}</p>
           {payload.dueAtUtcMs ? (
             <p className="mono-tabular text-[11px] text-muted-foreground">
@@ -294,7 +294,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "task.update" ? (
-        <div className="rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="py-1">
           <p className="font-medium text-foreground">{payload.title ?? summary}</p>
           {payload.status ? (
             <p className="text-[11px] capitalize text-muted-foreground">
@@ -305,7 +305,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "note.create" ? (
-        <div className="space-y-1.5 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="space-y-1.5 py-1">
           <p className="font-medium text-foreground">{payload.title}</p>
           {payload.projectName ? (
             <p className="text-[11px] text-muted-foreground">Project · {payload.projectName}</p>
@@ -334,7 +334,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "note.update" ? (
-        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="space-y-1 py-1">
           <p className="font-medium text-foreground">{payload.title ?? payload.noteTitle ?? "Note updated"}</p>
           {payload.append ? (
             <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
@@ -350,7 +350,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "project.create" || payload.proposalType === "project.update" ? (
-        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="space-y-1 py-1">
           <p className="font-medium text-foreground">
             {payload.proposalType === "project.create" ? payload.name : (payload.name ?? payload.projectName)}
           </p>
@@ -361,7 +361,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "reminder.schedule" || payload.proposalType === "reminder.reschedule" ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2 py-1">
           <span className="font-medium text-foreground">{payload.targetTitle ?? summary}</span>
           <span className="mono-tabular text-[11px] text-reminder">
             {formatStamp(payload.remindAtUtcMs, payload.timezone || timezone)}
@@ -370,14 +370,14 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "reminder.cancel" ? (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2 py-1">
           <span className="font-medium text-foreground">{payload.targetTitle}</span>
           <span className="text-[11px] text-muted-foreground">Cancelled</span>
         </div>
       ) : null}
 
       {payload.proposalType === "habit.create" || payload.proposalType === "habit.update" ? (
-        <div className="space-y-1 rounded-md border border-border bg-background px-2.5 py-2">
+        <div className="space-y-1 py-1">
           <p className="font-medium text-foreground">
             {payload.proposalType === "habit.create" ? payload.title : (payload.title ?? payload.habitTitle)}
           </p>
@@ -390,7 +390,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "habit.month_rollover" ? (
-        <div className="space-y-2 rounded-md border border-border bg-background p-2.5">
+        <div className="space-y-2 py-1">
           {payload.keep.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mr-1">
@@ -434,7 +434,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "operation.create_draft" ? (
-        <div className="space-y-2 rounded-md border border-border bg-background p-2.5">
+        <div className="space-y-2 py-1">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <p className="font-semibold text-foreground">{payload.title}</p>
             <div className="flex items-center gap-1">
@@ -471,7 +471,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "operation.revise_draft" ? (
-        <div className="space-y-1.5 rounded-md border border-border bg-background p-2.5">
+        <div className="space-y-1.5 py-1">
           <div className="flex items-center justify-between gap-2">
             <p className="font-semibold text-foreground">{payload.operationTitle}</p>
             <Badge variant="outline" className="h-4 gap-0.5 border-reminder/40 bg-reminder/10 px-1.5 text-[10px] text-reminder">
@@ -490,11 +490,11 @@ export function ExecutedActionCard({
       ) : null}
 
       {payload.proposalType === "workspace.bundle" ? (
-        <ul className="divide-y divide-border rounded-md border border-border bg-background">
+        <ul className="divide-y divide-border/70">
           {payload.changes.map((change) => {
             const details = bundleChangeMeta(change, payload.timezone || timezone);
             return (
-              <li key={change.id} className="space-y-0.5 px-2.5 py-2">
+              <li key={change.id} className="space-y-0.5 py-1.5">
                 <p className="font-medium text-foreground">{bundleChangeTitle(change)}</p>
                 {details.length > 0 ? (
                   <p className="text-[11px] text-muted-foreground">{details.join(" · ")}</p>
@@ -506,7 +506,7 @@ export function ExecutedActionCard({
       ) : null}
 
       {/* Footer: Deep Link + 1-Click Undo */}
-      <div className="space-y-1.5 border-t border-border pt-2">
+      <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-muted-foreground">
             {isUndone

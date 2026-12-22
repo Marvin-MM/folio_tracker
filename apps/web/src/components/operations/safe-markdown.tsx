@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
@@ -126,25 +127,59 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
 };
 
+/** Conversation typography: slightly larger, airier, and free of boxes so replies read as writing. */
+const CHAT_COMPONENTS: Components = {
+  ...MARKDOWN_COMPONENTS,
+  h1: ({ children }) => <h3 className="mt-1 mb-1.5 text-[15px] font-semibold tracking-tight text-foreground">{children}</h3>,
+  h2: ({ children }) => <h4 className="mt-1 mb-1 text-sm font-semibold tracking-tight text-foreground">{children}</h4>,
+  h3: ({ children }) => <h5 className="mt-1 mb-1 text-[13px] font-semibold text-foreground">{children}</h5>,
+  p: ({ children }) => <p className="mb-2.5 text-[13px] leading-[1.65] text-foreground last:mb-0">{children}</p>,
+  ul: ({ children }) => (
+    <ul className="mb-2.5 list-disc space-y-1 pl-5 text-[13px] leading-[1.6] text-foreground marker:text-muted-foreground last:mb-0">{children}</ul>
+  ),
+  ol: ({ children, start }) => (
+    <ol start={start} className="mb-2.5 list-decimal space-y-1 pl-5 text-[13px] leading-[1.6] text-foreground marker:text-muted-foreground last:mb-0">{children}</ol>
+  ),
+  li: ({ children }) => <li className="pl-0.5 [&>p]:mb-1">{children}</li>,
+  strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
+  blockquote: ({ children }) => (
+    <blockquote className="mb-2.5 border-l-2 border-border pl-3 text-muted-foreground last:mb-0 [&_p]:text-muted-foreground">{children}</blockquote>
+  ),
+  table: ({ children }) => (
+    <div className="mb-2.5 w-full overflow-x-auto last:mb-0">
+      <table className="w-full border-collapse text-left text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="border-b border-border text-[11px] text-muted-foreground">{children}</thead>,
+  th: ({ children, style }) => <th style={style} className="py-1.5 pr-3 font-medium last:pr-0">{children}</th>,
+  td: ({ children, style }) => (
+    <td style={style} className="border-b border-border/60 py-1.5 pr-3 align-top text-foreground tabular-nums last:pr-0">{children}</td>
+  ),
+};
+
 interface SafeMarkdownProps {
   content: string;
   className?: string;
   allowLinks?: boolean;
+  variant?: "document" | "chat";
 }
 
-export function SafeMarkdown({ content, className, allowLinks = true }: SafeMarkdownProps) {
+const REMARK_PLUGINS = [remarkGfm];
+const dropUrl = () => "";
+
+export const SafeMarkdown = memo(function SafeMarkdown({ content, className, allowLinks = true, variant = "document" }: SafeMarkdownProps) {
   if (!content.trim()) return null;
 
   return (
     <div className={cn("min-w-0 break-words", className)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={REMARK_PLUGINS}
         skipHtml={true}
-        urlTransform={allowLinks ? sanitizeMarkdownUrl : () => ""}
-        components={MARKDOWN_COMPONENTS}
+        urlTransform={allowLinks ? sanitizeMarkdownUrl : dropUrl}
+        components={variant === "chat" ? CHAT_COMPONENTS : MARKDOWN_COMPONENTS}
       >
         {content}
       </ReactMarkdown>
     </div>
   );
-}
+});

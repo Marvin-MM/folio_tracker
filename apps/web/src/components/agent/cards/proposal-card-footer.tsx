@@ -109,7 +109,16 @@ export function ProposalCardFooter({
 
   return (
     <div className="space-y-2 border-t border-border pt-2.5">
-      {state.reviewReason ? <p className="text-[11px] text-muted-foreground">{state.reviewReason}</p> : null}
+      {state.riskTier === "B" || state.reviewReason ? (
+        <div className="flex items-start gap-1.5 text-[11px] text-muted-foreground" data-testid="review-reason">
+          {state.riskTier === "B" ? (
+            <span className="shrink-0 rounded border border-reminder/40 bg-reminder/10 px-1 py-px text-[10px] font-medium text-reminder">
+              Always reviewed
+            </span>
+          ) : null}
+          {state.reviewReason ? <p>{state.reviewReason}</p> : null}
+        </div>
+      ) : null}
       {state.error ? (
         <p className="text-[11px] text-overdue">{state.error}</p>
       ) : null}

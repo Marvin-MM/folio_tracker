@@ -38,6 +38,8 @@ export interface ClientProposalRuntimeState {
   readonly error: string | null;
   readonly automatic?: boolean;
   readonly reviewReason?: string;
+  /** Server-enforced risk tier: "B" always waits for review, even in Auto Mode. */
+  readonly riskTier?: "A" | "B";
 }
 
 interface CachedAgentJwt {
@@ -107,6 +109,8 @@ export function useAgentChat(params: {
   const [threadLoading, setThreadLoading] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
+  /** Verified reads that finished before the first word of the reply, shown until the reply itself takes over. */
+  const [livePreview, setLivePreview] = useState<UIMessage | null>(null);
   const [pendingUiTools, setPendingUiTools] = useState(0);
   const [proposalStates, setProposalStates] = useState<
     Record<string, ClientProposalRuntimeState>
@@ -262,6 +266,8 @@ export function useAgentChat(params: {
   const chat = useChat({
     id: `folio-agent-${userId}`,
     transport,
+    // Fast models send hundreds of small updates a second; 20 renders a second reads just as smoothly.
+    throttle: 50,
     sendAutomaticallyWhen: ({ messages }) => {
       const last = messages.at(-1);
       return lastAssistantMessageIsCompleteWithToolCalls({ messages }) &&
@@ -270,9 +276,19 @@ export function useAgentChat(params: {
     onData: (part) => {
       if (part.type === "data-status" && part.data && typeof part.data === "object" &&
         "message" in part.data && typeof part.data.message === "string") setStreamNotice(part.data.message);
+      if (part.type === "data-live-read" && part.data && typeof part.data === "object" && "toolName" in part.data && "output" in part.data) {
+        const { toolName, output } = part.data;
+        // Same shape as the stored read, so it renders identically when the reply takes over.
+        setLivePreview({
+          id: "live-preview",
+          role: "assistant",
+          parts: [{ type: `tool-${String(toolName)}`, toolCallId: "live-preview", state: "output-available", input: {}, output } as unknown as UIMessage["parts"][number]],
+        });
+      }
     },
     onFinish: ({ message }) => {
       setStreamNotice(null);
+      setLivePreview(null);
       const executions = message.parts.flatMap((part) => {
         if (!("state" in part) || part.state !== "output-available" || !("output" in part)) return [];
         const result = ProposalToolOutputSchema.safeParse(part.output);
@@ -344,6 +360,7 @@ export function useAgentChat(params: {
       }).finally(finish);
     },
     onError: (err) => {
+      setLivePreview(null);
       toast.error(err.message || "Assistant stream interrupted.");
     },
   });
@@ -692,6 +709,7 @@ export function useAgentChat(params: {
       threadLoad.current = null;
       setThreadLoading(false);
       setStreamNotice(null);
+      setLivePreview(null);
       uiToolController.current?.abort();
       uiToolController.current = new AbortController();
       uiToolCalls.current.clear();
@@ -710,6 +728,7 @@ export function useAgentChat(params: {
     threadLoad.current = null;
     setThreadLoading(false);
     setStreamNotice(null);
+    setLivePreview(null);
     uiToolController.current?.abort();
     uiToolController.current = new AbortController();
     uiToolCalls.current.clear();
@@ -724,6 +743,7 @@ export function useAgentChat(params: {
     status: chat.status,
     uiToolsPending: pendingUiTools > 0,
     streamNotice,
+    livePreview,
     error: chat.error,
     stop: cancelTurn,
     clearError: chat.clearError,
