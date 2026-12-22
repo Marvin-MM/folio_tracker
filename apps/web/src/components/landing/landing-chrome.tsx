@@ -5,11 +5,11 @@ import { Menu, X } from "lucide-react";
 import s from "./landing.module.css";
 
 const sections = [
-  ["Workspace", "#workspace"],
+  ["How it works", "#how-it-works"],
   ["Panda", "#panda"],
-  ["Features", "#capabilities"],
-  ["Blueprints", "#blueprints"],
-  ["About", "#principles"],
+  ["Your day", "#your-day"],
+  ["Features", "#features"],
+  ["Questions", "#questions"],
 ] as const;
 
 export function SectionLinks() {
@@ -181,8 +181,9 @@ export function LandingMotion() {
       );
       revealEls?.forEach((el) => {
         const rect = el.getBoundingClientRect();
-        if (rect.top < viewportH * 0.94) {
-          el.setAttribute("data-entered", "");
+        if (rect.top < viewportH * 1.14) {
+          // Already on screen from the server: keep it as it is instead of dimming and replaying it.
+          el.setAttribute("data-entered", "still");
         }
       });
 
@@ -196,7 +197,8 @@ export function LandingMotion() {
             current.unobserve(entry.target);
           }
         },
-        { rootMargin: "0px 0px -6% 0px", threshold: 0.05 },
+        // Start just before an element scrolls in, so nobody meets an empty section.
+        { rootMargin: "0px 0px 14% 0px", threshold: 0 },
       );
 
       page

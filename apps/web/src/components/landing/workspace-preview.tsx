@@ -29,9 +29,9 @@ const views = [
 const heroAgentPrompts = [
   {
     id: "bundle",
-    label: "Compound project plan",
+    label: "Plan a project",
     prompt:
-      "Create project Q4 Launch with a task assigned to me, a kickoff note, a 9 AM reminder, plus an unrelated personal task to pick up coffee.",
+      "Set up a Q4 Launch project with a checklist task and a kickoff note, remind me at 9, and add coffee beans to my own list.",
     items: [
       { kind: "Project", title: "Q4 Launch", meta: "New project" },
       { kind: "Task", title: "Draft launch checklist", meta: "Q4 Launch · Assigned to me" },
@@ -41,13 +41,13 @@ const heroAgentPrompts = [
   },
   {
     id: "habits",
-    label: "Natural habit check-in",
+    label: "Log my habits",
     prompt:
-      "I read 20 pages and took my walk today, missed meditation because I was tired.",
+      "I read 20 pages and took my walk today, but skipped meditation because I was tired.",
     items: [
       { kind: "Done", title: "Read a chapter", meta: "Note: 20 pages" },
       { kind: "Done", title: "Take a walk", meta: "Streak · 6d" },
-      { kind: "Missed", title: "Evening meditation", meta: "Reason · Tired" },
+      { kind: "Skipped", title: "Evening meditation", meta: "Note: tired" },
     ],
   },
 ] as const;
@@ -86,7 +86,7 @@ export function WorkspacePreview() {
           <i />
           <i />
         </span>
-        <span>Folio agentic workspace preview</span>
+        <span>Try it: this is a sample workspace</span>
         <span className={s.windowIcon} aria-hidden="true">
           <i />
           <i />
@@ -116,7 +116,7 @@ export function WorkspacePreview() {
             <h2>{view}</h2>
             <span>
               <span className={s.liveDot} />{" "}
-              {view === "Panda" ? "Live agent preview" : "Sample workspace"}
+              Sample data
             </span>
           </div>
           {view === "Today" && (
@@ -243,9 +243,7 @@ export function WorkspacePreview() {
                   {agentApplied ? (
                     <>
                       <CheckCircle2 size={13} aria-hidden="true" />
-                      {agentMode === "auto"
-                        ? "Auto-applied atomically"
-                        : "Applied to workspace"}
+                      Saved to your workspace
                     </>
                   ) : (
                     <>
@@ -270,7 +268,7 @@ export function WorkspacePreview() {
                     onClick={() => setAgentApplied(true)}
                   >
                     <Check size={12} aria-hidden="true" />
-                    Approve plan
+                    Approve
                   </button>
                 )}
               </div>

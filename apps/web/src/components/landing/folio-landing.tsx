@@ -1,5 +1,6 @@
 import { Fragment, type CSSProperties } from "react";
 import {
+  ArrowDown,
   ArrowRight,
   ArrowUp,
   Bell,
@@ -8,13 +9,14 @@ import {
   FolderKanban,
   ListChecks,
   NotebookPen,
-  Orbit,
+  Plus,
   Sparkles,
 } from "lucide-react";
 import { BrandLogo, BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 import { BlueprintPicker } from "./blueprint-picker";
+import { DayWithFolio } from "./day-with-folio";
 import { FeatureGrid, PrinciplesArt, WorkflowTour } from "./feature-art";
 import { BlueprintSpatial3DOrbit, HeroSpatial3DCanvas } from "./landing-3d-client";
 import { FilamentCanopy } from "./landing-art";
@@ -92,31 +94,43 @@ function StartAction({ emailPasswordEnabled, googleEnabled }: LandingProps) {
 const areas = [
   { label: "Tasks", icon: CheckSquare2 },
   { label: "Notes", icon: NotebookPen },
-  { label: "Panda AI", icon: Sparkles },
   { label: "Reminders", icon: Bell },
   { label: "Habits", icon: CalendarCheck2 },
   { label: "Projects", icon: FolderKanban },
   { label: "Blueprints", icon: ListChecks },
+  { label: "Panda", icon: Sparkles },
 ];
 
-const examples = [
+export const questions = [
   {
-    title: "A calmer Monday",
-    type: "Personal planning",
-    body: "Tell Panda your morning plan in one sentence — capture tasks, adjust due dates, and attach reminders without jumping between screens.",
-    icon: CalendarCheck2,
+    question: "Can Panda change things without asking me?",
+    answer:
+      "Only if you turn on Auto Mode, and then only for clear, everyday requests. In Review Mode every change waits for your approval. Either way you can undo a change for 24 hours.",
   },
   {
-    title: "A shared launch",
-    type: "Agentic team projects",
-    body: "Spin up a project with nested launch tasks, kickoff notes, and reminders in a single prompt — or revise them inline with 1-click Undo.",
-    icon: FolderKanban,
+    question: "Will Folio flood me with notifications?",
+    answer:
+      "No. You get the reminders you set yourself. On top of that there is at most one nudge a day, never between 22:00 and 07:00, and you can change its time or switch it off in Settings.",
   },
   {
-    title: "An evening ritual",
-    type: "Habits & circle",
-    body: "Check in with Panda in plain English, keep rest days in your calendar, and share progress with an accountability partner.",
-    icon: Orbit,
+    question: "Who can see what I write?",
+    answer:
+      "Other people only see what you share. A project is visible to the people you invite, a habit to the friends you choose, and a blueprint to everyone only after you publish it.",
+  },
+  {
+    question: "Does it work on my phone?",
+    answer:
+      "Yes. Folio runs in the browser and can be added to your home screen like an app. On an iPhone or iPad, add it to the home screen first if you want push notifications.",
+  },
+  {
+    question: "Can I bring my habit history, or take it with me?",
+    answer:
+      "Both. You can import past check-ins, and export your habits as an Excel or CSV file whenever you like.",
+  },
+  {
+    question: "What is a blueprint?",
+    answer:
+      "A checklist you can run again and again, one step at a time: a study session, a workout, a release. Write your own, ask Panda for a first draft, or start from one the community has published.",
   },
 ];
 
@@ -160,80 +174,60 @@ export function FolioLanding(props: LandingProps) {
             <FilamentCanopy />
           </div>
           <div className={s.heroCopy}>
+            <div className={s.heroPrismStage} aria-hidden="true">
+              <HeroSpatial3DCanvas className={s.heroPrismCanvas} />
+            </div>
             <span className={s.heroAgentBadge}>
               <Sparkles size={13} aria-hidden="true" />
-              Agent-native workspace · Powered by Panda
+              With Panda, your workspace assistant
             </span>
             <h1 id="hero-heading">
-              A calmer agentic space for
+              A calmer space for
               <br />
               <em>your everyday work.</em>
             </h1>
             <p>
-              Organize tasks, notes, habits, and blueprints in one quiet
-              workspace —
-              <br className={s.desktopBreak} /> with Panda ready to plan, edit,
-              chart, and act across everything with 1-click Undo.
+              Tasks, notes, habits and reminders in one quiet place. Tell Panda
+              what you need in plain words, and undo its changes with one click.
             </p>
             <div className={s.heroActionsRow}>
               <StartAction {...props} />
-              <a className={s.heroSecondaryCta} href="#panda">
-                <Sparkles size={14} aria-hidden="true" />
-                See Panda in action
+              <a className={s.heroSecondaryCta} href="#how-it-works">
+                See how it works
+                <ArrowDown size={14} aria-hidden="true" />
               </a>
             </div>
-            <div className={s.heroPrismStage} aria-hidden="true">
-              <HeroSpatial3DCanvas className={s.heroPrismCanvas} />
-            </div>
-          </div>
-          <div className={s.beam} aria-hidden="true">
-            <i />
           </div>
           <div className={s.previewFrame}>
             <WorkspacePreview />
           </div>
         </section>
 
-        <div
-          className={s.areasMarquee}
-          aria-label="In your workspace"
-          data-ambient=""
-        >
-          <div className={s.areasTrack}>
-            <ul className={s.areas}>
-              {areas.map(({ label, icon: Icon }) => (
-                <li key={label}>
-                  <Icon size={18} aria-hidden="true" />
-                  {label}
-                </li>
-              ))}
-            </ul>
-            <ul className={s.areasDuplicate} aria-hidden="true">
-              {areas.map(({ label, icon: Icon }) => (
-                <li key={`dup-${label}`}>
-                  <Icon size={18} aria-hidden="true" />
-                  {label}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
+        <ul className={s.areas} aria-label="In your workspace">
+          {areas.map(({ label, icon: Icon }) => (
+            <li key={label}>
+              <Icon size={18} aria-hidden="true" />
+              {label}
+            </li>
+          ))}
+        </ul>
 
         <section
           className={s.section}
-          id="workspace"
-          aria-labelledby="workspace-heading"
+          id="how-it-works"
+          aria-labelledby="how-heading"
         >
           <div className={s.heading} data-reveal="">
-            <h2 id="workspace-heading">
-              <Words text="What is" />{" "}
+            <h2 id="how-heading">
+              <Words text="From a passing thought" />
+              <br />
               <em>
-                <Words text="Folio?" offset={2} />
+                <Words text="to a finished day." offset={4} />
               </em>
             </h2>
             <p>
-              A home for the things you mean to do, the ideas you want to keep,
-              and the routines you’re building along the way.
+              Four small steps, and nothing to set up first. Pick one to see
+              what it looks like.
             </p>
           </div>
           <WorkflowTour />
@@ -245,21 +239,16 @@ export function FolioLanding(props: LandingProps) {
           aria-labelledby="panda-heading"
         >
           <div className={s.heading} data-reveal="">
-            <span className={s.pandaSectionTag}>
-              <Sparkles size={13} aria-hidden="true" />
-              Panda · Workspace Assistant · ⌘J
-            </span>
             <h2 id="panda-heading">
               <Words text="Meet Panda," />
               <br />
               <em>
-                <Words text="your calm workspace agent." offset={2} />
+                <Words text="who does the sorting." offset={2} />
               </em>
             </h2>
             <p>
-              Log habits in plain English, chart real workspace trends, draft
-              private blueprints, and bundle tasks with reminders — in Review
-              Mode or Full Access Auto Mode with 1-click Undo.
+              Ask in your own words. Panda answers with a sentence, a chart or a
+              small tool, built from what is really in your workspace.
             </p>
           </div>
           <PandaShowcase />
@@ -267,15 +256,36 @@ export function FolioLanding(props: LandingProps) {
 
         <section
           className={s.section}
-          id="capabilities"
+          id="your-day"
+          aria-labelledby="day-heading"
+        >
+          <div className={s.heading} data-reveal="">
+            <h2 id="day-heading">
+              <Words text="A day with Folio:" />
+              <br />
+              <em>
+                <Words text="helpful, then quiet." offset={4} />
+              </em>
+            </h2>
+            <p>
+              Reminders come when you asked for them. Everything else stays out
+              of your way.
+            </p>
+          </div>
+          <DayWithFolio />
+        </section>
+
+        <section
+          className={s.section}
+          id="features"
           aria-labelledby="features-heading"
         >
           <div className={s.heading} data-reveal="">
             <h2 id="features-heading">
-              <Words text="What can Folio" />
+              <Words text="Everything you keep," />
               <br />
               <em>
-                <Words text="do for you?" offset={3} />
+                <Words text="kept together." offset={3} />
               </em>
             </h2>
           </div>
@@ -288,7 +298,6 @@ export function FolioLanding(props: LandingProps) {
           aria-labelledby="blueprint-heading"
         >
           <div className={s.heading} data-reveal="">
-            <BlueprintPicker />
             <h2 id="blueprint-heading">
               <Words text="Turn a process into" />
               <br />
@@ -297,9 +306,11 @@ export function FolioLanding(props: LandingProps) {
               </em>
             </h2>
             <p>
-              Run a study session, a workout, or a release checklist one step at
-              a time. Start with a blueprint from the community.
+              Run a study session, a workout or a release checklist one step at a
+              time. Start from a community blueprint, or let Panda write a
+              private first draft.
             </p>
+            <BlueprintPicker />
             <a className={s.secondary} href="/explore">
               Explore blueprints <ArrowRight size={15} aria-hidden="true" />
             </a>
@@ -321,18 +332,18 @@ export function FolioLanding(props: LandingProps) {
 
         <section
           className={s.section}
-          id="principles"
-          aria-labelledby="principles-heading"
+          id="in-control"
+          aria-labelledby="control-heading"
         >
           <div className={s.heading} data-reveal="">
             <div className={s.principlesMark}>
               <BrandMark size={40} />
             </div>
-            <h2 id="principles-heading">
-              <Words text="What makes" />
+            <h2 id="control-heading">
+              <Words text="Your workspace," />
               <br />
               <em>
-                <Words text="Folio different?" offset={2} />
+                <Words text="your say." offset={2} />
               </em>
             </h2>
           </div>
@@ -348,13 +359,13 @@ export function FolioLanding(props: LandingProps) {
               </div>
               <div>
                 <h3>
-                  Progress at
+                  Nothing changes
                   <br />
-                  your own pace.
+                  behind your back.
                 </h3>
                 <p>
-                  See the days you’ve lived, keep rest days in view, and build a
-                  routine you can return to.
+                  Panda shows each change before it is made, unless you ask it to
+                  go ahead. Undo stays ready for 24 hours.
                 </p>
               </div>
             </article>
@@ -363,20 +374,23 @@ export function FolioLanding(props: LandingProps) {
               data-reveal=""
               style={{ "--reveal-delay": "60ms" } as CSSProperties}
             >
-              <PrinciplesArt kind="private" />
-              <h3>Share on your terms.</h3>
-              <p>Choose which projects and habits other people can see.</p>
+              <PrinciplesArt kind="limits" />
+              <h3>Some things are off limits.</h3>
+              <p>
+                Panda can never delete your account or a project, or make a
+                blueprint public.
+              </p>
             </article>
             <article
               className={s.principleCard}
               data-reveal=""
               style={{ "--reveal-delay": "110ms" } as CSSProperties}
             >
-              <PrinciplesArt kind="connected" />
-              <h3>From plan to practice.</h3>
+              <PrinciplesArt kind="private" />
+              <h3>Private until you share it.</h3>
               <p>
-                Link a blueprint to a habit and let a finished run record your
-                check-in.
+                You choose which projects and habits other people see, and can
+                stop sharing at any time.
               </p>
             </article>
           </div>
@@ -384,30 +398,26 @@ export function FolioLanding(props: LandingProps) {
 
         <section
           className={s.section}
-          id="examples"
-          aria-labelledby="examples-heading"
+          id="questions"
+          aria-labelledby="questions-heading"
         >
           <div className={s.heading} data-reveal="">
-            <h2 id="examples-heading">
-              <Words text="A day with" />{" "}
+            <h2 id="questions-heading">
+              <Words text="Good" />{" "}
               <em>
-                <Words text="Folio." offset={3} />
+                <Words text="questions." offset={1} />
               </em>
             </h2>
-            <p>Three ways to put your workspace to use.</p>
           </div>
-          <div className={s.exampleGrid}>
-            {examples.map(({ title, type, body, icon: Icon }, idx) => (
-              <article
-                key={title}
-                data-reveal=""
-                style={{ "--reveal-delay": `${idx * 65}ms` } as CSSProperties}
-              >
-                <Icon size={22} aria-hidden="true" />
-                <h3>{title}</h3>
-                <p>{body}</p>
-                <small>{type}</small>
-              </article>
+          <div className={s.questions} data-reveal="">
+            {questions.map(({ question, answer }) => (
+              <details key={question} name="folio-questions">
+                <summary>
+                  <h3>{question}</h3>
+                  <Plus size={18} aria-hidden="true" />
+                </summary>
+                <p>{answer}</p>
+              </details>
             ))}
           </div>
         </section>
@@ -444,16 +454,17 @@ export function FolioLanding(props: LandingProps) {
             <p>Your personal and shared workspace.</p>
           </div>
           <nav aria-label="Footer workspace links">
-            <strong>Workspace</strong>
-            <a href="#workspace">Overview</a>
+            <strong>Folio</strong>
+            <a href="#how-it-works">How it works</a>
             <a href="#panda">Meet Panda</a>
-            <a href="#capabilities">Features</a>
-            <a href="#principles">About Folio</a>
+            <a href="#your-day">Your day</a>
+            <a href="#features">Features</a>
           </nav>
           <nav aria-label="Footer discovery links">
             <strong>Discover</strong>
             <a href="/explore">Explore blueprints</a>
-            <a href="#examples">Everyday uses</a>
+            <a href="#in-control">Privacy and control</a>
+            <a href="#questions">Questions</a>
           </nav>
           <nav aria-label="Footer account links">
             <strong>Account</strong>

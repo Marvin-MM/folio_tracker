@@ -11,7 +11,6 @@ import { BrandLogo, BrandMark } from "@/components/brand-mark";
 import { BlueprintPicker } from "@/components/landing/blueprint-picker";
 import { WorkflowTour } from "@/components/landing/feature-art";
 import { FilamentCanopy, OrbitSculpture } from "@/components/landing/landing-art";
-import { PandaShowcase } from "@/components/landing/panda-showcase";
 import { WorkspacePreview } from "@/components/landing/workspace-preview";
 
 afterEach(cleanup);
@@ -67,44 +66,20 @@ describe("landing interactive preview and artwork", () => {
     expect(techRadio.checked).toBe(true);
 
     const routineRadio = screen.getByRole("radio", {
-      name: /Build the routine/i,
+      name: /Check in and look back/i,
     }) as HTMLInputElement;
     fireEvent.click(routineRadio);
     expect(routineRadio.checked).toBe(true);
   });
 
-  it("drives interactive Panda showcase across Auto Mode, Review Mode, Analytics, Blueprints, and Plan", () => {
-    render(<PandaShowcase />);
-
-    // Auto Mode default renders clean read-only HABITS LOGGED receipt with Undo
-    expect(screen.getByText("HABITS LOGGED")).toBeTruthy();
-    expect(screen.getByText("Auto-applied")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^Undo$/i }));
-    expect(screen.getByText("Habit check-in undone")).toBeTruthy();
-
-    // Switch to Review Mode -> interactive Done/Missed/Skipped pickers, then approve
-    fireEvent.click(screen.getByRole("button", { name: /Review Mode/i }));
-    expect(screen.getByText("HABIT CHECK-IN · REVIEW")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Approve selected \(2\)/i }));
-    expect(screen.getByText("HABITS LOGGED")).toBeTruthy();
-
-    // Switch to Visual Analytics -> verified dashboard KPIs + Donut SVG
-    fireEvent.click(screen.getByRole("tab", { name: /Visual analytics/i }));
-    expect(screen.getByText("WORKSPACE DASHBOARD")).toBeTruthy();
-    expect(screen.getByLabelText(/15 habit check-ins/i)).toBeTruthy();
-
-    // Switch to Private Blueprint -> Private Draft lock + Secret Scanner
-    fireEvent.click(screen.getByRole("tab", { name: /Private blueprint/i }));
-    expect(screen.getByText("OPERATION DRAFT · REVIEW")).toBeTruthy();
-    expect(screen.getAllByText(/Private Draft/i).length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getByRole("button", { name: /Save as Private Draft/i }));
-    expect(screen.getAllByText(/Secret Scanner passed/i).length).toBeGreaterThanOrEqual(1);
-
-    // Switch to Workspace Plan -> selective checkboxes in Review Mode
-    fireEvent.click(screen.getByRole("tab", { name: /Workspace plan/i }));
-    expect(screen.getByText("WORKSPACE PLAN · REVIEW")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText(/Schedule 09:00 reminder/i));
-    expect(screen.getByRole("button", { name: /Approve selected \(2\)/i })).toBeTruthy();
+  it("shows a readable approval button in the Panda preview and applies the plan", () => {
+    render(<WorkspacePreview />);
+    fireEvent.click(within(screen.getByLabelText("Preview views")).getByText("Panda"));
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByText("Saved to your workspace")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("Ready for your approval")).toBeTruthy();
   });
 
   it("renders BrandLogo and BrandMark light/dark pairs with explicit dimensions and accessible labels", () => {

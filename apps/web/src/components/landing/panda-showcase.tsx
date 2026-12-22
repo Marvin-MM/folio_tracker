@@ -1,24 +1,20 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 import {
-  ArrowUpRight,
   BarChart3,
   Bell,
-  BookOpen,
   CalendarCheck2,
   Check,
   CheckSquare2,
-  Database,
   FileText,
-  Lock,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   X,
   Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { PandaIcon } from "@/components/agent/panda-icon";
 import s from "./landing.module.css";
@@ -43,408 +39,386 @@ const Panda3DMascot = dynamic(
   },
 );
 
-type ScenarioId = "habits" | "analytics" | "blueprint" | "plan";
+type ScenarioId = "habits" | "progress" | "whatif" | "plan";
 type AgentMode = "auto" | "review";
 type HabitStatus = "done" | "missed" | "skipped";
 
-interface ScenarioMeta {
+const SCENARIOS: readonly {
   id: ScenarioId;
   label: string;
-  shortHint: string;
+  hint: string;
   prompt: string;
-  trace: string;
-  icon: typeof CalendarCheck2;
-}
-
-const SCENARIOS: readonly ScenarioMeta[] = [
+  activity: string;
+  icon: LucideIcon;
+}[] = [
   {
     id: "habits",
-    label: "Habit check-ins",
-    shortHint: "Natural language -> live matrix",
-    prompt: 'Mark "Wake up by 5am" as done and "Evening walk" as missed for today',
-    trace: "Loaded 3 habits · 2026-12-06",
+    label: "Log my habits",
+    hint: "Say how today went",
+    prompt: "I went for my evening walk but missed the 5 am wake-up",
+    activity: "Checked today’s habits",
     icon: CalendarCheck2,
   },
   {
-    id: "analytics",
-    label: "Visual analytics",
-    shortHint: "Verified charts & KPI cards",
-    prompt: "Chart my open tasks by priority and 14-day habit check-in rate",
-    trace: "Verified workspace reads · Last 14 days",
+    id: "progress",
+    label: "Show my progress",
+    hint: "Get a chart and the story behind it",
+    prompt: "How did my habits go over the last four weeks?",
+    activity: "Read four weeks of check-ins",
     icon: BarChart3,
   },
   {
-    id: "blueprint",
-    label: "Private blueprint",
-    shortHint: "Prose -> scanned private draft",
-    prompt:
-      "Draft an Operation for my morning launch checklist with 3 timed steps",
-    trace: "Secret Scanner passed · 0 advisories",
-    icon: BookOpen,
-  },
-  {
-    id: "plan",
-    label: "Workspace plan",
-    shortHint: "Task + note + reminder in 1 tx",
-    prompt:
-      'Add "Ship release notes" due tomorrow with a linked note and 9am reminder',
-    trace: "Single ACID transaction · 3 linked items",
-    icon: CheckSquare2,
-  },
-] as const;
-
-const PRIORITY_BARS = [
-  { label: "High", value: 2, tone: "warm" as const },
-  { label: "Medium", value: 2, tone: "warm" as const },
-  { label: "Low", value: 1, tone: "slate" as const },
-  { label: "None", value: 1, tone: "muted" as const },
-] as const;
-
-const HABIT_DONUT = [
-  { label: "Done", count: 12, color: "var(--accent-done)" },
-  { label: "Missed", count: 2, color: "var(--accent-collab)" },
-  { label: "Skipped", count: 1, color: "var(--accent-primary)" },
-] as const;
-
-const PIPELINE_STEPS = [
-  {
-    step: "01",
-    title: "Reads live context",
-    body: "Grounds answers, schedules, and charts in your real tasks, notes, projects, and habits.",
-    icon: Database,
-  },
-  {
-    step: "02",
-    title: "Honors your mode",
-    body: "Pauses with editable approval cards in Review Mode, or runs clear requests in Auto Mode.",
+    id: "whatif",
+    label: "Try a what-if",
+    hint: "Play with a small tool made for you",
+    prompt: "When will I finish my open tasks if I do a few each day?",
+    activity: "Counted your open tasks",
     icon: SlidersHorizontal,
   },
   {
-    step: "03",
-    title: "Commits safely",
-    body: "Multi-item plans commit in one ACID transaction. Blueprints pass the Secret Scanner as Private Drafts.",
-    icon: ShieldCheck,
+    id: "plan",
+    label: "Plan several things",
+    hint: "A task, a note and a reminder together",
+    prompt: "Ship release notes tomorrow, with a checklist note and a 9 am reminder",
+    activity: "Prepared three changes",
+    icon: CheckSquare2,
   },
-  {
-    step: "04",
-    title: "Always reversible",
-    body: "Every applied mutation returns a calm receipt with conflict-checked 24-hour 1-click Undo.",
-    icon: RotateCcw,
-  },
+];
+
+const HABITS = ["Evening walk", "Wake up at 5 am"] as const;
+const STATUS_LABEL: Record<HabitStatus, string> = {
+  done: "Done",
+  missed: "Missed",
+  skipped: "Skipped",
+};
+
+/** Three daily habits, so 21 check-ins a week. Every figure in the reply is derived from these counts. */
+const WEEKLY_SCHEDULED = 21;
+export const PROGRESS_WEEKS = [15, 16, 18, 20] as const;
+export const PROGRESS_HABITS = [
+  { name: "Read a chapter", done: 26 },
+  { name: "Write a page", done: 23 },
+  { name: "Evening walk", done: 20 },
+] as const;
+const percent = (part: number, whole: number) =>
+  Math.round((part / whole) * 100);
+const progressDone = PROGRESS_WEEKS.reduce((sum, value) => sum + value, 0);
+const progressRate = percent(
+  progressDone,
+  WEEKLY_SCHEDULED * PROGRESS_WEEKS.length,
+);
+
+const PLAN = [
+  { icon: CheckSquare2, kind: "Task", title: "Ship release notes", meta: "Tomorrow" },
+  { icon: FileText, kind: "Note", title: "Release checklist", meta: "Linked" },
+  { icon: Bell, kind: "Reminder", title: "Tomorrow morning", meta: "09:00" },
 ] as const;
 
+const OPEN_TASKS = 12;
+
+const plural = (count: number, word: string) =>
+  `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** Reveals a reply word by word, the way Panda writes in the app. Instant with reduced motion or no script. */
+function useStreamedReply(text: string, run: number) {
+  const words = text.split(" ");
+  const [progress, setProgress] = useState({ run: 0, shown: Infinity });
+  const streaming = run > 0;
+
+  useEffect(() => {
+    if (!streaming) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
+    if (reduce) return;
+    let shown = 0;
+    const timer = window.setInterval(() => {
+      shown += 1;
+      setProgress({ run, shown });
+      if (shown >= words.length) window.clearInterval(timer);
+    }, 38);
+    return () => {
+      window.clearInterval(timer);
+      setProgress({ run, shown: Infinity });
+    };
+  }, [run, streaming, words.length]);
+
+  const shown = progress.run === run ? progress.shown : Infinity;
+  return { visible: words.slice(0, shown).join(" "), done: shown >= words.length };
+}
+
+/** `**bold**` only: the demo copy is ours, so nothing else is needed. */
+function Prose({ text }: { text: string }) {
+  return text.split("**").map((part, index) =>
+    index % 2 === 1 ? <strong key={index}>{part}</strong> : part,
+  );
+}
+
+function StatusPill({ status }: { status: HabitStatus }) {
+  const className = {
+    done: s.pandaPillDone,
+    missed: s.pandaPillMissed,
+    skipped: s.pandaPillSkipped,
+  }[status];
+  return (
+    <span className={className}>
+      {status === "done" ? <Check size={11} aria-hidden="true" /> : null}
+      {status === "missed" ? <X size={11} aria-hidden="true" /> : null}
+      {STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+function ReplyActions({
+  note,
+  children,
+}: {
+  note: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className={s.replyActions}>
+      <span>{note}</span>
+      {children}
+    </div>
+  );
+}
+
+function AppliedActions({ onUndo }: { onUndo: () => void }) {
+  return (
+    <ReplyActions
+      note={
+        <>
+          <Check size={13} aria-hidden="true" /> Saved to your workspace
+        </>
+      }
+    >
+      <button type="button" className={s.pandaGhostBtn} onClick={onUndo}>
+        <RotateCcw size={12} aria-hidden="true" />
+        Undo
+      </button>
+    </ReplyActions>
+  );
+}
+
+function ProgressReply() {
+  const [week, setWeek] = useState(PROGRESS_WEEKS.length - 1);
+  const done = PROGRESS_WEEKS[week] ?? 0;
+  return (
+    <figure className={s.replyFigure}>
+      <figcaption>
+        <strong>Check-ins kept each week</strong>
+        <span aria-live="polite">
+          Week {week + 1}: {done} of {WEEKLY_SCHEDULED}
+        </span>
+      </figcaption>
+      <div className={s.weekBars} role="group" aria-label="Pick a week">
+        {PROGRESS_WEEKS.map((value, index) => (
+          <button
+            key={index}
+            type="button"
+            aria-pressed={week === index}
+            aria-label={`Week ${index + 1}, ${percent(value, WEEKLY_SCHEDULED)} percent`}
+            onClick={() => setWeek(index)}
+          >
+            <b>{percent(value, WEEKLY_SCHEDULED)}%</b>
+            <i
+              style={
+                {
+                  "--share": value / WEEKLY_SCHEDULED,
+                  "--bar-i": index,
+                } as CSSProperties
+              }
+            />
+            <small>Week {index + 1}</small>
+          </button>
+        ))}
+      </div>
+      <ul className={s.habitShares}>
+        {PROGRESS_HABITS.map(({ name, done: kept }) => (
+          <li key={name}>
+            <span>{name}</span>
+            <i
+              aria-hidden="true"
+              style={{ "--share": kept / 28 } as CSSProperties}
+            />
+            <small>{kept} of 28 days</small>
+          </li>
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
+function WhatIfReply() {
+  const [perDay, setPerDay] = useState(3);
+  const days = Math.ceil(OPEN_TASKS / perDay);
+  const id = useId();
+  return (
+    <div className={s.whatIf}>
+      <label htmlFor={id}>
+        Tasks a day <output htmlFor={id}>{perDay}</output>
+      </label>
+      <input
+        id={id}
+        type="range"
+        min={1}
+        max={6}
+        value={perDay}
+        onChange={(event) => setPerDay(Number(event.target.value))}
+      />
+      <p aria-live="polite">
+        All {OPEN_TASKS} done in <strong>{plural(days, "day")}</strong>
+      </p>
+      <div className={s.whatIfDays} aria-hidden="true">
+        {Array.from({ length: OPEN_TASKS }, (_, index) => (
+          <i key={index} data-on={index < days ? "" : undefined} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function PandaShowcase() {
-  const [scenario, setScenario] = useState<ScenarioId>("habits");
-  const [mode, setMode] = useState<AgentMode>("auto");
+  const [scenario, setScenario] = useState<ScenarioId>("progress");
+  const [mode, setMode] = useState<AgentMode>("review");
+  const [run, setRun] = useState(0);
+  const [applied, setApplied] = useState(false);
+  const [statuses, setStatuses] = useState<HabitStatus[]>(["done", "missed"]);
+  const [picked, setPicked] = useState([true, true, true]);
 
-  // Interactive demo state for Habit Check-In
-  const [habitStatuses, setHabitStatuses] = useState<
-    [HabitStatus, HabitStatus]
-  >(["done", "missed"]);
-  const [habitApplied, setHabitApplied] = useState<boolean>(true);
+  const active = SCENARIOS.find((item) => item.id === scenario) ?? SCENARIOS[0]!;
+  const changes = scenario === "habits" || scenario === "plan";
+  const pickedCount = picked.filter(Boolean).length;
+  const shownPlan = applied ? PLAN.filter((_, index) => picked[index]) : PLAN;
 
-  // Interactive demo state for Analytics bar focus
-  const [focusedBar, setFocusedBar] = useState<number>(0);
+  const reply = {
+    habits: applied
+      ? `Done. Your walk counts as **${STATUS_LABEL[statuses[0]!].toLowerCase()}** and the early start as **${STATUS_LABEL[statuses[1]!].toLowerCase()}** for today.`
+      : "Here is what I would log for today. Change anything that isn’t right.",
+    progress: `You kept **${progressRate}%** of your check-ins, and every week was better than the one before. Reading is your steadiest habit; the **evening walk** is the one to watch.`,
+    whatif: `You have **${OPEN_TASKS} open tasks**. Move the slider to see when you would be finished.`,
+    plan: applied
+      ? `All set. I added ${plural(pickedCount, "item")} and linked them together.`
+      : "This is the plan. Untick anything you don’t want.",
+  }[scenario];
+  const { visible, done } = useStreamedReply(reply, run);
 
-  // Interactive demo state for Operation Draft
-  const [draftSaved, setDraftSaved] = useState<boolean>(true);
-
-  // Interactive demo state for Workspace Plan
-  const [planChecked, setPlanChecked] = useState<[boolean, boolean, boolean]>([
-    true,
-    true,
-    true,
-  ]);
-  const [planApplied, setPlanApplied] = useState<boolean>(true);
-
-  const activeMeta =
-    SCENARIOS.find((item) => item.id === scenario) ?? SCENARIOS[0]!;
-
-  const handleModeChange = (nextMode: AgentMode) => {
-    setMode(nextMode);
-    const shouldApply = nextMode === "auto";
-    setHabitApplied(shouldApply);
-    setDraftSaved(shouldApply);
-    setPlanApplied(shouldApply);
-  };
-
-  const handleScenarioChange = (nextScenario: ScenarioId) => {
+  const start = (nextScenario: ScenarioId, nextMode: AgentMode) => {
     setScenario(nextScenario);
-    const shouldApply = mode === "auto";
-    setHabitApplied(shouldApply);
-    setDraftSaved(shouldApply);
-    setPlanApplied(shouldApply);
+    setMode(nextMode);
+    setApplied(nextMode === "auto");
+    setStatuses(["done", "missed"]);
+    setPicked([true, true, true]);
+    setRun((value) => value + 1);
   };
-
-  const statusPillText = (() => {
-    if (scenario === "analytics") return "Grounded visual report";
-    if (scenario === "habits") {
-      return habitApplied
-        ? mode === "auto"
-          ? "Auto-applied · Undo ready"
-          : "Approved · Undo ready"
-        : mode === "auto"
-          ? "Reverted cleanly"
-          : "Awaiting your approval";
-    }
-    if (scenario === "blueprint") {
-      return draftSaved
-        ? "Saved as Private Draft"
-        : mode === "auto"
-          ? "Draft deleted cleanly"
-          : "Ready to save draft";
-    }
-    return planApplied
-      ? mode === "auto"
-        ? "Committed in 1 transaction"
-        : "Approved · Undo ready"
-      : mode === "auto"
-        ? "All 3 changes undone"
-        : "Select actions to approve";
-  })();
-
-  const selectedPlanCount = planChecked.filter(Boolean).length;
-
-  // Donut SVG ring math (r=38 -> circumference = 2 * pi * 38 ≈ 238.76)
-  const donutTotal = HABIT_DONUT.reduce((sum, item) => sum + item.count, 0);
-  const donutCircumference = 2 * Math.PI * 38;
-  const donutSegments = HABIT_DONUT.reduce<
-    Array<{
-      label: string;
-      count: number;
-      color: string;
-      dash: number;
-      offset: number;
-    }>
-  >((acc, seg) => {
-    const prevDashSum = acc.reduce((s0, item) => s0 + item.dash, 0);
-    const dash = (seg.count / donutTotal) * donutCircumference;
-    acc.push({ ...seg, dash, offset: -prevDashSum });
-    return acc;
-  }, []);
+  const settle = (nextApplied: boolean) => {
+    setApplied(nextApplied);
+    setRun((value) => value + 1);
+  };
 
   return (
-    <div className={s.pandaWrap}>
-      <div
-        className={s.pandaStudio}
-        data-reveal=""
-        aria-label="Interactive Panda assistant showcase"
-      >
-        {/* Left Stage: 3D Panda + Mode Switch + Scenario Picker */}
-        <div className={s.pandaLeft}>
-          <div className={s.pandaStage}>
-            <div className={s.pandaMascotWrap}>
-              <Panda3DMascot size={112} />
-            </div>
-            <div className={s.pandaStageMeta}>
-              <span className={s.pandaLivePill}>
-                <span className={s.liveDot} aria-hidden="true" />
-                {statusPillText}
-              </span>
-              <p className={s.pandaStageHint}>
-                Move your pointer near Panda, then toggle modes or test a live
-                scenario.
-              </p>
-            </div>
+    <div
+      className={s.pandaStudio}
+      data-reveal=""
+      role="group"
+      aria-label="Interactive Panda demo"
+    >
+      <div className={s.pandaLeft}>
+        <div className={s.pandaStage}>
+          <div className={s.pandaMascotWrap}>
+            <Panda3DMascot size={112} />
           </div>
-
-          <div className={s.pandaControlBlock}>
-            <span className={s.pandaEyebrow}>Execution mode</span>
-            <div
-              className={s.pandaModeSwitch}
-              role="group"
-              aria-label="Panda execution mode"
-            >
-              <button
-                type="button"
-                aria-pressed={mode === "review"}
-                onClick={() => handleModeChange("review")}
-                className={s.pandaModeBtn}
-              >
-                <ShieldCheck size={14} aria-hidden="true" />
-                <span>Review Mode</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === "auto"}
-                onClick={() => handleModeChange("auto")}
-                className={s.pandaModeBtn}
-              >
-                <Zap size={14} aria-hidden="true" />
-                <span>Auto Mode</span>
-              </button>
-            </div>
-            <p className={s.pandaModeCaption}>
-              {mode === "auto"
-                ? "Executes clear requests straight away with 24h Undo. Blueprints stay Private Drafts."
-                : "Prepares editable approval cards so you choose exactly what lands in your workspace."}
-            </p>
-          </div>
-
-          <div className={s.pandaControlBlock}>
-            <span className={s.pandaEyebrow}>Try a workflow</span>
-            <div
-              className={s.pandaScenarioList}
-              role="tablist"
-              aria-label="Panda capabilities"
-            >
-              {SCENARIOS.map((item) => {
-                const Icon = item.icon;
-                const active = item.id === scenario;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => handleScenarioChange(item.id)}
-                    className={s.pandaScenarioBtn}
-                  >
-                    <Icon size={16} aria-hidden="true" />
-                    <span>
-                      <strong>{item.label}</strong>
-                      <small>{item.shortHint}</small>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <p className={s.pandaStageHint}>
+            Pick a request and watch the answer arrive. This is sample data, so
+            press anything you like.
+          </p>
         </div>
 
-        {/* Right Stage: Live Simulated Panda Drawer */}
-        <div
-          className={s.pandaDrawer}
-          role="tabpanel"
-          aria-label={`Panda demo: ${activeMeta.label}`}
-        >
-          <div className={s.pandaDrawerHead}>
-            <div className={s.pandaDrawerBrand}>
-              <PandaIcon size={20} />
-              <strong>Panda</strong>
-              <span
-                className={
-                  mode === "auto" ? s.pandaBadgeAuto : s.pandaBadgeReview
-                }
-              >
-                {mode === "auto" ? (
-                  <>
-                    <Zap size={11} aria-hidden="true" /> Auto
-                  </>
-                ) : (
-                  "Review"
-                )}
+        <fieldset className={s.askList}>
+          <legend>Ask Panda to…</legend>
+          {SCENARIOS.map(({ id, label, hint, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={id === scenario}
+              onClick={() => start(id, mode)}
+            >
+              <Icon size={16} aria-hidden="true" />
+              <span>
+                <strong>{label}</strong>
+                <small>{hint}</small>
               </span>
-            </div>
-            <kbd className={s.pandaShortcut}>⌘J</kbd>
+            </button>
+          ))}
+        </fieldset>
+
+        <fieldset className={s.modePicker}>
+          <legend>How changes are made</legend>
+          <div className={s.pandaModeSwitch}>
+            {(
+              [
+                ["review", "Review Mode", ShieldCheck],
+                ["auto", "Auto Mode", Zap],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={mode === id}
+                onClick={() => start(changes ? scenario : "habits", id)}
+                className={s.pandaModeBtn}
+              >
+                <Icon size={14} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
           </div>
+          <p className={s.pandaModeCaption}>
+            {mode === "auto"
+              ? "Panda carries out clear requests straight away. Bigger changes still wait for you."
+              : "Panda shows you every change first. Nothing is saved until you approve it."}
+          </p>
+        </fieldset>
+      </div>
 
-          <div className={s.pandaTranscript}>
-            <div className={s.pandaUserBubble}>{activeMeta.prompt}</div>
+      <div className={s.pandaDrawer}>
+        <div className={s.pandaDrawerHead}>
+          <div className={s.pandaDrawerBrand}>
+            <PandaIcon size={20} />
+            <strong>Panda</strong>
+          </div>
+          <kbd className={s.pandaShortcut}>⌘J</kbd>
+        </div>
 
-            <div className={s.pandaTrace}>
-              <Sparkles size={12} aria-hidden="true" />
-              <span>{activeMeta.trace}</span>
-            </div>
+        <div className={s.pandaTranscript}>
+          <p className={s.pandaUserBubble}>{active.prompt}</p>
+          <p className={s.pandaTrace}>
+            <Check size={12} aria-hidden="true" />
+            {active.activity}
+          </p>
 
-            {/* SCENARIO 1: HABIT CHECK-INS */}
-            {scenario === "habits" && (
-              <div className={s.pandaCardStack}>
-                {habitApplied ? (
-                  <div className={s.pandaReceipt}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <CalendarCheck2 size={13} aria-hidden="true" />
-                        HABITS LOGGED
-                      </span>
-                      <div className={s.pandaCardBadges}>
-                        <span className={s.pandaMonoTag}>2026-12-06</span>
-                        <span className={s.pandaAppliedTag}>
-                          <Check size={11} aria-hidden="true" />
-                          {mode === "auto" ? "Auto-applied" : "Approved"}
-                        </span>
-                      </div>
-                    </div>
+          <div>
+            <p className={s.replyText} aria-hidden={done ? undefined : true}>
+              <Prose text={visible} />
+              {done ? null : <span className={s.replyCaret} />}
+            </p>
+            <p className="sr-only" aria-live="polite">
+              {run > 0 && !done ? reply.replaceAll("**", "") : null}
+            </p>
 
-                    <ul className={s.pandaReceiptRows}>
-                      {(
-                        [
-                          { title: "Wake up by 5am", status: habitStatuses[0] },
-                          { title: "Evening walk", status: habitStatuses[1] },
-                        ] as const
-                      ).map((row) => (
-                        <li key={row.title}>
-                          <span>{row.title}</span>
-                          <span
-                            className={
-                              row.status === "done"
-                                ? s.pandaPillDone
-                                : row.status === "missed"
-                                  ? s.pandaPillMissed
-                                  : s.pandaPillSkipped
-                            }
-                          >
-                            {row.status === "done" ? (
-                              <>
-                                <Check size={11} aria-hidden="true" /> Done
-                              </>
-                            ) : row.status === "missed" ? (
-                              <>
-                                <X size={11} aria-hidden="true" /> Missed
-                              </>
-                            ) : (
-                              "Skipped"
-                            )}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+            {done ? (
+              <div key={`${scenario}-${run}`} className={s.replyBody}>
+                {scenario === "progress" && <ProgressReply />}
+                {scenario === "whatif" && <WhatIfReply />}
 
-                    <div className={s.pandaCardFooter}>
-                      <span>
-                        Read-only receipt · 24h Undo · no unsolicited reminders
-                      </span>
-                      <button
-                        type="button"
-                        className={s.pandaGhostBtn}
-                        onClick={() => setHabitApplied(false)}
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                        Undo
-                      </button>
-                    </div>
-                  </div>
-                ) : mode === "auto" ? (
-                  <div className={s.pandaUndoneCard}>
-                    <div>
-                      <strong>Habit check-in undone</strong>
-                      <p>
-                        Both habits were reverted to unlogged for 2026-12-06.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={s.pandaPrimaryBtn}
-                      onClick={() => setHabitApplied(true)}
-                    >
-                      Run again
-                    </button>
-                  </div>
-                ) : (
-                  <div className={s.pandaProposal}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <CalendarCheck2 size={13} aria-hidden="true" />
-                        HABIT CHECK-IN · REVIEW
-                      </span>
-                      <span className={s.pandaMonoTag}>2026-12-06</span>
-                    </div>
-
-                    <div className={s.pandaPickerList}>
-                      {(["Wake up by 5am", "Evening walk"] as const).map(
-                        (title, idx) => (
-                          <div key={title} className={s.pandaPickerItem}>
-                            <strong>{title}</strong>
+                {scenario === "habits" && (
+                  <>
+                    <ul className={s.replyRows}>
+                      {HABITS.map((title, index) => (
+                        <li key={title}>
+                          <strong>{title}</strong>
+                          {applied ? (
+                            <StatusPill status={statuses[index]!} />
+                          ) : (
                             <div
                               className={s.pandaStatusRadios}
                               role="group"
@@ -455,469 +429,101 @@ export function PandaShowcase() {
                                   <button
                                     key={status}
                                     type="button"
-                                    aria-pressed={habitStatuses[idx] === status}
+                                    data-tone={status}
+                                    aria-pressed={statuses[index] === status}
                                     onClick={() =>
-                                      setHabitStatuses((prev) =>
-                                        idx === 0
-                                          ? [status, prev[1]]
-                                          : [prev[0], status],
+                                      setStatuses((prev) =>
+                                        prev.map((value, i) =>
+                                          i === index ? status : value,
+                                        ),
                                       )
                                     }
-                                    data-tone={status}
                                   >
-                                    {status === "done"
-                                      ? "Done"
-                                      : status === "missed"
-                                        ? "Missed"
-                                        : "Skipped"}
+                                    {STATUS_LABEL[status]}
                                   </button>
                                 ),
                               )}
                             </div>
-                          </div>
-                        ),
-                      )}
-                    </div>
-
-                    <div className={s.pandaCardFooter}>
-                      <span>Done, Missed, or Skipped only</span>
-                      <button
-                        type="button"
-                        className={s.pandaPrimaryBtn}
-                        onClick={() => setHabitApplied(true)}
-                      >
-                        Approve selected (2)
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Live synchronized mini Today strip */}
-                <div className={s.pandaLiveSync}>
-                  <span className={s.pandaSyncLabel}>Today’s Habits sync</span>
-                  <div className={s.pandaSyncPills}>
-                    <span
-                      data-state={habitApplied ? habitStatuses[0] : "pending"}
-                    >
-                      Wake up by 5am
-                    </span>
-                    <span data-state="pending">Learn a new word</span>
-                    <span
-                      data-state={habitApplied ? habitStatuses[1] : "pending"}
-                    >
-                      Evening walk
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* SCENARIO 2: VISUAL ANALYTICS */}
-            {scenario === "analytics" && (
-              <div className={s.pandaReportCard}>
-                <div className={s.pandaCardTop}>
-                  <span className={s.pandaCardKicker}>
-                    <BarChart3 size={13} aria-hidden="true" />
-                    WORKSPACE DASHBOARD
-                  </span>
-                  <span className={s.pandaMonoTag}>Last 14 Days</span>
-                </div>
-
-                <div className={s.pandaKpiGrid}>
-                  <div>
-                    <small>Habit rate</small>
-                    <strong className={s.kpiDone}>80%</strong>
-                  </div>
-                  <div>
-                    <small>Open tasks</small>
-                    <strong>6</strong>
-                  </div>
-                  <div>
-                    <small>Active projects</small>
-                    <strong className={s.kpiSlate}>2</strong>
-                  </div>
-                </div>
-
-                <div className={s.pandaChartSplit}>
-                  {/* Interactive Priority Bar Chart */}
-                  <div className={s.pandaSubChart}>
-                    <div className={s.pandaSubChartHead}>
-                      <strong>Tasks by Priority</strong>
-                      <span className={s.pandaChartReadout}>
-                        {PRIORITY_BARS[focusedBar]?.label}:{" "}
-                        {PRIORITY_BARS[focusedBar]?.value}
-                      </span>
-                    </div>
-                    <div
-                      className={s.pandaBars}
-                      role="group"
-                      aria-label="Tasks by priority chart"
-                    >
-                      {PRIORITY_BARS.map((bar, idx) => (
-                        <button
-                          key={bar.label}
-                          type="button"
-                          className={s.pandaBarBtn}
-                          aria-pressed={focusedBar === idx}
-                          onMouseEnter={() => setFocusedBar(idx)}
-                          onFocus={() => setFocusedBar(idx)}
-                          onClick={() => setFocusedBar(idx)}
-                        >
-                          <span className={s.pandaBarTrack}>
-                            <i
-                              data-tone={bar.tone}
-                              style={
-                                {
-                                  height: `${Math.round((bar.value / 2.4) * 100)}%`,
-                                } as CSSProperties
-                              }
-                            />
-                          </span>
-                          <small>{bar.label}</small>
-                        </button>
+                          )}
+                        </li>
                       ))}
-                    </div>
-                  </div>
-
-                  {/* Pure-SVG Habit Donut */}
-                  <div className={s.pandaSubChart}>
-                    <div className={s.pandaSubChartHead}>
-                      <strong>Habit Check-ins</strong>
-                      <span className={s.pandaChartReadout}>15 total</span>
-                    </div>
-                    <div className={s.pandaDonutRow}>
-                      <svg
-                        viewBox="0 0 100 100"
-                        width="88"
-                        height="88"
-                        className={s.pandaDonutSvg}
-                        role="img"
-                        aria-label="15 habit check-ins: 12 done, 2 missed, 1 skipped"
-                      >
-                        {donutSegments.map((seg) => (
-                          <circle
-                            key={seg.label}
-                            cx="50"
-                            cy="50"
-                            r="38"
-                            fill="none"
-                            stroke={seg.color}
-                            strokeWidth="12"
-                            strokeDasharray={`${Math.max(0, seg.dash - 2.5)} ${donutCircumference}`}
-                            strokeDashoffset={seg.offset}
-                            transform="rotate(-90 50 50)"
-                          />
-                        ))}
-                        <text
-                          x="50"
-                          y="54"
-                          textAnchor="middle"
-                          className={s.pandaDonutCenter}
-                        >
-                          15
-                        </text>
-                      </svg>
-                      <dl className={s.pandaDonutLegend}>
-                        {HABIT_DONUT.map((seg) => (
-                          <div key={seg.label}>
-                            <dt>
-                              <i style={{ background: seg.color }} />
-                              {seg.label}
-                            </dt>
-                            <dd>{seg.count}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* SCENARIO 3: PRIVATE BLUEPRINT DRAFT */}
-            {scenario === "blueprint" && (
-              <div className={s.pandaCardStack}>
-                {draftSaved ? (
-                  <div className={s.pandaReceipt}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <BookOpen size={13} aria-hidden="true" />
-                        OPERATION DRAFT
-                      </span>
-                      <div className={s.pandaCardBadges}>
-                        <span className={s.pandaDraftTag}>
-                          <Lock size={10} aria-hidden="true" /> Private Draft
-                        </span>
-                        <span className={s.pandaAppliedTag}>
-                          <Check size={11} aria-hidden="true" />
-                          {mode === "auto" ? "Auto-applied" : "Saved"}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className={s.pandaDraftBody}>
-                      <div className={s.pandaDraftTitle}>
-                        <strong>Morning Launch Checklist</strong>
-                        <small>General · 3 steps</small>
-                      </div>
-                      <ol className={s.pandaStepList}>
-                        <li>
-                          <span>1</span> Check calendar &amp; due dates{" "}
-                          <time>5m</time>
-                        </li>
-                        <li>
-                          <span>2</span> Review top priority milestone{" "}
-                          <time>10m</time>
-                        </li>
-                        <li>
-                          <span>3</span> Start uninterrupted focus timer{" "}
-                          <time>25m</time>
-                        </li>
-                      </ol>
-                      <p className={s.pandaScannerPass}>
-                        <ShieldCheck size={13} aria-hidden="true" />
-                        Secret Scanner passed · stays private until you publish
-                        in Builder
-                      </p>
-                    </div>
-
-                    <div className={s.pandaCardFooter}>
-                      <a href="/login" className={s.pandaLinkBtn}>
-                        Open Draft in Builder{" "}
-                        <ArrowUpRight size={12} aria-hidden="true" />
-                      </a>
-                      <button
-                        type="button"
-                        className={s.pandaGhostBtn}
-                        onClick={() => setDraftSaved(false)}
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                        Undo
-                      </button>
-                    </div>
-                  </div>
-                ) : mode === "auto" ? (
-                  <div className={s.pandaUndoneCard}>
-                    <div>
-                      <strong>Private draft removed</strong>
-                      <p>
-                        Morning Launch Checklist was cleanly deleted by Undo.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={s.pandaPrimaryBtn}
-                      onClick={() => setDraftSaved(true)}
-                    >
-                      Draft again
-                    </button>
-                  </div>
-                ) : (
-                  <div className={s.pandaProposal}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <BookOpen size={13} aria-hidden="true" />
-                        OPERATION DRAFT · REVIEW
-                      </span>
-                      <span className={s.pandaDraftTag}>
-                        <Lock size={10} aria-hidden="true" /> Private Draft
-                      </span>
-                    </div>
-                    <div className={s.pandaDraftBody}>
-                      <div className={s.pandaDraftTitle}>
-                        <strong>Morning Launch Checklist</strong>
-                        <small>General · 3 steps · 0 secret advisories</small>
-                      </div>
-                      <ol className={s.pandaStepList}>
-                        <li>
-                          <span>1</span> Check calendar &amp; due dates{" "}
-                          <time>5m</time>
-                        </li>
-                        <li>
-                          <span>2</span> Review top priority milestone{" "}
-                          <time>10m</time>
-                        </li>
-                        <li>
-                          <span>3</span> Start uninterrupted focus timer{" "}
-                          <time>25m</time>
-                        </li>
-                      </ol>
-                    </div>
-                    <div className={s.pandaCardFooter}>
-                      <span>Never published without your approval</span>
-                      <button
-                        type="button"
-                        className={s.pandaPrimaryBtn}
-                        onClick={() => setDraftSaved(true)}
-                      >
-                        Save as Private Draft
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* SCENARIO 4: SINGLE-TRANSACTION WORKSPACE PLAN */}
-            {scenario === "plan" && (
-              <div className={s.pandaCardStack}>
-                {planApplied ? (
-                  <div className={s.pandaReceipt}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <CheckSquare2 size={13} aria-hidden="true" />
-                        WORKSPACE PLAN
-                      </span>
-                      <span className={s.pandaAppliedTag}>
-                        <Check size={11} aria-hidden="true" />
-                        {mode === "auto" ? "Auto-applied" : "Approved"}
-                      </span>
-                    </div>
-                    <ul className={s.pandaReceiptRows}>
-                      <li>
-                        <span className={s.pandaRowIconText}>
-                          <CheckSquare2 size={13} aria-hidden="true" />
-                          Task · Ship release notes
-                        </span>
-                        <span className={s.pandaMonoTag}>Tomorrow</span>
-                      </li>
-                      <li>
-                        <span className={s.pandaRowIconText}>
-                          <FileText size={13} aria-hidden="true" />
-                          Linked note · Release checklist
-                        </span>
-                        <span className={s.pandaMonoTag}>Attached</span>
-                      </li>
-                      <li>
-                        <span className={s.pandaRowIconText}>
-                          <Bell size={13} aria-hidden="true" />
-                          Reminder · Push &amp; in-app
-                        </span>
-                        <span className={s.pandaMonoTag}>09:00</span>
-                      </li>
                     </ul>
-                    <div className={s.pandaCardFooter}>
-                      <span>Committed atomically in 1 transaction</span>
-                      <button
-                        type="button"
-                        className={s.pandaGhostBtn}
-                        onClick={() => setPlanApplied(false)}
-                      >
-                        <RotateCcw size={12} aria-hidden="true" />
-                        Undo all
-                      </button>
-                    </div>
-                  </div>
-                ) : mode === "auto" ? (
-                  <div className={s.pandaUndoneCard}>
-                    <div>
-                      <strong>Workspace plan undone</strong>
-                      <p>
-                        Task, linked note, and timed reminder were rolled back
-                        together.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className={s.pandaPrimaryBtn}
-                      onClick={() => setPlanApplied(true)}
-                    >
-                      Run again
-                    </button>
-                  </div>
-                ) : (
-                  <div className={s.pandaProposal}>
-                    <div className={s.pandaCardTop}>
-                      <span className={s.pandaCardKicker}>
-                        <CheckSquare2 size={13} aria-hidden="true" />
-                        WORKSPACE PLAN · REVIEW
-                      </span>
-                      <span className={s.pandaMonoTag}>1 approval</span>
-                    </div>
-                    <div className={s.pandaCheckList}>
-                      {(
-                        [
-                          {
-                            title: "Create task: Ship release notes",
-                            meta: "Due tomorrow",
-                          },
-                          {
-                            title: "Attach linked markdown note",
-                            meta: "Release checklist",
-                          },
-                          {
-                            title: "Schedule 09:00 reminder",
-                            meta: "Push + in-app",
-                          },
-                        ] as const
-                      ).map((row, idx) => (
-                        <label key={row.title} className={s.pandaCheckRow}>
-                          <input
-                            type="checkbox"
-                            checked={planChecked[idx]}
-                            onChange={() =>
-                              setPlanChecked((prev) =>
-                                prev.map((v, i) => (i === idx ? !v : v)) as [
-                                  boolean,
-                                  boolean,
-                                  boolean,
-                                ],
-                              )
-                            }
-                          />
-                          <span>
-                            <strong>{row.title}</strong>
-                            <small>{row.meta}</small>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                    <div className={s.pandaCardFooter}>
-                      <span>Selective approval · rollback-safe</span>
-                      <button
-                        type="button"
-                        className={s.pandaPrimaryBtn}
-                        disabled={selectedPlanCount === 0}
-                        onClick={() => setPlanApplied(true)}
-                      >
-                        Approve selected ({selectedPlanCount})
-                      </button>
-                    </div>
-                  </div>
+                    {applied ? (
+                      <AppliedActions onUndo={() => settle(false)} />
+                    ) : (
+                      <ReplyActions note="Nothing is saved yet">
+                        <button
+                          type="button"
+                          className={s.pandaPrimaryBtn}
+                          onClick={() => settle(true)}
+                        >
+                          Log both
+                        </button>
+                      </ReplyActions>
+                    )}
+                  </>
+                )}
+
+                {scenario === "plan" && (
+                  <>
+                    <ul className={s.replyRows}>
+                      {shownPlan.map(({ icon: Icon, kind, title, meta }) => {
+                        const index = PLAN.findIndex((row) => row.kind === kind);
+                        const content = (
+                          <>
+                            <Icon size={14} aria-hidden="true" />
+                            <span>
+                              <strong>{title}</strong>
+                              <small>{kind}</small>
+                            </span>
+                          </>
+                        );
+                        return (
+                          <li key={kind}>
+                            {applied ? (
+                              <div className={s.planRow}>{content}</div>
+                            ) : (
+                              <label className={s.planRow}>
+                                <input
+                                  type="checkbox"
+                                  checked={picked[index]}
+                                  onChange={() =>
+                                    setPicked((prev) =>
+                                      prev.map((value, i) =>
+                                        i === index ? !value : value,
+                                      ),
+                                    )
+                                  }
+                                />
+                                {content}
+                              </label>
+                            )}
+                            <small>{meta}</small>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {applied ? (
+                      <AppliedActions onUndo={() => settle(false)} />
+                    ) : (
+                      <ReplyActions note="Nothing is saved yet">
+                        <button
+                          type="button"
+                          className={s.pandaPrimaryBtn}
+                          disabled={pickedCount === 0}
+                          onClick={() => settle(true)}
+                        >
+                          Approve {plural(pickedCount, "item")}
+                        </button>
+                      </ReplyActions>
+                    )}
+                  </>
                 )}
               </div>
-            )}
-          </div>
-
-          <div className={s.pandaDrawerFoot}>
-            <span>
-              {mode === "auto"
-                ? "Auto Mode (Full Access) · Executes clear requests with 24h Undo"
-                : "Review Mode · Approve every action before Panda writes to Folio"}
-            </span>
+            ) : null}
           </div>
         </div>
       </div>
-
-      {/* 4-Stage Visual Architecture Strip: HOW Panda works */}
-      <ol
-        className={s.pandaPipeline}
-        aria-label="How Panda works safely"
-        data-reveal=""
-      >
-        {PIPELINE_STEPS.map(({ step, title, body, icon: Icon }) => (
-          <li key={step} className={s.pandaPipeStep}>
-            <div className={s.pandaPipeHead}>
-              <span className={s.pandaPipeIcon} aria-hidden="true">
-                <Icon size={16} />
-              </span>
-              <span className={s.pandaPipeNum}>{step}</span>
-            </div>
-            <h3>{title}</h3>
-            <p>{body}</p>
-          </li>
-        ))}
-      </ol>
     </div>
   );
 }

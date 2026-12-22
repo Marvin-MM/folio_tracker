@@ -3,17 +3,14 @@ import {
   Check,
   CheckCheck,
   FileText,
-  Flag,
   FolderOpen,
-  Layers3,
-  ListChecks,
   LockKeyhole,
   NotebookPen,
-  Play,
   Repeat2,
+  RotateCcw,
+  ShieldCheck,
   Sparkles,
   UsersRound,
-  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import s from "./landing.module.css";
@@ -56,24 +53,6 @@ function ProjectArt() {
   );
 }
 
-function BlueprintArt() {
-  return (
-    <div className={s.stepsArt}>
-      <span>
-        <ListChecks size={19} />
-      </span>
-      <i />
-      <span>
-        <Play size={19} />
-      </span>
-      <i />
-      <span>
-        <Flag size={19} />
-      </span>
-    </div>
-  );
-}
-
 function NotesArt() {
   return (
     <div className={s.notesArt}>
@@ -85,17 +64,6 @@ function NotesArt() {
         <b />
         <b />
       </span>
-    </div>
-  );
-}
-
-function TimelineArt() {
-  return (
-    <div className={s.timelineArt}>
-      <i />
-      <i />
-      <i />
-      <i />
     </div>
   );
 }
@@ -128,86 +96,38 @@ function TasksArt() {
   );
 }
 
-function ReminderArt() {
-  return (
-    <div className={s.bellArt}>
-      <span />
-      <span />
-      <BellRing size={40} strokeWidth={1.45} />
-    </div>
-  );
-}
-
-function AgentBundleArt() {
-  return (
-    <div className={s.taskArt}>
-      <span>
-        <Check /> New project · Q4 Launch
-      </span>
-      <span>
-        <Check /> Task + kickoff note + 9 AM reminder
-      </span>
-      <span>
-        <Check /> Auto-applied · 1-click Undo
-      </span>
-    </div>
-  );
-}
-
-const features = [
-  {
-    title: "Agentic workflows",
-    description:
-      "Ask Panda to bundle projects, tasks, notes, habits, and edits in one prompt — in Auto or Review Mode.",
-    art: AgentBundleArt,
-    wide: true,
-  },
+/** Six tiles, two of them double width: every row is full at four, two and one columns. */
+export const features = [
   {
     title: "Quick capture",
-    description: "Turn a thought into a task while it’s still fresh.",
+    description: "Press ⌘K and type it the way you would say it, date and all.",
     art: CaptureArt,
   },
   {
-    title: "Daily tasks",
-    description: "Keep today’s work in sight.",
+    title: "Today and Upcoming",
+    description: "See what needs you now, and what is on its way.",
     art: TasksArt,
   },
   {
     title: "Shared projects",
-    description: "Give your team a common place for tasks and notes.",
+    description: "Give a team one place for its tasks and notes, and decide who can edit or only look.",
     art: ProjectArt,
     wide: true,
   },
   {
-    title: "Timed reminders",
-    description: "Pick a time to come back to a task or note.",
-    art: ReminderArt,
-  },
-  {
-    title: "Habit tracking",
-    description: "See how your routines take shape across a month.",
+    title: "Honest habits",
+    description: "A real calendar month for every habit. Rest days stay visible, and a missed day is just a missed day.",
     art: HabitArt,
     wide: true,
   },
   {
-    title: "Markdown notes",
-    description: "Write, tag, and find your thinking again.",
+    title: "Notes you can find again",
+    description: "Write in Markdown, add tags, search everything.",
     art: NotesArt,
   },
   {
-    title: "Guided blueprints",
-    description: "Follow a repeatable process one step at a time.",
-    art: BlueprintArt,
-    wide: true,
-  },
-  {
-    title: "Upcoming work",
-    description: "Look ahead to the tasks coming due.",
-    art: TimelineArt,
-  },
-  {
-    title: "Accountability circle",
-    description: "Share selected habits with people you trust.",
+    title: "A circle that cheers",
+    description: "Share chosen habits with people you trust.",
     art: CircleArt,
   },
 ];
@@ -242,51 +162,47 @@ const workflows: {
   badge: string;
 }[] = [
   {
-    title: "Ask Panda in plain language",
-    text: "Create a project with nested tasks, notes, reminders, and unrelated personal to-dos in one prompt — or refine anything you just made without duplicates.",
-    icon: Sparkles,
-    detail: "Panda · Auto Mode",
-    rows: [
-      "Create Q4 Launch + checklist + kickoff note",
-      "Updated title & moved reminder to 09:00",
-      "4 workspace changes applied atomically",
-    ],
-    badge: "Auto-applied · Undo ready",
-  },
-  {
-    title: "Catch the thought",
-    text: "Write a task in everyday language. Add a time or a reminder before it slips away.",
+    title: "Write it down",
+    text: "Type it the way you would say it. Folio picks out the date and the time.",
     icon: NotebookPen,
     detail: "Quick capture",
     rows: [
-      "Review draft tomorrow at 2pm",
+      "“Review draft tomorrow at 2pm”",
       "Task · Review draft",
       "Due · Tomorrow, 14:00",
     ],
-    badge: "Added to Inbox",
+    badge: "Added to your tasks",
   },
   {
-    title: "Build the routine",
-    text: "Check off habits as you go. Your calendar keeps the full picture, including the days you rest.",
+    title: "Let Panda arrange it",
+    text: "Ask for a project, a note and a reminder in one sentence. Look over the plan, then approve it.",
+    icon: Sparkles,
+    detail: "Panda’s plan",
+    rows: ["Project · Q4 Launch", "Note · Kickoff", "Reminder · 09:00"],
+    badge: "3 changes approved",
+  },
+  {
+    title: "Hear about it in time",
+    text: "Pick a moment and Folio brings it back: in the app, on your phone, or by email.",
+    icon: BellRing,
+    detail: "Reminder",
+    rows: ["Review draft", "Tomorrow, 14:00", "In the app and on your phone"],
+    badge: "Reminder set",
+  },
+  {
+    title: "Check in and look back",
+    text: "Tick habits off as you go. The calendar keeps the full picture, including the days you rest.",
     icon: Repeat2,
     detail: "Habit check-in",
-    rows: ["Read a chapter", "Monthly view", "Today · Completed"],
+    rows: ["Read a chapter", "This month · 18 days", "Today · Done"],
     badge: "Check-in saved",
-  },
-  {
-    title: "Bring others in",
-    text: "Invite a project teammate or open a habit review to someone in your circle. You choose what they can see.",
-    icon: UsersRound,
-    detail: "Circle review",
-    rows: ["Evening walk", "Shared with your circle", "Weekly review window"],
-    badge: "Ready for review",
   },
 ];
 
 export function WorkflowTour() {
   return (
     <fieldset className={s.workflow} data-reveal="">
-      <legend className="sr-only">Explore a Folio workflow</legend>
+      <legend className="sr-only">Follow a thought through Folio</legend>
       {workflows.map(
         ({ title, text, icon: Icon, detail, rows, badge }, index) => (
           <div className={s.workflowOption} key={title}>
@@ -300,7 +216,9 @@ export function WorkflowTour() {
             />
             <label htmlFor={`workflow-${index}`}>
               <span className={s.workflowTitle}>
-                <Icon aria-hidden="true" size={20} />
+                <span className={s.workflowStep} aria-hidden="true">
+                  {index + 1}
+                </span>
                 <strong id={`workflow-title-${index}`}>{title}</strong>
                 <span className={s.workflowArrow} aria-hidden="true">
                   ↗
@@ -341,11 +259,11 @@ export function WorkflowTour() {
   );
 }
 
-export function PrinciplesArt({ kind }: { kind: "private" | "connected" }) {
+export function PrinciplesArt({ kind }: { kind: "limits" | "private" }) {
   const icons =
-    kind === "private"
-      ? [LockKeyhole, UsersRound, CheckCheck]
-      : [ListChecks, Workflow, Layers3];
+    kind === "limits"
+      ? [ShieldCheck, CheckCheck, RotateCcw]
+      : [LockKeyhole, UsersRound, CheckCheck];
   return (
     <div aria-hidden="true" className={s.principleIcons}>
       {icons.map((Icon, idx) => (
